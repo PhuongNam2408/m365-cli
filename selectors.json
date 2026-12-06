@@ -32,7 +32,11 @@
     "priority access to the",
     "wait until tomorrow to use",
     "đã dùng hết lượt",
-    "quyền truy cập ưu tiên"
+    "quyền truy cập ưu tiên",
+    "used today's",
+    "available again tomorrow",
+    "you are now using auto",
+    "access for today"
   ],
   "copy_button": [
     "[data-testid='CopyButtonTestId']"

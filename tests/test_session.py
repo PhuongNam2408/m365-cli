@@ -285,7 +285,8 @@ class SelectorsTest(unittest.TestCase):
         sel = json.loads((Path(__file__).resolve().parents[1] / "selectors.json").read_text(encoding="utf-8"))
         self.assertEqual(sel["notice"], ["[data-testid=lastChatMessage] [role=article]"])
         self.assertEqual(sel["notice_content"], [".fai-CopilotMessage__content"])
-        self.assertEqual(len(sel["limit_patterns"]), 5)
+        self.assertEqual(len(sel["limit_patterns"]), 9)
+        self.assertIn("available again tomorrow", sel["limit_patterns"])
 
 
 if __name__ == "__main__":
