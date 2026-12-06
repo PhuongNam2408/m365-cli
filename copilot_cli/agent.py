@@ -18,6 +18,8 @@ READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
 KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
+MAX_ERROR_LEN = 300
+MAX_HANDOFF_CHARS = 3000
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
                           "too many requests", "reached the limit", "Đã xảy ra lỗi", "Rất tiếc",
                           "try again later"]
@@ -177,11 +179,18 @@ class Agent:
         """Copilot's own error message (not a real answer). Replies with tool calls never count."""
         if "[[TOOL" in text:
             return False
+        text = text.strip()
+        if not text:
+            return True
+        if len(text) > MAX_ERROR_LEN:   # real error banners are short; a long reply is an answer
+            return False
         low = text.lower()
         return any(p.lower() in low for p in self.error_patterns if p)
 
     def compact(self) -> str:
         """Ask Copilot for a handoff summary, open a new chat; the next ask() starts it with the summary."""
+        if not self.started:
+            return "Chưa có gì để tóm tắt (chat còn trống)."
         try:
             summary = self._send(HANDOFF_PROMPT, AskStat("(compact)")).strip()
             if self.is_error_reply(summary):
@@ -190,10 +199,20 @@ class Agent:
             summary = ""
         if not summary:
             summary = self._fallback_summary()
+        summary = self._clean_summary(summary)
         self.backend.new_chat()
         self._reset_chat()
         self.handoff = summary
         return summary
+
+    @staticmethod
+    def _clean_summary(summary: str) -> str:
+        """Bound the summary (cut at a line boundary) and defuse [[TOOL]]/[[END]] markers."""
+        if len(summary) > MAX_HANDOFF_CHARS:
+            cut = summary[:MAX_HANDOFF_CHARS]
+            cut = cut[: cut.rfind("\n")] if "\n" in cut[MAX_HANDOFF_CHARS // 2:] else cut
+            summary = cut + f"\n[... đã cắt {len(summary) - len(cut)} ký tự của bản tóm tắt]"
+        return summary.replace("[[", "[ [")
 
     def _fallback_summary(self) -> str:
         reqs = [s.request.replace("\n", " ")[:200] for s in self.stats if s.request != "(compact)"][-5:]

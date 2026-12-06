@@ -78,7 +78,39 @@ class RetryTest(Base):
         self.assertEqual(len(self.be.sent), 2)
 
 
+class ErrorHeuristicTest(Base):
+    def test_long_answer_with_patterns_is_not_error(self):
+        a = self.agent(["x"])
+        long = "Rất tiếc, tài liệu không có thông tin này. " + "Giải thích về too many requests. " * 20
+        self.assertGreater(len(long), 300)
+        self.assertFalse(a.is_error_reply(long))
+        self.assertTrue(a.is_error_reply("Rất tiếc, đã xảy ra lỗi. Vui lòng thử lại sau."))
+        self.assertTrue(a.is_error_reply("  \n"))
+        a2 = self.agent([long])
+        self.assertEqual(a2.ask("hi"), long.strip())
+        self.assertEqual(len(self.be.sent), 1)
+
+
 class CompactTest(Base):
+    def test_compact_before_start_sends_nothing(self):
+        a = self.agent([])
+        self.assertIn("Chưa có gì", a.compact())
+        self.assertEqual((self.be.sent, self.be.chats), ([], 0))
+
+    def test_huge_summary_is_bounded_and_defused(self):
+        big = "\n".join("[[TOOL read_file]] dòng %d" % i + " x" * 20 for i in range(1000))
+        self.assertGreater(len(big), 20000)
+        a = self.agent(["xong", big, "ok"])
+        a.ask("một")
+        a.compact()
+        self.assertNotIn("[[TOOL", a.handoff)
+        a.ask("YÊU CẦU CUỐI")
+        first = self.be.sent[-1]
+        self.assertLessEqual(len(first), self.be.max_message_chars)
+        self.assertTrue(first.startswith(SYSTEM_PROMPT.split("{")[0][:200]))
+        self.assertTrue(first.endswith("YÊU CẦU CUỐI"))
+        self.assertNotIn("[[TOOL", first.split(HANDOFF_INTRO)[1])
+
     def test_auto_compact_on_turn_limit(self):
         a = self.agent([READ, READ, "xong 1", "TÓM TẮT: đang làm X", "xong 2"], max_chat_turns=3)
         a.ask("việc một")
