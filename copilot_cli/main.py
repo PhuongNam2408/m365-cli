@@ -15,6 +15,7 @@ from .agent import Agent
 from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
+from .inputs import expand_mentions, read_block
 from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, pid_alive
 from .tools import Workspace
 from .ui import TerminalUI
@@ -52,14 +53,8 @@ def load_config(path: Path) -> dict:
 
 
 def read_input(prompt: str) -> str:
-    lines = []
-    while True:
-        line = input(prompt if not lines else c("… ", "2"))
-        if line.endswith("\\"):
-            lines.append(line[:-1])
-            continue
-        lines.append(line)
-        return "\n".join(lines)
+    """One message: a trailing \\ continues on the next line; a line of three double quotes opens a pasted block."""
+    return read_block(lambda p: input(c(p, "2")), input(prompt))
 
 
 def agent_options(cfg: dict) -> dict:
@@ -342,7 +337,10 @@ class SessionRepl:
     def run(self, text: str) -> None:
         self.guard.busy = True
         try:
-            answer = self.agent.ask(text)
+            asked, warnings = expand_mentions(text, self.ws)
+            for w in warnings:
+                self.ui.status("Không đính kèm được " + w)
+            answer = self.agent.ask(asked)
             self.ui.clear_status()
             print("\n" + answer)
             s = self.agent.stats[-1]

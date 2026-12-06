@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
+from .inputs import split_message
 from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
 from .tools import ToolError, Workspace
@@ -312,6 +313,30 @@ class Agent:
         self.chat_turns += 1
         return reply
 
+    def _plan(self, request: str, build) -> tuple:
+        """(leading messages, last message): a request that does not fit one Copilot message (counting the
+        overhead `build` adds) is split into parts; the first carries the overhead, the last the real request."""
+        limit = self.backend.max_message_chars
+        msg = build(request)
+        if len(msg) <= limit:
+            return [], msg
+        budget = max(limit - len(build("")), limit // 4)
+        parts = split_message(request, budget)
+        if len(parts) < 2:
+            return [], msg
+        return [build(parts[0])] + parts[1:-1], parts[-1]
+
+    def _send_leading(self, leading: list, stat: AskStat) -> None:
+        """Send the leading parts of a long request; their replies are ignored (tool calls are not run)."""
+        warned = False
+        for i, part in enumerate(leading, 1):
+            self.ui.status(f"Yêu cầu dài, đang gửi phần {i}/{len(leading) + 1}…")
+            reply = self._send(part, stat)
+            if parse_reply(reply).calls and not warned:
+                warned = True
+                self.ui.status("Copilot gọi công cụ khi tôi còn đang gửi các phần đầu của yêu cầu; "
+                               "bỏ qua các lệnh đó, tiếp tục gửi phần sau.")
+
     def ask(self, request: str) -> str:
         """Handle one user request end-to-end. Returns Copilot's final answer."""
         if self.started and (self.chat_chars >= self.max_chat_chars or self.chat_turns >= self.max_chat_turns):
@@ -321,11 +346,12 @@ class Agent:
         self.stats.append(stat)
         t_start = time.time()
         if not self.started:
-            msg = self._first_message(request)
+            build = self._first_message
         elif self._docs_pending:
-            msg = self._docs_prompt() + "YÊU CẦU CỦA TÔI:\n" + request
+            build = lambda r: self._docs_prompt() + "YÊU CẦU CỦA TÔI:\n" + r
         else:
-            msg = request
+            build = lambda r: r
+        leading, msg = self._plan(request, build)
         self._docs_pending = False
         self.started = True
         format_retries = mangled_run = 0
@@ -333,6 +359,8 @@ class Agent:
         try:
             while steps < self.max_steps:
                 try:
+                    self._send_leading(leading, stat)
+                    leading = []
                     reply = self._send(msg, stat)
                 except ModelLimitError as ex:
                     new = self.backend.use_next_model() if switches < 3 else None
@@ -341,7 +369,7 @@ class Agent:
                     switches += 1
                     self.ui.status(f"{ex}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
                     self.compact(ask_summary=False)   # never ask the exhausted chat: automatic summary
-                    msg = self._first_message(request)
+                    leading, msg = self._plan(request, self._first_message)
                     self.started = True
                     continue            # a model switch does not use up a step
                 steps += 1
