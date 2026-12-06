@@ -110,6 +110,11 @@ class EdgeMockTests(unittest.TestCase):
         self.assertIn("Sonnet 5.5", b.model_warning)
         self.assertEqual(self.mock(b, "document.querySelectorAll('[role=menu]').length"), 0)
 
+    def test_failed_first_model_walks_fallbacks(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["Sonnet 5.5"], pre='window.mockIgnoreClick = ["Opus 5.5"];')
+        self.assertEqual(b.current_model, "Sonnet 5.5")
+        self.assertIn("Opus 5.5", b.model_warning)
+
     def test_disabled_model_without_fallback_uses_default(self):
         b = self.backend(model="Opus 5.5", pre='window.mockDisabled = ["Opus 5.5"];')
         self.assertEqual(b.current_model, "")

@@ -60,7 +60,7 @@ function radio(name) {
   d.innerHTML = '<span><div>' + name + '</div></span>';
   const disabled = (window.mockDisabled || []).includes(name);
   if (disabled) d.setAttribute('aria-disabled', 'true');
-  d.onclick = () => { if (disabled) return; current = name; btn.textContent = name; btn.setAttribute('aria-label', name + ', Model Selector'); closeMenus(); };
+  d.onclick = () => { if (disabled || (window.mockIgnoreClick || []).includes(name)) return; current = name; btn.textContent = name; btn.setAttribute('aria-label', name + ', Model Selector'); closeMenus(); };
   return d;
 }
 btn.onclick = () => {

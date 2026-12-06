@@ -6,7 +6,8 @@
 Mỗi job chạy trên BẢN SAO của workspace (testruns/<id>/ws), tự đồng ý thay đổi file trong bản sao,
 nhưng lệnh shell chỉ được chạy nếu nằm trong danh sách cho phép (build/test/đọc). Kết quả:
 testruns/<id>/result.json, transcript.jsonl (mọi tin nhắn gửi/nhận), events.log, console.log.
-Tạo file testruns/STOP để dừng daemon.
+Tạo file testruns/STOP để dừng daemon. Tạo testruns/cancel/<id> (hoặc ALL) để hủy job đang chạy.
+Daemon tự khởi động lại khi mã nguồn đổi (lúc rảnh); trên Windows os.execv mở TIẾN TRÌNH MỚI rồi tiến trình cũ thoát.
 """
 from __future__ import annotations
 
@@ -282,6 +283,7 @@ def _copy_workspace(src: Path, dst: Path, exclude) -> None:
 CANCEL_POLL = 5.0          # seconds between looks for a cancel file
 CANCEL_ERROR = "đã hủy theo yêu cầu (cancel file)"
 RELOAD_MIN_GAP = 60.0      # a daemon re-executes itself at most once per this many seconds
+_SAVE_LOCK = threading.Lock()   # result.json is written by the main thread and the cancel watcher
 _exit = os._exit           # replaced in tests
 
 
@@ -339,19 +341,26 @@ def run_job(job_file: str) -> int:
     t0 = time.time()
 
     def save():
-        result["total_secs"] = round(time.time() - t0, 1)
-        (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        with _SAVE_LOCK:
+            result["total_secs"] = round(time.time() - t0, 1)
+            tmp = out / "result.json.tmp"
+            tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, out / "result.json")
 
     backend = None
     cancelled = threading.Event()
     done_evt = threading.Event()
     cur_req = [None]
+    ui_log = lambda m: (out / "events.log").open("a", encoding="utf-8").write(f"{time.strftime('%H:%M:%S')} [warn] {m}\n")
 
     def watch_cancel():
         while not done_evt.wait(CANCEL_POLL):
             f = cancel_file(jid)
             if f is None:
                 continue
+            if f.name == "ALL":
+                print(time.strftime("%H:%M:%S"), "CẢNH BÁO: testruns/cancel/ALL đang tồn tại, job bị hủy; hãy xóa file này.")
+                ui_log("CẢNH BÁO: testruns/cancel/ALL đang tồn tại; xóa file này sau khi dừng job")
             cancelled.set()
             if cur_req[0] is not None:
                 result["requests"].append({"request": cur_req[0], "answer": "", "error": CANCEL_ERROR,
@@ -364,10 +373,7 @@ def run_job(job_file: str) -> int:
                 transcript.flush()
             except Exception:  # noqa: BLE001
                 pass
-            if backend:
-                closer = threading.Thread(target=lambda: backend.close(), daemon=True)
-                closer.start()
-                closer.join(10)
+            # no backend.close(): Playwright's sync API is bound to the main thread; process exit is the cleanup
             _drop_cancel(f)
             _exit(3)
             return
@@ -503,12 +509,18 @@ def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll
     "timeout" or "cancelled"."""
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
     t0 = time.time()
+    warned = False
     while True:
         try:
             return proc.wait(timeout=poll)
         except subprocess.TimeoutExpired:
             pass
         f = cancel_file(jid)
+        if f is not None and f.name == "ALL" and not warned:
+            warned = True
+            print(time.strftime("%H:%M:%S"), "CẢNH BÁO: testruns/cancel/ALL đang tồn tại, job bị hủy; hãy xóa file này.")
+            log.write("CẢNH BÁO: testruns/cancel/ALL đang tồn tại, job bị hủy\n")
+            log.flush()
         reason = "cancelled" if f is not None else ("timeout" if time.time() - t0 > timeout else None)
         if reason is None:
             continue

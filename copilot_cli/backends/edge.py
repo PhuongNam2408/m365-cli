@@ -212,12 +212,8 @@ class EdgeBackend(Backend):
                     if self.model != wanted:
                         self.model_warning = f"Model {wanted} không dùng được (disabled); dùng {self.current_model}"
                     break
-                except BackendError as ex:
-                    if not isinstance(ex, _ModelDisabled) and self.model == wanted:
-                        # keep working with Copilot's default model rather than failing the whole session
-                        self.model_warning = str(ex)
-                        break
-                    # the model is disabled, or a fallback failed: keep walking the chain
+                except BackendError:
+                    # disabled or failed for any other reason: walk the rest of the chain
                     if not self.use_next_model():   # exhausted (or the chain reaches the page default)
                         self.model_warning = f"Model {wanted} không dùng được (disabled); dùng mặc định"
                         break
@@ -291,7 +287,7 @@ class EdgeBackend(Backend):
         st0 = self._state()
         before_id = st0["reply"]["id"] if st0["reply"] else None
         before_copies = st0["copies"]
-        before_notice = st0.get("notice")
+        before_notice = st0.get("notice") or None
         before_text = st0["reply"]["text"] if st0["reply"] else ""
 
         n = self.page.evaluate(js.PASTE_JS, [sel, text])
@@ -345,7 +341,8 @@ class EdgeBackend(Backend):
             end = time.time() + self.send_verify_secs
             while True:
                 st = self._state()
-                if st.get("notice") != before_notice or st.get("notice") is None:
+                nt = st.get("notice")
+                if nt is not False and (nt is None or nt != before_notice):   # False = unknown (state read failed)
                     cleared = True
                 try:
                     n = self.page.evaluate(js.INPUT_LEN_JS, sel)
@@ -375,7 +372,7 @@ class EdgeBackend(Backend):
                                                     self.sel.get("notice_content", []),
                                                     self.sel.get("scroll_sentinel", [])])
         except Exception:  # noqa: BLE001 - page re-rendering
-            return {"reply": None, "stop": False, "copies": 0, "notice": None}
+            return {"reply": None, "stop": False, "copies": 0, "notice": False}   # notice False = unknown
 
     def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None,
                     before_text: str = "", notice_cleared: bool = False) -> str:

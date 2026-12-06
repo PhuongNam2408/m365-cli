@@ -284,6 +284,27 @@ class CancelAndReload(unittest.TestCase):
         self.assertEqual(res["requests"][0]["error"], runner.CANCEL_ERROR)
         self.assertFalse(cf.exists())
 
+    def test_result_json_save_is_atomic_and_locked(self):
+        import inspect
+        src = inspect.getsource(runner.run_job)
+        self.assertIn("_SAVE_LOCK", src)
+        self.assertIn("os.replace", src)
+
+    def test_watcher_does_not_close_backend_from_thread(self):
+        import inspect
+        src = inspect.getsource(runner.run_job)
+        self.assertNotIn("closer", src)
+
+    def test_cancel_all_warns(self):
+        (runner.RUNS / "cancel" / "ALL").write_text("")
+        import io, contextlib
+        buf = io.StringIO()
+        with open(Path(self.tmp.name) / "log", "w+") as log, contextlib.redirect_stdout(buf):
+            runner.run_job_process([sys.executable, "-c", "import time; time.sleep(60)"], "jz", 600, log, poll=0.2)
+            log.seek(0)
+            self.assertIn("ALL", log.read())
+        self.assertIn("ALL", buf.getvalue())
+
     def test_should_reload_decision(self):
         f = runner.should_reload
         self.assertFalse(f(100.0, [50.0, 99.0], None, 500.0))
