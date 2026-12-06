@@ -12,16 +12,17 @@ from typing import Callable, Optional
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
-from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS,
+from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
                        SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
 from .skills import SkillError, SkillLibrary
+from .tasks import TaskList
 from .tools import ToolError, Workspace
 
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
-KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember", "skill")
+KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember", "skill", "todo")
 MAX_MEMORY_CHARS = 4000
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
@@ -145,6 +146,7 @@ class NullUI:
     def prose(self, text): pass
     def tool(self, name, label): pass
     def tool_result(self, name, ok, summary): pass
+    def tasks(self, text): pass
     def confirm(self, kind, title, detail): return True, ""
     def status(self, text): pass
 
@@ -157,8 +159,10 @@ class Agent:
                  on_turn: Optional[Callable[[str, str, float], None]] = None,
                  memory_text: Optional[Callable[[], str]] = None,
                  remember_fn: Optional[Callable[[str], str]] = None,
-                 skills: Optional[SkillLibrary] = None):
+                 skills: Optional[SkillLibrary] = None,
+                 tasks: Optional[TaskList] = None):
         self.skills = skills
+        self.tasks = tasks
         self.on_turn = on_turn
         self.memory_text = memory_text
         self.remember_fn = remember_fn
@@ -298,16 +302,52 @@ class Agent:
         listing = re.sub(r"\[(?=\[)", "[ ", self.skills.prompt_section(max(room, 0)))   # defuse tool markers
         return SKILLS_PROMPT.replace("{list}", listing)
 
+    def _tasks_prompt(self) -> str:
+        return TASKS_PROMPT if self.tasks is not None else ""
+
+    def _todo(self, a: dict) -> str:
+        """Run one todo action; returns the rendered list. ValueError (Vietnamese) on bad input."""
+        if self.tasks is None:
+            raise ValueError("Phiên này không có danh sách việc.")
+        tl, action = self.tasks, str(a.get("action", "")).strip().lower()
+        try:
+            if action == "add":
+                titles = [t.strip() for t in str(a.get("content", "")).split("\n") if t.strip()]
+                if not titles and str(a.get("title", "")).strip():
+                    titles = [str(a["title"])]
+                if not titles:
+                    raise ValueError("Thiếu việc cần thêm (title hoặc [[CONTENT]], mỗi dòng một việc).")
+                for t in titles:
+                    tl.add(t, str(a.get("note", "")))
+            elif action in ("start", "done", "block"):
+                tl.set_status(a.get("id", ""), {"start": "in_progress", "done": "completed", "block": "blocked"}[action])
+            elif action == "update":
+                if "title" not in a and "note" not in a:
+                    raise ValueError("update cần title hoặc note.")
+                tl.update(a.get("id", ""), a.get("title"), a.get("note"))
+            elif action == "clear":
+                tl.clear(done_only=str(a.get("id", "")).strip().lower() == "done")
+            elif action != "list":
+                raise ValueError(f"action '{action}' không hợp lệ (add, start, done, block, update, list, clear).")
+        finally:
+            warn = tl.take_warning()
+            if warn:
+                self.ui.status(warn)
+        text = tl.render()
+        if action != "list":
+            self.ui.tasks(text)
+        return text
+
     def _first_message(self, request: str) -> str:
         if self.handoff:
             request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
-                  "skills": self._skills_prompt(),
+                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(),
                   "request": request}
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -508,6 +548,11 @@ class Agent:
                 except SkillError as ex:
                     raise ToolError(str(ex))
                 self.ui.tool_result(name, True, f"{out.count(chr(10)) + 1} dòng")
+                return True, out, False
+            if name == "todo":
+                self.ui.tool(name, label)
+                out = self.ws.truncate(self._todo(a))
+                self.ui.tool_result(name, True, out.rsplit("\n", 1)[-1])
                 return True, out, False
             if name == "remember":
                 self.ui.tool(name, label)

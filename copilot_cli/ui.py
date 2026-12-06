@@ -11,7 +11,7 @@ SPIN = "|/-\\"
 TOOL_LABEL = {
     "list_dir": "Liệt kê", "read_file": "Đọc", "search": "Tìm",
     "write_file": "Ghi", "edit_file": "Sửa", "run_command": "Chạy",
-    "doc_search": "Tra tài liệu", "doc_read": "Đọc tài liệu",
+    "doc_search": "Tra tài liệu", "doc_read": "Đọc tài liệu", "todo": "Việc",
 }
 
 
@@ -89,6 +89,11 @@ class TerminalUI:
             label = getattr(self, "_pending", TOOL_LABEL.get(name, name))
             print(f"{dot} {c(label, '1')} {c('— ' + head, '2')}" if ok else f"{dot} {label} — {c(head, '31')}",
                   file=self.out)
+
+    def tasks(self, text: str) -> None:
+        self.clear_status()
+        for line in text.splitlines():
+            print(c("  " + line[: _width() - 3], "2" if line.startswith("☑") else "0"), file=self.out)
 
     # ------------------------------------------------------------ confirmation
     def confirm(self, kind: str, title: str, detail: str):

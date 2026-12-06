@@ -200,7 +200,7 @@ text: Dùng UART2 cho modem, baud 115200
 (remember: lưu một ý ngắn vào bộ nhớ dự án (MEMORY.md) để các chat sau còn nhớ. Gọi khi tôi bảo "nhớ ..." \
 hoặc khi bạn phát hiện một quy ước/quyết định quan trọng của dự án; mỗi lần một ý, không lưu bí mật hay mật khẩu.)
 
-{skills}QUY TẮC:
+{skills}{tasks}QUY TẮC:
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
 2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
@@ -233,6 +233,25 @@ skill quy trình (brainstorming, systematic-debugging) trước skill kỹ thu�
 
 """
 SKILLS_SECTION_CHARS = 3000
+
+TASKS_PROMPT = """\
+[[TOOL todo]]
+action: add
+[[CONTENT]]
+đọc mã nguồn
+viết test
+[[END]]
+
+[[TOOL todo]]
+action: done
+id: 1
+[[END]]
+(todo: danh sách việc của phiên. action: add (mỗi dòng trong [[CONTENT]] là một việc, hoặc title: ...; note không bắt buộc), \
+start (đang làm), done (xong), block (bị chặn), update (đổi title/note), list, clear (xóa hết; id: done chỉ xóa việc đã xong); \
+start/done/block/update cần id. Với việc nhiều bước, hãy lập danh sách rồi cập nhật khi làm; mỗi lúc chỉ một việc đang làm.)
+Plan và spec (thiết kế) lưu trong copilot_memory/plans và copilot_memory/specs (file .md).
+
+"""
 
 FORMAT_REMINDER = (
     "Có lỗi định dạng khi đọc lệnh công cụ của bạn:\n{errors}\n"

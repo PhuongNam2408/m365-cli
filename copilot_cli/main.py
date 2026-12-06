@@ -18,6 +18,7 @@ from .docs import DocError
 from .inputs import expand_mentions, read_block
 from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, pid_alive
 from .skills import SkillLibrary, default_dirs
+from .tasks import TaskList
 from .tools import Workspace
 from .ui import TerminalUI
 
@@ -40,6 +41,7 @@ Lệnh trong phiên:
   /sessions      liệt kê các phiên gần đây của thư mục này
   /resume [số|id]  tiếp tục một phiên cũ (không có tham số: hiện danh sách để chọn)
   /skills        liệt kê các skill (kỹ năng) có sẵn;  /<tên skill> [yêu cầu]  chạy yêu cầu theo skill đó
+  /tasks         xem danh sách việc của phiên;  /plan  xem plan mới nhất (copilot_memory/plans)
   /remember <nội dung>  ghi một ý vào bộ nhớ dự án (copilot_memory/MEMORY.md)
   /memory        xem bộ nhớ dự án;  /forget <chuỗi>  xóa các dòng chứa chuỗi đó
   /cd <thư mục>  chuyển sang dự án khác (đóng phiên này, mở phiên của thư mục mới)
@@ -254,7 +256,8 @@ class SessionRepl:
         return Agent(self.backend, self.ws, self.ui, max_steps=self.cfg.get("max_steps", 25),
                      env_facts=self.env_facts_for(self.ws, self.env, self.found),
                      on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(MEMORY_CHARS),
-                     remember_fn=lambda text: self.store.remember(text, "copilot"), skills=self.skills, **agent_options(self.cfg))
+                     remember_fn=lambda text: self.store.remember(text, "copilot"), skills=self.skills,
+                     tasks=TaskList(self.store.memory_dir / "tasks.json"), **agent_options(self.cfg))
 
     def attach_project_docs(self, extra=()) -> None:
         for d in list(self.cfg.get("docs") or []) + list(extra):
@@ -391,6 +394,28 @@ class SessionRepl:
             print(f"  {s.name:<28} {s.source:<8} {' '.join(s.description.split())[:100]}")
         for e in self.skills.errors:
             print(c("Bỏ qua skill lỗi: " + e, "33"))
+
+    def cmd_tasks(self) -> None:
+        tl = self.agent.tasks
+        text = tl.render()
+        warn = tl.take_warning()
+        if warn:
+            print(c(warn, "33"))
+        print(text)
+
+    def cmd_plan(self) -> None:
+        plans = self.store.memory_dir / "plans"
+        try:
+            files = [p for p in plans.iterdir() if p.is_file()]
+            newest = max(files, key=lambda p: p.stat().st_mtime)
+            lines = newest.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            print("Hiện chưa có plan nào (đặt file .md trong copilot_memory/plans/).")
+            return
+        print(c(f"Plan: {newest.name}", "1"))
+        print("\n".join(lines[:40]))
+        if len(lines) > 40:
+            print(c(f"… (+{len(lines) - 40} dòng nữa trong {newest})", "2"))
 
     def cmd_skill(self, skill, args: str, text: str) -> None:
         """/<skill> [yêu cầu]: the request plus the skill body (first SKILL_BODY_CHARS; the rest via the skill tool)."""
@@ -550,6 +575,10 @@ class SessionRepl:
             self.cmd_memory(cmd, arg)
         elif cmd == "/skills":
             self.cmd_skills()
+        elif cmd == "/tasks":
+            self.cmd_tasks()
+        elif cmd == "/plan":
+            self.cmd_plan()
         elif cmd.startswith("/") and self.skills.get(cmd[1:]) is not None:
             self.cmd_skill(self.skills.get(cmd[1:]), arg.strip(), text)
         elif cmd.startswith("/"):
