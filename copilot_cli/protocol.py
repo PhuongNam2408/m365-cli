@@ -241,3 +241,16 @@ D4. Trả lời kèm nguồn dạng (nguồn: <source> # <heading>) cho từng �
 D5. Nếu không tìm thấy trong tài liệu thì nói rõ là không tìm thấy, đừng bịa.
 
 """
+
+
+HANDOFF_PROMPT = (
+    "Cuộc chat này đã dài nên tôi sẽ chuyển sang cuộc chat mới. Hãy viết BẢN TÓM TẮT BÀN GIAO "
+    "tối đa 2.500 ký tự, bằng tiếng Việt, gồm: (1) mục tiêu hiện tại của tôi; (2) các file đã sửa hoặc tạo "
+    "(đường dẫn + thay đổi chính); (3) các quyết định quan trọng và lý do; (4) việc còn dở / bước tiếp theo. "
+    "KHÔNG dùng khối [[TOOL]] và không gọi công cụ; chỉ viết bản tóm tắt."
+)
+
+HANDOFF_INTRO = (
+    "Đây là cuộc chat MỚI, tiếp nối một cuộc chat trước đó đã quá dài. Bản tóm tắt bàn giao của cuộc chat trước:\n"
+    "-----\n"
+)

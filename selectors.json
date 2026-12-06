@@ -21,6 +21,16 @@
   "copy_button": [
     "[data-testid='CopyButtonTestId']"
   ],
+  "error_patterns": [
+    "Something went wrong",
+    "I'm sorry, I can't respond",
+    "wasn't able to respond",
+    "too many requests",
+    "reached the limit",
+    "Đã xảy ra lỗi",
+    "Rất tiếc",
+    "try again later"
+  ],
   "login_hosts": [
     "login.microsoftonline.com",
     "login.live.com",

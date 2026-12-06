@@ -1,0 +1,162 @@
+"""Task 4: retry on Copilot error replies, automatic/manual session handoff (/compact)."""
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from copilot_cli import main as cli_main
+from copilot_cli.agent import Agent
+from copilot_cli.backends.base import Backend, BackendError
+from copilot_cli.protocol import HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT
+from copilot_cli.tools import Workspace
+from copilot_cli.ui import TerminalUI
+
+SHELL = "bash"
+ERR = "Something went wrong. Please try again."
+READ = "[[TOOL list_dir]]\npath: .\n[[END]]"
+
+
+class Scripted(Backend):
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.sent = []
+        self.chats = 0
+        self.log = []   # ("send"|"new", text)
+
+    def new_chat(self):
+        self.chats += 1
+        self.log.append(("new", ""))
+
+    def send(self, text, progress=None):
+        self.sent.append(text)
+        self.log.append(("send", text))
+        return self.replies.pop(0)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def agent(self, replies, **kw):
+        self.be = Scripted(replies)
+        kw.setdefault("retry_wait", 0)
+        return Agent(self.be, Workspace(str(self.root), shell=SHELL), **kw)
+
+
+class RetryTest(Base):
+    def test_retry_once_then_success(self):
+        a = self.agent([ERR, "xong"])
+        self.assertEqual(a.ask("hi"), "xong")
+        self.assertEqual(len(self.be.sent), 2)
+        self.assertEqual(self.be.sent[0], self.be.sent[1])
+
+    def test_retry_twice_raises(self):
+        a = self.agent([ERR, ERR])
+        with self.assertRaises(BackendError) as cm:
+            a.ask("hi")
+        self.assertIn("Copilot báo lỗi", str(cm.exception))
+        self.assertIn("Something went wrong", str(cm.exception))
+
+    def test_reply_mentioning_error_with_tools_is_not_error(self):
+        a = self.agent(["Lỗi 'Something went wrong' xuất hiện.\n" + READ, "xong"])
+        self.assertEqual(a.ask("hi"), "xong")
+        self.assertEqual(len(self.be.sent), 2)
+        self.assertFalse(a.is_error_reply("tôi thấy Something went wrong\n[[TOOL x]]"))
+        self.assertTrue(a.is_error_reply("TOO MANY REQUESTS"))
+        self.assertFalse(a.is_error_reply("bình thường"))
+
+    def test_custom_patterns(self):
+        a = self.agent(["boom", "ok"], error_patterns=["BOOM"])
+        self.assertEqual(a.ask("x"), "ok")
+        self.assertEqual(len(self.be.sent), 2)
+
+
+class CompactTest(Base):
+    def test_auto_compact_on_turn_limit(self):
+        a = self.agent([READ, READ, "xong 1", "TÓM TẮT: đang làm X", "xong 2"], max_chat_turns=3)
+        a.ask("việc một")
+        a.ask("việc hai")
+        self.assertEqual(self.be.sent[3], HANDOFF_PROMPT)
+        self.assertEqual(self.be.chats, 1)
+        first = self.be.sent[4]
+        self.assertIn("TÓM TẮT: đang làm X", first)
+        self.assertIn(SYSTEM_PROMPT.split("{")[0][:60], first)
+        self.assertIn(HANDOFF_INTRO, first)
+        self.assertTrue(first.endswith("việc hai"))
+        self.assertEqual((a.chat_turns, a.handoff), (1, "TÓM TẮT: đang làm X"))
+
+    def test_auto_compact_on_chars(self):
+        a = self.agent(["a" * 500, "TT", "ok"], max_chat_chars=400)
+        a.ask("một")
+        a.ask("hai")
+        self.assertEqual(self.be.sent[1], HANDOFF_PROMPT)
+
+    def test_compact_error_uses_fallback(self):
+        (self.root / "f.txt").write_text("x")
+        a = self.agent(["[[TOOL write_file]]\npath: f.txt\n[[CONTENT]]\ny\n[[END]]", "xong", ERR, ERR, "ok"])
+        a.ws.root  # noqa
+        a.ui.confirm = lambda *x: (True, "")
+        a.ask("sửa f")
+        s = a.compact()
+        self.assertIn("sửa f", s)
+        self.assertIn("f.txt", s)
+        self.assertEqual(self.be.chats, 1)
+        a.ask("tiếp")
+        self.assertIn("sửa f", self.be.sent[-1])
+        self.assertTrue(self.be.sent[-1].endswith("tiếp"))
+
+    def test_docs_prompt_kept_after_handoff(self):
+        a = self.agent(["xong", "TT", "ok"], max_chat_turns=1)
+        a._docs_prompt = lambda: "DOCS_MARK\n"
+        a.ask("một")
+        a.ask("hai")
+        self.assertIn("DOCS_MARK", self.be.sent[2])
+        self.assertLess(self.be.sent[2].index("DOCS_MARK"), self.be.sent[2].index("TT"))
+
+    def test_new_chat_resets_counters_and_handoff(self):
+        a = self.agent(["xong", "TT"])
+        a.ask("một")
+        a.compact()
+        a.new_chat()
+        self.assertEqual((a.chat_turns, a.chat_chars, a.handoff), (0, 0, ""))
+
+
+class CompactCommandTest(Base):
+    def test_manual_compact_command(self):
+        be = Scripted(["ok", "TÓM TẮT CHAT", "ok2"])
+        be.start = lambda: None
+        be.close = lambda: None
+        be.current_model = "x"
+        buf = io.StringIO()
+        with mock.patch.object(cli_main, "make_backend", lambda cfg, args: be), \
+                mock.patch.object(cli_main, "APP_DIR", self.root / "app"), \
+                mock.patch("builtins.input", side_effect=["/compact", "hỏi", "/compact", "tiếp", EOFError()]), \
+                mock.patch.object(cli_main, "TerminalUI", lambda **kw: TerminalUI(out=buf, **kw)), \
+                mock.patch.object(cli_main.signal, "signal"), redirect_stdout(buf):
+            rc = cli_main.main(["-C", str(self.root), "--config", str(self.root / "none.json")])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("Chưa có gì để tóm tắt", out)
+        self.assertIn("TÓM TẮT CHAT", out)
+        self.assertEqual(be.sent[1], HANDOFF_PROMPT)
+        self.assertIn("TÓM TẮT CHAT", be.sent[2])
+        self.assertEqual(be.chats, 2)   # initial + handoff
+
+
+class SelectorsTest(unittest.TestCase):
+    def test_error_patterns_present(self):
+        import json
+        sel = json.loads((Path(__file__).resolve().parents[1] / "selectors.json").read_text(encoding="utf-8"))
+        self.assertIn("Something went wrong", sel["error_patterns"])
+        self.assertEqual(len(sel["error_patterns"]), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

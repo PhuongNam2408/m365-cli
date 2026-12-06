@@ -8,15 +8,19 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .backends.base import Backend
+from .backends.base import Backend, BackendError
 from .docs import DocError, DocLibrary, IndexStats
-from .protocol import DOCS_PROMPT, FORMAT_REMINDER, SYSTEM_PROMPT, format_result, parse_reply
+from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT,
+                       format_result, parse_reply)
 from .tools import ToolError, Workspace
 
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
 KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
+DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
+                          "too many requests", "reached the limit", "Đã xảy ra lỗi", "Rất tiếc",
+                          "try again later"]
 
 
 CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lại với phạm vi nhỏ hơn]"
@@ -138,7 +142,8 @@ class NullUI:
 
 class Agent:
     def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25,
-                 docs: DocLibrary | None = None):
+                 docs: DocLibrary | None = None, error_patterns: list | None = None,
+                 max_chat_chars: int = 250_000, max_chat_turns: int = 60, retry_wait: float = 5.0):
         self.docs = docs if docs is not None else DocLibrary()
         self._docs_pending = False   # docs attached after the chat started: announce on the next message
         self.backend = backend
@@ -148,12 +153,60 @@ class Agent:
         self.started = False
         self.undo_stack = []      # (Path, previous bytes or None if the file did not exist)
         self.stats = []           # AskStat per request
+        self.error_patterns = list(DEFAULT_ERROR_PATTERNS if error_patterns is None else error_patterns)
+        self.max_chat_chars = max_chat_chars
+        self.max_chat_turns = max_chat_turns
+        self.retry_wait = retry_wait
+        self.chat_chars = 0       # characters sent + received in the current Copilot chat
+        self.chat_turns = 0       # messages sent in the current Copilot chat
+        self.handoff = ""         # summary to carry into the next (new) chat
 
     # ------------------------------------------------------------------
     def new_chat(self) -> None:
         self.backend.new_chat()
+        self._reset_chat()
+        self.handoff = ""
+
+    def _reset_chat(self) -> None:
         self.started = False
         self._docs_pending = False
+        self.chat_chars = 0
+        self.chat_turns = 0
+
+    def is_error_reply(self, text: str) -> bool:
+        """Copilot's own error message (not a real answer). Replies with tool calls never count."""
+        if "[[TOOL" in text:
+            return False
+        low = text.lower()
+        return any(p.lower() in low for p in self.error_patterns if p)
+
+    def compact(self) -> str:
+        """Ask Copilot for a handoff summary, open a new chat; the next ask() starts it with the summary."""
+        try:
+            summary = self._send(HANDOFF_PROMPT, AskStat("(compact)")).strip()
+            if self.is_error_reply(summary):
+                summary = ""
+        except BackendError:
+            summary = ""
+        if not summary:
+            summary = self._fallback_summary()
+        self.backend.new_chat()
+        self._reset_chat()
+        self.handoff = summary
+        return summary
+
+    def _fallback_summary(self) -> str:
+        reqs = [s.request.replace("\n", " ")[:200] for s in self.stats if s.request != "(compact)"][-5:]
+        files = []
+        for p, _ in self.undo_stack:
+            r = self.ws.rel(p)
+            if r not in files:
+                files.append(r)
+        lines = ["(Copilot không tóm tắt được; đây là bản tóm tắt tự động.)",
+                 "Các yêu cầu gần nhất của tôi:"] + [f"- {r}" for r in reqs]
+        if files:
+            lines += ["File đã sửa/tạo: " + ", ".join(files[-30:])]
+        return "\n".join(lines)
 
     def attach_docs(self, root: str, cache_dir=None, progress=None) -> IndexStats:
         stats = self.docs.add(root, cache_dir, progress)
@@ -168,6 +221,8 @@ class Agent:
         return DOCS_PROMPT.replace("{collections}", listing)
 
     def _first_message(self, request: str) -> str:
+        if self.handoff:
+            request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "docs": self._docs_prompt(), "request": request}
         text = SYSTEM_PROMPT
@@ -179,11 +234,22 @@ class Agent:
         msg = self._fit(msg)
         t = time.time()
         reply = self.backend.send(msg, progress=self.ui.progress)
+        if self.is_error_reply(reply):
+            self.ui.status("Copilot báo lỗi, thử lại…")
+            time.sleep(self.retry_wait)
+            reply = self.backend.send(msg, progress=self.ui.progress)
+            if self.is_error_reply(reply):
+                raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])
         stat.turns.append(TurnStat(time.time() - t, len(msg), len(reply), 0))
+        self.chat_chars += len(msg) + len(reply)
+        self.chat_turns += 1
         return reply
 
     def ask(self, request: str) -> str:
         """Handle one user request end-to-end. Returns Copilot's final answer."""
+        if self.started and (self.chat_chars >= self.max_chat_chars or self.chat_turns >= self.max_chat_turns):
+            self.ui.status("Cuộc chat đã dài, đang tóm tắt để chuyển sang chat mới…")
+            self.compact()
         stat = AskStat(request)
         self.stats.append(stat)
         t_start = time.time()

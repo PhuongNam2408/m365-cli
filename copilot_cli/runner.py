@@ -185,7 +185,7 @@ def _copy_workspace(src: Path, dst: Path, exclude) -> None:
 def run_job(job_file: str) -> int:
     from .agent import Agent
     from .backends.base import BackendError
-    from .main import load_config, make_backend, DEFAULT_CONFIG
+    from .main import load_config, make_backend, agent_options, DEFAULT_CONFIG
     from .tools import Workspace
 
     job = json.loads(Path(job_file).read_text(encoding="utf-8"))
@@ -216,6 +216,7 @@ def run_job(job_file: str) -> int:
             headless = job.get("headless")
             model = job.get("model")
         backend = make_backend(cfg, A)
+        backend.debug_dir = str(out)
         if job.get("max_message_chars"):
             backend.max_message_chars = job["max_message_chars"]
         orig_send = backend.send
@@ -237,7 +238,7 @@ def run_job(job_file: str) -> int:
         ws = Workspace(str(ws_dir), shell=job.get("shell", cfg.get("shell", "auto")),
                        max_output=cfg.get("max_tool_output_chars", 12000))
         ui = UnattendedUI(ws.root, out / "events.log")
-        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40))
+        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), **agent_options(cfg))
         for d in job.get("docs", []):
             p = Path(d) if Path(d).is_absolute() else APP_DIR / d
             st = agent.attach_docs(str(p), cache_dir=str(APP_DIR / ".copilot-cli-cache"))
@@ -245,6 +246,7 @@ def run_job(job_file: str) -> int:
         backend.start()
         agent.new_chat()
         result["model"] = backend.current_model
+        result["model_warning"] = getattr(backend, "model_warning", None)
         for req in job["requests"]:
             t = time.time()
             ui.status(f"YÊU CẦU: {req[:300]}")

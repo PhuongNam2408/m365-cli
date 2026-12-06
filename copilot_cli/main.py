@@ -22,6 +22,7 @@ HELP = """\
 Lệnh trong phiên:
   /model [tên]   xem / đổi model (vd: /model Opus 5.5, /model Auto, /model GPT-6)
   /new           bắt đầu cuộc chat Copilot mới
+  /compact       tóm tắt cuộc chat rồi chuyển sang chat mới (khi chat quá dài)
   /undo          hoàn tác thay đổi file gần nhất (gọi nhiều lần để lùi tiếp)
   /docs          xem các bộ tài liệu đã đính kèm; /docs add <thư mục> để thêm bộ mới
   /stats         thời gian và số lượt của các yêu cầu trong phiên
@@ -46,6 +47,22 @@ def read_input(prompt: str) -> str:
             continue
         lines.append(line)
         return "\n".join(lines)
+
+
+def agent_options(cfg: dict) -> dict:
+    """Agent kwargs from config.json (chat limits) and selectors.json (error_patterns)."""
+    opts = {}
+    if "max_chat_chars" in cfg:
+        opts["max_chat_chars"] = cfg["max_chat_chars"]
+    if "max_chat_turns" in cfg:
+        opts["max_chat_turns"] = cfg["max_chat_turns"]
+    try:
+        sel = json.loads((APP_DIR / "selectors.json").read_text(encoding="utf-8"))
+        if sel.get("error_patterns"):
+            opts["error_patterns"] = sel["error_patterns"]
+    except (OSError, ValueError):
+        pass
+    return opts
 
 
 def make_backend(cfg: dict, args):
@@ -168,7 +185,7 @@ def main(argv=None) -> int:
     ws = Workspace(args.cwd, shell=args.shell or cfg.get("shell", "auto"),
                    max_output=cfg.get("max_tool_output_chars", 12000))
     ui = TerminalUI(model_name=lambda: backend.current_model, auto_yes=args.yes)
-    agent = Agent(backend, ws, ui, max_steps=cfg.get("max_steps", 25))
+    agent = Agent(backend, ws, ui, max_steps=cfg.get("max_steps", 25), **agent_options(cfg))
 
     print(c("copilot-cli", "1;35"), c(f"· {ws.root} · shell {ws.shell}", "2"))
     for d in list(cfg.get("docs") or []) + args.docs:
@@ -183,6 +200,8 @@ def main(argv=None) -> int:
         backend.close()
         return 1
     ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
+    if getattr(backend, "model_warning", None):
+        print(c(f"Cảnh báo: {backend.model_warning} — đang dùng model mặc định của Copilot.", "33"))
 
     guard = StopOnCtrlC(backend)
 
@@ -223,6 +242,18 @@ def main(argv=None) -> int:
             elif cmd == "/new":
                 agent.new_chat()
                 ui.status(f"Đã mở cuộc chat mới · model: {backend.current_model or 'mặc định'}")
+            elif cmd == "/compact":
+                if not agent.started:
+                    print(c("Chưa có gì để tóm tắt (chat còn trống).", "33"))
+                else:
+                    try:
+                        ui.status("Đang nhờ Copilot tóm tắt…")
+                        summary = agent.compact()
+                        ui.clear_status()
+                        print(f"Đã chuyển sang chat mới. Bản tóm tắt ({len(summary)} ký tự):\n{summary}")
+                    except BackendError as ex:
+                        ui.clear_status()
+                        print(c(f"Lỗi Copilot: {ex}", "31"))
             elif cmd == "/model":
                 if not arg.strip():
                     print(f"Model hiện tại: {backend.current_model or 'mặc định'}")
