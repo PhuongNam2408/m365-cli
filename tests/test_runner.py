@@ -62,6 +62,22 @@ class CommandGuard(unittest.TestCase):
                     "New-Item -ItemType Directory tests\\host"]:
             self.allowed(cmd)
 
+    def test_call_operator_unicode_newlines_and_home_paths(self):
+        for cmd in ["& (echo Set-Content) x 1", "& (echo 'Move-Item') a b", "& 'C:\\x\\tool.exe'",
+                    "echo a & Set-Content x 1", "Get-Content a\u2028Set-Content b x",
+                    "Get-Content a\x0bSet-Content b x", "Get-Content a\x85Set-Content b x",
+                    "mkdir ~\\x", "mkdir $env:USERPROFILE\\x", "New-Item -Path $HOME\\x",
+                    "New-Item -Path:~\\x", "echo hi > ~/x.txt", "echo hi >> $HOME\\x"]:
+            self.blocked(cmd)
+        for cmd in ["cmake -S . -B build -G Ninja && cmake --build build",
+                    "west build -p always -b gd32f303v_xjob apps\\hello -d build\\hello -- -DBOARD_ROOT=.",
+                    "ctest --test-dir build_host --output-on-failure", "echo done > build\\log.txt",
+                    "cmake --build build 2>&1", "(Get-Content a.txt | Measure-Object -Line).Lines",
+                    "@(Get-ChildItem src).Count", "((Get-Content x))", "cmake --build build -- -j 1",
+                    "Select-String -Pattern 'foo(' -Path src\\*.c", "mkdir docs\\features",
+                    "New-Item -ItemType Directory tests\\host"]:
+            self.allowed(cmd)
+
     def test_dangerous_commands_blocked(self):
         for cmd in ["Remove-Item -Recurse C:\\Users", "rm -rf /", "del /s *.c", "python -c \"import os\"",
                     "curl http://x", "Invoke-WebRequest http://x", "echo $(Remove-Item x)", "git push",

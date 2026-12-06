@@ -73,25 +73,27 @@ def _mask_quoted(text: str) -> str:
 
 def check_command(command: str, workspace: Path) -> str | None:
     """Return None if the command may run unattended, else a Vietnamese reason."""
-    if "\r" in command or "\n" in command:
+    if re.search("[\r\n\x0b\x0c\x85\u2028\u2029]", command):
         return "không được dùng xuống dòng (mỗi lệnh phải trên một dòng)"
     for pat in DENY_PATTERNS:
         if re.search(pat, command):
             return f"mẫu bị cấm '{pat}'"
     masked = _mask_quoted(command)
+    if re.search(r"(?<![&>])&(?!&)", masked):   # call operator / background operator (2>&1 and && stay)
+        return "không được dùng toán tử & đơn (gọi lệnh gián tiếp)"
     for pat in MEMBER_PATTERNS:
         if re.search(pat, masked):
             return f"không được gọi phương thức/thành viên .NET (mẫu '{pat}')"
     for mseg in re.split(r"&&|\|\||;|\|", masked):
-        mseg = re.sub(r"^(?:[\s&]|@?\()+", "", mseg)
+        mseg = re.sub(r"^(?:\s|@?\()+", "", mseg)
         if "(" in mseg:
             return "không được dùng biểu thức con trong ngoặc ở vị trí đối số"
     for m in re.finditer(r">+\s*([^\s|;&]+)", command):
         target = m.group(1).strip("'\"")
-        if re.match(r"^([a-zA-Z]:|\\\\|/)", target) or ".." in target:
+        if re.match(r"^([a-zA-Z]:|\\\\|/|[~$])", target) or ".." in target:
             return f"không được ghi ra ngoài workspace ({target})"
     for seg in re.split(r"&&|\|\||;|\|", command):
-        seg = seg.strip().lstrip("&").strip()
+        seg = seg.strip()
         if not seg:
             continue
         try:
@@ -118,7 +120,7 @@ def check_command(command: str, workspace: Path) -> str | None:
                 a = a.strip("'\"")
                 if a.startswith("-") and ":" in a:
                     a = a.split(":", 1)[1].strip("'\"")
-                if re.match(r"^([a-zA-Z]:|\\\\|/|\\)", a) or ".." in a:
+                if re.match(r"^([a-zA-Z]:|\\\\|/|\\|[~$])", a) or ".." in a:
                     return f"{name} chỉ được tạo trong workspace ({a})"
         if name in ALLOWED:
             continue
