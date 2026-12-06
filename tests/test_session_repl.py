@@ -86,9 +86,12 @@ class ReplBase(unittest.TestCase):
         def make(cfg, args):
             self.seen_cfg = cfg
             return be
+        real_default_dirs = cli_main.default_dirs   # isolate from the skills bundled in the repo
         with mock.patch.object(cli_main, "make_backend", make), \
                 mock.patch.object(cli_main, "APP_DIR", self.root / "app"), \
                 mock.patch.object(paths, "user_dir", lambda: self.root / "user"), \
+                mock.patch.object(cli_main, "default_dirs",
+                                  lambda proj: [d for d in real_default_dirs(proj) if d[0] != "bundled"]), \
                 mock.patch("builtins.input", fake_input), \
                 mock.patch.object(cli_main, "TerminalUI", lambda **kw: TerminalUI(out=buf, **kw)), \
                 mock.patch.object(cli_main.signal, "signal"), redirect_stdout(buf):

@@ -1,0 +1,69 @@
+"""The bundled skills under <repo>/skills (adapted from superpowers, MIT)."""
+import re
+import unittest
+from pathlib import Path
+
+from copilot_cli import paths
+from copilot_cli.skills import SkillLibrary, parse_skill_md
+
+SKILLS = Path(__file__).resolve().parent.parent / "skills"
+NAMES = ["brainstorming", "executing-plans", "receiving-code-review", "requesting-code-review",
+         "subagent-driven-development", "systematic-debugging", "test-driven-development", "using-skills",
+         "verification-before-completion", "writing-plans", "writing-skills"]
+FORBIDDEN = ["TodoWrite", "TaskCreate", "Task tool", "Skill tool", "superpowers:"]
+FILE_REF = re.compile(r"(?:name:\s*`?([A-Za-z0-9_.-]+)`?[,;\s]+(?:and\s+)?)?\bfile:\s*`?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)`?")
+
+
+def md_files():
+    return sorted(p for p in SKILLS.rglob("*") if p.is_file() and p.suffix in (".md", ".ts") and p.name != "NOTICE.md")
+
+
+class BundledSkillsTest(unittest.TestCase):
+    def test_exactly_the_eleven_skills(self):
+        lib = SkillLibrary([("bundled", SKILLS)])
+        self.assertEqual(lib.errors, [])
+        self.assertEqual([s.name for s in lib.skills()], sorted(NAMES))
+
+    def test_resource_dir_points_at_them(self):
+        self.assertEqual((paths.resource_dir() / "skills").resolve(), SKILLS.resolve())
+
+    def test_frontmatter_and_size(self):
+        for name in NAMES:
+            text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+            meta, body = parse_skill_md(text)
+            self.assertEqual(meta.get("name"), name)
+            self.assertTrue(meta.get("description", "").strip(), name)
+            self.assertLessEqual(len(body), 30000, name)
+            self.assertTrue(body.lstrip().startswith("## Dùng trong copilot-cli"), name)
+
+    def test_no_claude_code_leftovers(self):
+        for p in md_files():
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                for tok in FORBIDDEN:
+                    self.assertNotIn(tok, line, f"{p.relative_to(SKILLS)}:{n}")
+
+    def test_no_dropped_file_types(self):
+        bad = [p for p in SKILLS.rglob("*") if p.is_file() and (p.suffix in (".sh", ".js", ".cjs", ".html", ".dot")
+                                                              or "scripts" in p.relative_to(SKILLS).parts)]
+        self.assertEqual(bad, [])
+
+    def test_file_references_exist(self):
+        for p in md_files():
+            own = p.relative_to(SKILLS).parts[0]
+            for line in p.read_text(encoding="utf-8").splitlines():
+                for m in FILE_REF.finditer(line):
+                    skill, f = m.group(1) or own, m.group(2)
+                    if skill not in NAMES:
+                        skill = own
+                    self.assertTrue((SKILLS / skill / f).is_file(), f"{p.relative_to(SKILLS)}: {skill}/{f}")
+
+    def test_notice(self):
+        text = (SKILLS / "NOTICE.md").read_text(encoding="utf-8")
+        for needle in ("MIT", "Jesse Vincent", "Copyright (c) 2025 Jesse Vincent", "7.0.2"):
+            self.assertIn(needle, text)
+        for n in NAMES:
+            self.assertIn(n, text)
+
+
+if __name__ == "__main__":
+    unittest.main()
