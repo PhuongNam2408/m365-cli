@@ -70,7 +70,7 @@ def agent_options(cfg: dict) -> dict:
     if "max_chat_turns" in cfg:
         opts["max_chat_turns"] = cfg["max_chat_turns"]
     try:
-        sel = json.loads((APP_DIR / "selectors.json").read_text(encoding="utf-8"))
+        sel = json.loads((paths.resource_dir() / "selectors.json").read_text(encoding="utf-8"))
         if sel.get("error_patterns"):
             opts["error_patterns"] = sel["error_patterns"]
     except (OSError, ValueError):
@@ -84,7 +84,7 @@ def make_backend(cfg: dict, args):
         url=cfg.get("copilot_url", "https://m365.cloud.microsoft/chat"),
         profile_dir=str(paths.profile_dir(cfg)),
         headless=args.headless if args.headless is not None else cfg.get("headless", False),
-        selectors_path=str(APP_DIR / "selectors.json"),
+        selectors_path=str(paths.resource_dir() / "selectors.json"),
         reply_timeout=cfg.get("reply_timeout_sec", 300),
         max_message_chars=cfg.get("max_message_chars", 15000),
         model=args.model if args.model is not None else cfg.get("model", ""),
@@ -115,7 +115,7 @@ def attach_docs(agent, root: str) -> bool:
 
     try:
         print(c(f"Đang lập chỉ mục tài liệu: {root}", "2"))
-        st = agent.attach_docs(root, cache_dir=str(APP_DIR / ".copilot-cli-cache"), progress=progress)
+        st = agent.attach_docs(root, cache_dir=str(paths.user_dir() / ".copilot-cli-cache"), progress=progress)
     except (DocError, OSError) as ex:
         print(c(f"\nLỗi tài liệu: {ex}", "31"))
         return False
@@ -188,6 +188,17 @@ def pick_workspace(args) -> str:
     return str(cwd)
 
 
+HANDOFF_HEADER = "TÓM TẮT PHIÊN TRƯỚC:"
+
+
+def strip_handoff_header(text: str) -> str:
+    """Remove the header(s) a previous fallback resume put in front of a handoff, so it is never nested."""
+    text = text.lstrip()
+    while text.startswith(HANDOFF_HEADER):
+        text = text[len(HANDOFF_HEADER):].lstrip()
+    return text
+
+
 def transcript_summary(info: SessionInfo) -> str:
     """Summary built from transcript.md: the last exchanges, RESUME_CHARS characters of each."""
     try:
@@ -236,7 +247,7 @@ class SessionRepl:
             print(c(self.store.config_warning, "33"))
         self.ws = Workspace(str(root_path), shell=self.args.shell or self.cfg.get("shell", "auto"),
                             max_output=self.cfg.get("max_tool_output_chars", 12000),
-                            read_roots=self.cfg.get("read_roots") or [])
+                            read_roots=self.cfg.get("read_roots") or [], env=self.env)   # same env the facts describe
         return crashed
 
     def make_agent(self) -> Agent:
@@ -256,10 +267,18 @@ class SessionRepl:
         self.info.copilot_secs += secs
         self.store.touch(self.info)
 
+    def safe(self, fn, *args):
+        """Session logging must never end the chat: an OSError is reported once (shared with the agent)."""
+        try:
+            return fn(*args)
+        except OSError as ex:
+            self.agent.warn_log_failure(ex)
+            return None
+
     def sync_info(self) -> None:
         self.info.chat_url = self.backend.chat_url
         self.info.model = self.backend.current_model or self.info.model
-        self.store.touch(self.info)
+        self.safe(self.store.touch, self.info)
 
     def live_elsewhere(self, info: SessionInfo) -> bool:
         return info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid() and pid_alive(info.pid)
@@ -296,24 +315,26 @@ class SessionRepl:
             self.agent.new_chat()
             text = self.handoff_for(info)
             if text:
-                self.agent.handoff = Agent._clean_summary("TÓM TẮT PHIÊN TRƯỚC:\n" + text)
+                self.agent.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + strip_handoff_header(text))
             self.ui.status("Không mở lại được cuộc chat cũ: mở chat mới, tin đầu mang theo bản tóm tắt phiên trước.")
         self.seen_handoff = self.agent.handoff
         self.sync_info()
 
     def exit_handoff(self) -> str:
+        """This run's work first (the cap keeps the head), then what the session carried in."""
         parts = []
-        if self.agent.handoff:
-            parts.append(self.agent.handoff)
         if self.agent.stats:
             parts.append(self.agent._fallback_summary())
-        return "\n\n".join(parts)
+        if self.agent.handoff:
+            earlier = strip_handoff_header(self.agent.handoff)
+            parts.append(("Trước đó:\n" if parts else "") + earlier)
+        return Agent._clean_summary("\n\n".join(parts)) if parts else ""
 
     def close_session(self) -> None:
         """Handoff (no Copilot call) and status closed."""
         text = self.exit_handoff()
         if text:
-            self.store.write_handoff(self.info, text)
+            self.safe(self.store.write_handoff, self.info, text)
         self.info.status, self.info.pid = CLOSED, 0
         self.sync_info()
 
@@ -338,13 +359,13 @@ class SessionRepl:
 
     def log_exchange(self, text: str, answer: str, stat) -> None:
         info = self.info
-        self.store.append_exchange(info, text, answer, len(stat.turns), stat.total_secs, stat.tool_names)
+        self.safe(self.store.append_exchange, info, text, answer, len(stat.turns), stat.total_secs, stat.tool_names)
         info.requests += 1
         if not info.title:
             info.title = " ".join(text.split())[:60]
         if self.agent.handoff != self.seen_handoff:      # the chat was compacted on the way (long chat, model switch)
             self.seen_handoff = self.agent.handoff
-            self.store.write_handoff(info, self.agent.handoff)
+            self.safe(self.store.write_handoff, info, self.agent.handoff)
         self.sync_info()
 
     # ------------------------------------------------------------ banner
@@ -451,7 +472,7 @@ class SessionRepl:
             self.ui.clear_status()
             print(f"Đã chuyển sang chat mới. Bản tóm tắt ({len(summary)} ký tự):\n{summary}")
             self.seen_handoff = self.agent.handoff
-            self.store.write_handoff(self.info, summary)
+            self.safe(self.store.write_handoff, self.info, summary)
             self.sync_info()
         except BackendError as ex:
             self.ui.clear_status()

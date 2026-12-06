@@ -174,6 +174,7 @@ class CliDocsTest(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(cli_main, "make_backend", lambda cfg, args: be), \
                 mock.patch.object(cli_main, "APP_DIR", self.root / "app"), \
+                mock.patch.object(cli_main.paths, "user_dir", lambda: self.root / "app"), \
                 mock.patch("builtins.input", side_effect=list(inputs) + [EOFError()]), \
                 mock.patch.object(cli_main, "TerminalUI", lambda **kw: TerminalUI(out=buf, **kw)), \
                 mock.patch.object(cli_main.signal, "signal"), redirect_stdout(buf):

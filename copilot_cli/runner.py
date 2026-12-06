@@ -24,7 +24,9 @@ import time
 import traceback
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent.parent
+from . import paths  # noqa: E402
+
+APP_DIR = paths.app_dir()
 RUNS = APP_DIR / "testruns"
 DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".copilot-cli-cache"]
 

@@ -79,7 +79,8 @@ def show_indent(line: str) -> str:
 
 class Workspace:
     def __init__(self, root: str, shell: str = "auto", max_output: int = 12000,
-                 read_roots: list | None = None):
+                 read_roots: list | None = None, env: dict | None = None):
+        self.env = env          # environment for run_command (None = this process's)
         self.root = Path(root).resolve()
         self.read_roots = [Path(r).resolve() for r in (read_roots or []) if r]
         self.max_output = max_output
@@ -364,7 +365,7 @@ class Workspace:
         timeout = max(1, min(int(timeout or 120), 1800))
         try:
             proc = subprocess.run(self.shell_argv(command), cwd=self.root, capture_output=True,
-                                  timeout=timeout, stdin=subprocess.DEVNULL)
+                                  timeout=timeout, stdin=subprocess.DEVNULL, env=self.env)
         except subprocess.TimeoutExpired as ex:
             out = _decode(ex.stdout or b"") + _decode(ex.stderr or b"")
             return self.truncate_with_errors(f"[Hết thời gian {timeout}s, lệnh bị dừng]", out)

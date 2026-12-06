@@ -88,6 +88,7 @@ class ReplBase(unittest.TestCase):
             return be
         with mock.patch.object(cli_main, "make_backend", make), \
                 mock.patch.object(cli_main, "APP_DIR", self.root / "app"), \
+                mock.patch.object(paths, "user_dir", lambda: self.root / "user"), \
                 mock.patch("builtins.input", fake_input), \
                 mock.patch.object(cli_main, "TerminalUI", lambda **kw: TerminalUI(out=buf, **kw)), \
                 mock.patch.object(cli_main.signal, "signal"), redirect_stdout(buf):
@@ -201,7 +202,40 @@ class SessionLifecycleTest(ReplBase):
         self.assertNotIn("TÓM TẮT PHIÊN TRƯỚC", be2.sent[0])
 
 
+class GuardedWritesTest(ReplBase):
+    def test_store_write_failures_do_not_end_the_chat(self):
+        be = FakeBackend(["a1", "a2"])
+        boom = OSError("đĩa đầy")
+        with mock.patch.object(SessionStore, "append_exchange", side_effect=boom), \
+                mock.patch.object(SessionStore, "write_handoff", side_effect=boom), \
+                mock.patch.object(SessionStore, "touch", side_effect=boom):
+            rc, _ = self.run_cli(["q1", "q2", "/exit"], be)
+        self.assertEqual(rc, 0)
+        self.assertIn("a1", self.out)
+        self.assertIn("a2", self.out)
+        self.assertEqual(len(be.sent), 2)
+        self.assertEqual(self.out.count("Không ghi được log phiên"), 1)
+
+
 class ResumeTest(ReplBase):
+    def test_two_fallback_resumes_keep_newest_request_and_one_header(self):
+        self.run_cli(["yêu cầu MỘT"], FakeBackend(["r1"]), ["--new"])
+        self.run_cli(["yêu cầu HAI"], FakeBackend(["r2"]), ["--resume"])
+        be3 = FakeBackend(["r3"])
+        self.run_cli(["yêu cầu BA"], be3, ["--resume"])
+        first = be3.sent[0]
+        self.assertEqual(first.count("TÓM TẮT PHIÊN TRƯỚC"), 1)
+        self.assertIn("yêu cầu HAI", first)
+        self.assertIn("yêu cầu MỘT", first)
+        be4 = FakeBackend(["r4"])
+        self.run_cli(["yêu cầu BỐN"], be4, ["--resume"])
+        self.assertEqual(be4.sent[0].count("TÓM TẮT PHIÊN TRƯỚC"), 1)
+        self.assertIn("yêu cầu BA", be4.sent[0])
+        (info,) = self.sessions()
+        handoff = (info.dir / "handoff.md").read_text(encoding="utf-8")
+        self.assertLess(handoff.index("yêu cầu BỐN"), handoff.index("yêu cầu BA"))
+
+
     def first_session(self, request="việc cũ", replies=("xong việc cũ",)):
         self.run_cli([request], FakeBackend(list(replies)))
         return self.sessions()[-1]
@@ -345,6 +379,32 @@ class CommandsTest(ReplBase):
         self.assertIn("MÔI TRƯỜNG:", be.sent[0])
         self.assertIn(f"ZEPHYR_BASE = {zb}", be.sent[0])
         self.assertIn("Công cụ: west", be.sent[0])
+
+    def test_session_commands_run_in_the_environment_the_facts_describe(self):
+        tools = self.root / "dettools"
+        tools.mkdir()
+        exe = tools / "zz-tool"
+        exe.write_text("#!/bin/sh\necho ZZ-TOOL-OK\n")
+        exe.chmod(0o755)
+        env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ.get("PATH", ""))
+        call = "[[TOOL run_command]]\ncommand: zz-tool\n[[END]]"
+        with mock.patch.object(runner, "tool_env", lambda: (env, [str(tools)], {"zz-tool": str(exe)})):
+            be = FakeBackend([call, "xong"])
+            self.run_cli(["chạy công cụ"], be, ["--yes"])
+        self.assertIn("Công cụ: zz-tool", be.sent[0])
+        self.assertIn("ZZ-TOOL-OK", be.sent[1])
+
+    def test_shipped_files_come_from_resource_dir_and_cache_from_user_dir(self):
+        res = self.root / "res"
+        res.mkdir()
+        (res / "selectors.json").write_text(json.dumps({"error_patterns": ["LỖI-RIÊNG"]}), encoding="utf-8")
+        with mock.patch.object(paths, "resource_dir", lambda: res):
+            self.assertEqual(cli_main.agent_options({})["error_patterns"], ["LỖI-RIÊNG"])
+        docs = self.root / "docs"
+        docs.mkdir()
+        (docs / "a.md").write_text("# A\nnội dung\n", encoding="utf-8")
+        self.run_cli([], FakeBackend(), ["--docs", str(docs)])
+        self.assertTrue((self.root / "user" / ".copilot-cli-cache").exists())
 
     def test_double_click_asks_for_project_folder(self):
         app = self.root / "install"

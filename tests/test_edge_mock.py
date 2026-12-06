@@ -420,6 +420,17 @@ class EdgeMockTests(unittest.TestCase):
         self.assertFalse(b.open_chat(self.url))                # no conversation id in the stored url
         self.assertFalse(b.open_chat(""))
 
+    def test_model_is_reselected_when_a_chat_is_reopened(self):
+        b = self.backend("{brain: (t) => 'ok'}", model="Opus 5.5")
+        b.open_chat_wait = 3
+        b.send("một")
+        url = b.chat_url
+        b.new_chat()
+        b.current_model = ""
+        self.assertTrue(b.open_chat(url))
+        self.assertEqual(b.current_model, "Opus 5.5")
+        self.assertIn("Opus 5.5", self.mock(b, "document.getElementById('modelBtn').textContent"))
+
     def test_conversation_id_forms(self):
         from copilot_cli.backends.edge import conversation_id
         self.assertEqual(conversation_id("http://x/index.html?conv=abc123&y=1"), "abc123")

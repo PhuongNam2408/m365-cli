@@ -182,6 +182,12 @@ class Agent:
         self._reset_chat()
         self.handoff = ""
 
+    def warn_log_failure(self, ex: Exception) -> None:
+        """Session logging failed: say so once per session, the chat goes on."""
+        if not self._turn_hook_warned:
+            self._turn_hook_warned = True
+            self.ui.status(f"Không ghi được log phiên ({ex}); chat vẫn tiếp tục.")
+
     def resume_chat(self) -> None:
         """The backend has reopened an earlier conversation: it already holds the context, so the next
         message is a normal one (no system prompt, no handoff)."""
@@ -300,9 +306,7 @@ class Agent:
             try:
                 self.on_turn(msg, reply, secs)
             except Exception as ex:   # logging must never break the chat; tell the user once
-                if not self._turn_hook_warned:
-                    self._turn_hook_warned = True
-                    self.ui.status(f"Không ghi được log phiên ({ex}); chat vẫn tiếp tục.")
+                self.warn_log_failure(ex)
         stat.turns.append(TurnStat(secs, len(msg), len(reply), 0))
         self.chat_chars += len(msg) + len(reply)
         self.chat_turns += 1

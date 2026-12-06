@@ -215,6 +215,9 @@ class EdgeBackend(Backend):
                 steps = "; ".join(getattr(self, "login_log", []) or []) or "không có bước nào"
                 raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: copilot.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
+        self._select_configured_model()
+
+    def _select_configured_model(self) -> None:
         self.current_model = ""
         self.model_warning = None
         if self.model:
@@ -269,6 +272,7 @@ class EdgeBackend(Backend):
             return False
         if ok:
             self._prev_raw = self._prev_dom = None
+            self._select_configured_model()      # the reopened chat shows the page default: apply -m / config / chain
         return ok
 
     def use_next_model(self):
