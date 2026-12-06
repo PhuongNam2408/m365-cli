@@ -77,6 +77,7 @@ def make_backend(cfg: dict, args):
         model=args.model if args.model is not None else cfg.get("model", ""),
         channel=cfg.get("browser_channel", "msedge"),
         window=cfg.get("window", "normal"),
+        account=cfg.get("account", ""),
     )
 
 

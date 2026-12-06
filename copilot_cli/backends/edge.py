@@ -31,7 +31,8 @@ BROWSER_ARGS = [
 class EdgeBackend(Backend):
     def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
                  reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
-                 model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25):
+                 model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
+                 account: str = ""):
         self.url = url
         self.profile_dir = profile_dir
         self.headless = headless
@@ -41,6 +42,7 @@ class EdgeBackend(Backend):
         self.stable_secs = stable_secs
         self.poll = poll_secs
         self.model = model
+        self.account = account
         self.channel = channel
         self.window = window
         self.current_model = None
@@ -49,6 +51,8 @@ class EdgeBackend(Backend):
         self.page = None
         self._stop_requested = False
         self._stop_clicked = False
+        self.model_warning = None
+        self.debug_dir = None
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -137,26 +141,67 @@ class EdgeBackend(Backend):
         time.sleep(3)
         print("Đăng nhập thành công. Từ giờ chạy: copilot.bat (trong thư mục repo).")
 
+    def _pass_account_picker(self, timeout: float = 45) -> None:
+        """If Microsoft shows "Pick an account" for an already signed-in account, choose it.
+        Only clicks an existing account tile; never enters a password or code."""
+        deadline = time.time() + timeout
+        clicked = False
+        while time.time() < deadline:
+            if self._find("input"):
+                return
+            if self._on_login_page() and not clicked:
+                try:
+                    clicked = bool(self.page.evaluate(js.PICK_ACCOUNT_JS, self.account))
+                except Exception:  # noqa: BLE001 - page navigating
+                    clicked = False
+            time.sleep(1)
+
     def new_chat(self) -> None:
         self.start()
         self.page.goto(self.url)
+        if self._on_login_page() or not self._find("input", timeout=5):
+            self._pass_account_picker()
         if self._find("input", timeout=60) is None:
+            self.debug_dump("new_chat")
             if self._on_login_page():
                 raise BackendError("Chưa đăng nhập hoặc phiên đã hết hạn. Chạy: copilot.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
         self.current_model = None
+        self.model_warning = None
         if self.model:
-            self.set_model(self.model)
+            try:
+                self.set_model(self.model)
+            except BackendError as ex:
+                # keep working with Copilot's default model rather than failing the whole session
+                self.model_warning = str(ex)
 
     def set_model(self, name: str) -> str:
         """Select a model by its menu name (e.g. 'Opus 5.5'). Returns the model now active."""
         res = self.page.evaluate(js.SELECT_MODEL_JS, name)
         if not res or not res.get("ok"):
-            avail = ", ".join(res.get("available", [])) if res else ""
-            raise BackendError(f"Không chọn được model '{name}'." + (f" Có sẵn: {avail}" if avail else ""))
+            self.debug_dump("set_model")
+            detail = ""
+            if res and res.get("available"):
+                detail = f" Có sẵn: {', '.join(res['available'])}"
+            elif res and res.get("error"):
+                detail = f" ({res['error']}; nút menu thấy được: {res.get('buttons')}; lang={res.get('lang')})"
+            raise BackendError(f"Không chọn được model '{name}'.{detail}")
         self.model = name
         self.current_model = res.get("model")
         return self.current_model
+
+    def debug_dump(self, tag: str) -> None:
+        """Save a screenshot + page URL for post-mortem when debug_dir is set (unattended runs)."""
+        if not self.debug_dir or not self.page:
+            return
+        try:
+            Path(self.debug_dir).mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%H%M%S")
+            self.page.screenshot(path=str(Path(self.debug_dir) / f"debug_{tag}_{stamp}.png"))
+            (Path(self.debug_dir) / f"debug_{tag}_{stamp}.txt").write_text(
+                f"url: {self.page.url}\n", encoding="utf-8")
+        except Exception:  # noqa: BLE001 - diagnostics must never break the run
+            pass
 
     def stop(self) -> None:
         """Ask Copilot to stop generating. Safe to call from a signal handler: it only sets a
@@ -221,6 +266,7 @@ class EdgeBackend(Backend):
             if st["reply"] and st["reply"]["id"] != before_id:
                 break
             if time.time() > deadline:
+                self.debug_dump("no_reply")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
             tick("waiting", 0)
             time.sleep(self.poll)

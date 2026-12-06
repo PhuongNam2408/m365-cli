@@ -116,12 +116,23 @@ async (name) => {
   const esc = () => { const t = document.activeElement || document.body;
     t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true})); };
   const closeAll = async () => { for (let i = 0; i < 3 && document.querySelector('[role="menu"]'); i++) { esc(); await sleep(150); } };
-  const findBtn = () => [...document.querySelectorAll('button[aria-haspopup="menu"]')]
-    .find(b => /model selector/i.test(b.getAttribute('aria-label') || ''));
-  const current = () => { const b = findBtn(); return b ? (b.getAttribute('aria-label') || '').split(',')[0].trim() : null; };
+  // The picker's label is localised ("Opus 5.5, Model Selector" / "..., Bộ chọn mô hình"), so match the
+  // label suffix in several languages, then fall back to a menu button whose text is a known model name.
+  const LABEL = /model selector|model picker|bộ chọn mô hình|chọn mô hình|mô hình|modell|modèle|modelo/i;
+  const NAMES = /^(auto|tự động|quick response|phản hồi nhanh|think deeper|suy nghĩ sâu hơn|sonnet|opus|gpt|claude)\b/i;
+  const menuBtns = () => [...document.querySelectorAll('button[aria-haspopup="menu"]')];
+  const findBtn = () => menuBtns().find(b => LABEL.test(b.getAttribute('aria-label') || ''))
+    || menuBtns().find(b => NAMES.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+  const current = () => {
+    const b = findBtn(); if (!b) return null;
+    const label = (b.getAttribute('aria-label') || '').trim();
+    return (label.includes(',') ? label.split(',')[0] : (b.innerText || label)).trim();
+  };
   let btn = null;
-  for (let i = 0; i < 40 && !(btn = findBtn()); i++) await sleep(200);
-  if (!btn) return {ok: false, error: 'no model selector button'};
+  for (let i = 0; i < 75 && !(btn = findBtn()); i++) await sleep(200);
+  if (!btn) return {ok: false, error: 'no model selector button',
+    buttons: menuBtns().map(b => (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 60)),
+    lang: document.documentElement.lang, url: location.href};
   if (norm(current()) === want) return {ok: true, model: current(), changed: false};
   if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
   const seen = new Set();
@@ -167,5 +178,20 @@ STATE_JS = r"""
   let copies = 0;
   for (const s of copySels) { copies = document.querySelectorAll(s).length; if (copies) break; }
   return {reply, stop, copies};
+}
+"""
+
+# Microsoft "Pick an account" page: click the tile of an account that is already signed in.
+# Never types anything; returns what it clicked (or null when no suitable tile is shown).
+PICK_ACCOUNT_JS = r"""
+(account) => {
+  const want = (account || '').trim().toLowerCase();
+  const tiles = [...document.querySelectorAll('[data-test-id], [role="button"], .table[role], .tile')]
+    .filter(e => e.offsetParent !== null && /@/.test(e.innerText || e.getAttribute('data-test-id') || ''));
+  let tile = want ? tiles.find(e => ((e.getAttribute('data-test-id') || '') + ' ' + (e.innerText || '')).toLowerCase().includes(want)) : null;
+  if (!tile && !want) tile = tiles[0];
+  if (!tile) return null;
+  tile.click();
+  return ((tile.getAttribute('data-test-id') || tile.innerText || '').split('\n').find(l => /@/.test(l)) || '').trim();
 }
 """
