@@ -57,14 +57,14 @@ Decide in this order:
 
 1. **Setup:** (optional worktree), ledger check, read the plan, pre-flight review.
 2. **Per task:**
-   1. Dispatch an implementer subagent (`agent` tool, prompt from implementer-prompt.md).
-   2. Implementer asks questions? Answer them, provide context.
-   3. Implementer implements, tests, commits, self-reviews, writes its report file.
-   4. Generate the review package and dispatch the task reviewer (`agent`, prompt from task-reviewer-prompt.md).
-   5. Spec compliant and quality approved? If not, run the fix loop (read references/fix-loop.md before every round).
+   1. Dispatch an implementer subagent (`agent` tool, prompt from `skill` name: subagent-driven-development, file: implementer-prompt.md).
+   2. The implementer cannot be questioned mid-run. It either implements, tests, commits, self-reviews and writes its report file (DONE), or ends with NEEDS_CONTEXT / BLOCKED and its questions: answer them and dispatch a fresh implementer with the answers added to the prompt.
+   3. Read its short final message and the report file.
+   4. Generate the review package and dispatch the task reviewer (`agent`, prompt from `skill` name: subagent-driven-development, file: task-reviewer-prompt.md).
+   5. Spec compliant and quality approved? If not, run the fix loop (read it with `skill` name: subagent-driven-development, file: references/fix-loop.md, before every round).
    6. Append the completion line to the ledger, mark the `todo` item done.
 3. More tasks remain? Back to 2.
-4. **Final review and finish:** read references/final-review.md.
+4. **Final review and finish:** read it with `skill` name: subagent-driven-development, file: references/final-review.md.
 5. Final review clean: delete this plan's workspace, report to your human partner.
 
 ## Setup
@@ -176,9 +176,11 @@ Implementer subagents report one of four statuses. Handle each appropriately:
 `references/handling-reports.md` (`skill`, name: subagent-driven-development, file: references/handling-reports.md) and follow
 it, every time you get one.
 
-If the implementer asks questions — before starting or mid-task — answer
-clearly and completely, provide additional context if needed, and don't
-rush it into implementation.
+The `agent` call is one-shot: the implementer cannot ask a question and
+wait for your answer. If it ends with NEEDS_CONTEXT (questions before or
+during the work), answer them clearly and completely in a fresh dispatch of
+the same task: the original prompt plus the answers, and point it at its
+earlier report file for what was already done.
 
 ### 3. Review the task
 

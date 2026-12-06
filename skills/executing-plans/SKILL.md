@@ -229,7 +229,7 @@ pointer to the ledger's `Ruling:` lines so it can weigh the calls you
 made. The subagent uses the same model chain as the main session. This is the one fresh context the whole run buys. Do not
 skip it, and do not replace it with your own read of the diff.
 
-**Without the `agent` tool:** read code-reviewer.md and perform that review
+**Without the `agent` tool:** read code-reviewer.md (`skill`, name: requesting-code-review, file: code-reviewer.md) and perform that review
 yourself against the package, as a separate pass after the last task's
 ledger line. Write `Final review: self-review (no agent tool)` to the
 ledger, and say so in your final message: a self-review by the author is

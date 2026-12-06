@@ -8,7 +8,7 @@ description: Use when encountering any bug, test failure, or unexpected behavior
 - Chạy lệnh tái hiện/test bằng `run_command` (Windows PowerShell 5.1: không có `&&`/`||`); đọc code bằng `read_file`, thêm log tạm bằng `edit_file`.
 - Các bước điều tra (Phase 1-4) nên ghi thành các mục `todo` để không bỏ sót; giả thuyết đã loại bỏ ghi vào `remember` nếu có giá trị lâu dài.
 - File phụ (root-cause-tracing.md, defense-in-depth.md, condition-based-waiting.md, condition-based-waiting-example.ts) đọc bằng `skill` với `name: systematic-debugging` và `file:`; không chạy được file trong thư mục skill.
-- Script tìm test gây ô nhiễm (bisect) không có sẵn: tự làm bằng vòng lặp `run_command` chạy từng test (xem root-cause-tracing.md).
+- Script tìm test gây ô nhiễm (bisect) không có sẵn: tự làm bằng vòng lặp `run_command` chạy từng test (xem file: root-cause-tracing.md).
 - Muốn có test thất bại để tái hiện thì dùng skill test-driven-development; trước khi báo xong dùng verification-before-completion.
 
 # Systematic Debugging
@@ -117,7 +117,7 @@ You MUST complete each phase before proceeding to the next.
 
    **WHEN error is deep in call stack:**
 
-   See `root-cause-tracing.md` in this directory for the complete backward tracing technique.
+   See `skill` with name: systematic-debugging, file: root-cause-tracing.md for the complete backward tracing technique.
 
    **Quick version:**
    - Where does bad value originate?
@@ -284,8 +284,8 @@ If systematic investigation reveals issue is truly environmental, timing-depende
 
 ## Supporting Techniques
 
-These techniques are part of systematic debugging and available in this directory:
+These techniques are part of systematic debugging and available as supporting files (read each with `skill`, name: systematic-debugging, file: <the file>):
 
-- **`root-cause-tracing.md`** - Trace bugs backward through call stack to find original trigger
-- **`defense-in-depth.md`** - Add validation at multiple layers after finding root cause
-- **`condition-based-waiting.md`** - Replace arbitrary timeouts with condition polling
+- **file: root-cause-tracing.md** - Trace bugs backward through call stack to find original trigger
+- **file: defense-in-depth.md** - Add validation at multiple layers after finding root cause
+- **file: condition-based-waiting.md** - Replace arbitrary timeouts with condition polling

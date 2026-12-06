@@ -43,6 +43,8 @@ Same cycle as code TDD, different test format.
 
 **Goal:** Run test WITHOUT the skill - watch agent fail, document exact failures.
 
+**How to run a baseline with the `agent` tool.** `agent` takes only a `description` and a prompt, and the subagent has the same `skill` tool and skill list as you, so you cannot hide a skill by omitting it. Instead, the baseline prompt says so explicitly: "Do NOT call the `skill` tool for <skill-name> (or read any file of it); do this task from your own judgment." Put the realistic scenario and pressures in that same prompt (there is no separate system prompt). The test run uses the same prompt but starts with "First read the skill <skill-name> with the `skill` tool, then do this task." Afterwards check the subagent's answer for any sign it loaded the skill anyway; if it did, the baseline is void.
+
 This is identical to TDD's "write failing test first" - you MUST see what agents naturally do before writing the skill.
 
 **Process:**
@@ -138,7 +140,7 @@ Forces explicit choice.
 
 **Best tests combine 3+ pressures.**
 
-**Why this works:** See persuasion-principles.md (in this directory) for research on how authority, scarcity, and commitment principles increase compliance pressure.
+**Why this works:** See `skill` with name: writing-skills, file: references/persuasion-principles.md for research on how authority, scarcity, and commitment principles increase compliance pressure.
 
 ### Key Elements of Good Scenarios
 

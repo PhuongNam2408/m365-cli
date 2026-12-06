@@ -63,7 +63,7 @@ You: Let me request code review before proceeding.
 $BASE_SHA = (git log --oneline | Select-String "Task 1" | Select-Object -First 1).ToString().Split(' ')[0]
 $HEAD_SHA = git rev-parse HEAD
 
-[Call the agent tool with the filled code-reviewer.md template]
+[Call the agent tool with the filled template from `skill` name: requesting-code-review, file: code-reviewer.md]
   DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
   PLAN_OR_REQUIREMENTS: Task 2 from copilot_memory/plans/deployment-plan.md
   BASE_SHA: a7981ec

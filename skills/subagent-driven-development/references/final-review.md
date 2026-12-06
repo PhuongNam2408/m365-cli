@@ -21,7 +21,7 @@ Then run exactly one scoped re-review of the fix wave
 (a review package over the fix range FIX_BASE..HEAD, and
 `re-review-prompt.md`: `skill`, name: subagent-driven-development, file: re-review-prompt.md).
 Adjudicate any residual findings as in the fix loop's breaker
-(references/fix-loop.md): park with rulings, or rule on the load-bearing
+(`skill`, name: subagent-driven-development, file: references/fix-loop.md): park with rulings, or rule on the load-bearing
 ones and ledger what you decided. Only the four things that stop a running
 plan (top of SKILL.md) stop you here. There is no second fix wave —
 residual load-bearing findings surface to your human partner in your final message.

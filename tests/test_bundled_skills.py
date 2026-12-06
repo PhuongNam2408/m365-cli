@@ -57,6 +57,15 @@ class BundledSkillsTest(unittest.TestCase):
                         skill = own
                     self.assertTrue((SKILLS / skill / f).is_file(), f"{p.relative_to(SKILLS)}: {skill}/{f}")
 
+    def test_supporting_files_are_always_read_with_skill_and_file(self):
+        """A mention of a supporting file's name must carry a `file:` instruction on the same line."""
+        names = sorted({f.name for f in SKILLS.rglob("*") if f.is_file() and f.name not in ("SKILL.md", "NOTICE.md")})
+        for p in md_files():
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                for name in names:
+                    if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])", line):
+                        self.assertIn("file:", line, f"{p.relative_to(SKILLS)}:{n} mentions {name} without `skill` + file:")
+
     def test_notice(self):
         text = (SKILLS / "NOTICE.md").read_text(encoding="utf-8")
         for needle in ("MIT", "Jesse Vincent", "Copyright (c) 2025 Jesse Vincent", "7.0.2"):
