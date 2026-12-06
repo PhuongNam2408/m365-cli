@@ -141,19 +141,50 @@ class EdgeBackend(Backend):
         time.sleep(3)
         print("Đăng nhập thành công. Từ giờ chạy: copilot.bat (trong thư mục repo).")
 
-    def _pass_account_picker(self, timeout: float = 45) -> None:
-        """If Microsoft shows "Pick an account" for an already signed-in account, choose it.
-        Only clicks an existing account tile; never enters a password or code."""
+    def _pass_account_picker(self, timeout: float = 60) -> None:
+        """Get through Microsoft's sign-in pages that need no secret:
+        - "Pick an account": click the tile of the configured (already signed-in) account;
+        - "Stay signed in?": answer No (keeps nothing extra, still finishes the sign-in).
+        Never types a password or code: if one is asked for, stop and tell the user to run `login`."""
         deadline = time.time() + timeout
-        clicked = False
+        self.login_log = []
         while time.time() < deadline:
             if self._find("input"):
                 return
-            if self._on_login_page() and not clicked:
-                try:
-                    clicked = bool(self.page.evaluate(js.PICK_ACCOUNT_JS, self.account))
-                except Exception:  # noqa: BLE001 - page navigating
-                    clicked = False
+            if not self._on_login_page():
+                time.sleep(1)
+                continue
+            try:
+                if self.page.locator("input[type=password]:visible, input[name=otc]:visible").count():
+                    self.login_log.append("password/code requested")
+                    self.debug_dump("login_password")
+                    raise BackendError("Microsoft yêu cầu nhập mật khẩu/mã xác thực. Hãy chạy: copilot.bat login")
+                kmsi = self.page.locator("#idBtn_Back:visible")
+                if self.page.locator("#KmsiDescription, #KmsiCheckboxField").count() and kmsi.count():
+                    kmsi.first.click(timeout=5000)          # "Stay signed in?" -> No
+                    self.login_log.append("kmsi: No")
+                    time.sleep(2)
+                    continue
+                tile = None
+                if self.account:
+                    for sel in (f'[data-test-id="{self.account}"]', f'[data-test-id="{self.account.lower()}"]'):
+                        if self.page.locator(sel).count():
+                            tile = self.page.locator(sel).first
+                            break
+                    if tile is None:
+                        loc = self.page.get_by_text(self.account, exact=False)
+                        if loc.count():
+                            tile = loc.first
+                if tile is not None:
+                    tile.click(timeout=5000)                 # trusted mouse click, not el.click()
+                    self.login_log.append(f"picked {self.account}")
+                    time.sleep(3)
+                    self.debug_dump("after_pick")
+                    continue
+            except BackendError:
+                raise
+            except Exception as ex:  # noqa: BLE001 - page navigating mid-check
+                self.login_log.append(f"retry: {type(ex).__name__}")
             time.sleep(1)
 
     def new_chat(self) -> None:
@@ -164,7 +195,8 @@ class EdgeBackend(Backend):
         if self._find("input", timeout=60) is None:
             self.debug_dump("new_chat")
             if self._on_login_page():
-                raise BackendError("Chưa đăng nhập hoặc phiên đã hết hạn. Chạy: copilot.bat login")
+                steps = "; ".join(getattr(self, "login_log", []) or []) or "không có bước nào"
+                raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: copilot.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
         self.current_model = None
         self.model_warning = None
