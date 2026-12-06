@@ -284,16 +284,66 @@ class CancelAndReload(unittest.TestCase):
         self.assertEqual(res["requests"][0]["error"], runner.CANCEL_ERROR)
         self.assertFalse(cf.exists())
 
-    def test_result_json_save_is_atomic_and_locked(self):
-        import inspect
-        src = inspect.getsource(runner.run_job)
-        self.assertIn("_SAVE_LOCK", src)
-        self.assertIn("os.replace", src)
+    def _cancel_job(self, backend, patch_replace=False):
+        import threading
+        ev = threading.Event()
+        exits = []
+        tmp = Path(self.tmp.name)
+        src = tmp / "src"
+        src.mkdir(exist_ok=True)
+        jf = tmp / "j.json"
+        jf.write_text(json.dumps({"id": "jd", "workspace": str(src), "requests": ["một"]}), encoding="utf-8")
+        cf = runner.RUNS / "cancel" / "jd"
+        old = (runner.CANCEL_POLL, runner._exit, os.replace)
+        runner.CANCEL_POLL = 0.2
+        runner._exit = lambda code: (exits.append(code), ev.set())
+        backend.ev = ev
+        import copilot_cli.main as main_mod
+        old_mb = main_mod.make_backend
+        main_mod.make_backend = lambda cfg, args: backend
+        if patch_replace:
+            def bad(a, b):
+                if cf.exists():
+                    raise PermissionError("locked")
+                return old[2](a, b)
+            runner.os.replace = bad
+        threading.Timer(1.0, cf.write_text, args=("",)).start()
+        try:
+            rc = runner.run_job(str(jf))
+        finally:
+            runner.CANCEL_POLL, runner._exit = old[0], old[1]
+            runner.os.replace = old[2]
+            main_mod.make_backend = old_mb
+        return rc, exits, cf
 
-    def test_watcher_does_not_close_backend_from_thread(self):
-        import inspect
-        src = inspect.getsource(runner.run_job)
-        self.assertNotIn("closer", src)
+    def test_cancel_never_closes_backend_from_another_thread(self):
+        import threading
+
+        class B(FakeBackend):
+            closed_in = []
+
+            def send(self, text, progress=None):
+                self.ev.wait(20)
+                from copilot_cli.backends.base import BackendError
+                raise BackendError("unblocked")
+
+            def close(self):
+                B.closed_in.append(threading.current_thread() is threading.main_thread())
+        rc, exits, cf = self._cancel_job(B())
+        self.assertEqual(exits, [3])
+        self.assertTrue(all(B.closed_in))
+
+    def test_cancel_survives_result_write_failure(self):
+        class B(FakeBackend):
+            def send(self, text, progress=None):
+                self.ev.wait(20)
+                from copilot_cli.backends.base import BackendError
+                raise BackendError("unblocked")
+        rc, exits, cf = self._cancel_job(B(), patch_replace=True)
+        self.assertEqual(exits, [3])
+        self.assertFalse(cf.exists())
+        res = json.loads((runner.RUNS / "jd" / "result.json").read_text(encoding="utf-8"))   # still valid JSON
+        self.assertIn("requests", res)
 
     def test_cancel_all_warns(self):
         (runner.RUNS / "cancel" / "ALL").write_text("")

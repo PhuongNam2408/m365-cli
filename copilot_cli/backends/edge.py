@@ -206,16 +206,20 @@ class EdgeBackend(Backend):
         self.model_warning = None
         if self.model:
             wanted = self.model
+            wanted_disabled = False
+            why = lambda: ("không dùng được (disabled)" if wanted_disabled else "không chọn được")
             while True:
                 try:
                     self.set_model(self.model)
                     if self.model != wanted:
-                        self.model_warning = f"Model {wanted} không dùng được (disabled); dùng {self.current_model}"
+                        self.model_warning = f"Model {wanted} {why()}; dùng {self.current_model}"
                     break
-                except BackendError:
+                except BackendError as ex:
+                    if self.model == wanted:
+                        wanted_disabled = isinstance(ex, _ModelDisabled)
                     # disabled or failed for any other reason: walk the rest of the chain
                     if not self.use_next_model():   # exhausted (or the chain reaches the page default)
-                        self.model_warning = f"Model {wanted} không dùng được (disabled); dùng mặc định"
+                        self.model_warning = f"Model {wanted} {why()}; dùng mặc định"
                         break
 
     def use_next_model(self):

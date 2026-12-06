@@ -283,7 +283,7 @@ def _copy_workspace(src: Path, dst: Path, exclude) -> None:
 CANCEL_POLL = 5.0          # seconds between looks for a cancel file
 CANCEL_ERROR = "đã hủy theo yêu cầu (cancel file)"
 RELOAD_MIN_GAP = 60.0      # a daemon re-executes itself at most once per this many seconds
-_SAVE_LOCK = threading.Lock()   # result.json is written by the main thread and the cancel watcher
+_SAVE_LOCK = threading.RLock()   # result.json is written by the main thread and the cancel watcher
 _exit = os._exit           # replaced in tests
 
 
@@ -343,36 +343,56 @@ def run_job(job_file: str) -> int:
     def save():
         with _SAVE_LOCK:
             result["total_secs"] = round(time.time() - t0, 1)
+            for attempt in range(3):   # the main thread may still add a key while we serialise a snapshot
+                try:
+                    data = json.dumps(result, ensure_ascii=False, indent=2)
+                    break
+                except RuntimeError:
+                    if attempt == 2:
+                        raise
             tmp = out / "result.json.tmp"
-            tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(data, encoding="utf-8")
             os.replace(tmp, out / "result.json")
 
     backend = None
     cancelled = threading.Event()
     done_evt = threading.Event()
     cur_req = [None]
-    ui_log = lambda m: (out / "events.log").open("a", encoding="utf-8").write(f"{time.strftime('%H:%M:%S')} [warn] {m}\n")
+
+    def ui_log(m):
+        with open(out / "events.log", "a", encoding="utf-8") as lf:
+            lf.write(f"{time.strftime('%H:%M:%S')} [warn] {m}\n")
 
     def watch_cancel():
         while not done_evt.wait(CANCEL_POLL):
             f = cancel_file(jid)
             if f is None:
                 continue
-            if f.name == "ALL":
-                print(time.strftime("%H:%M:%S"), "CẢNH BÁO: testruns/cancel/ALL đang tồn tại, job bị hủy; hãy xóa file này.")
-                ui_log("CẢNH BÁO: testruns/cancel/ALL đang tồn tại; xóa file này sau khi dừng job")
-            cancelled.set()
-            if cur_req[0] is not None:
-                result["requests"].append({"request": cur_req[0], "answer": "", "error": CANCEL_ERROR,
-                                           "secs": 0, "turns": 0, "copilot_secs": 0, "format_errors": 0,
-                                           "finished": False, "model": getattr(backend, "current_model", "")})
-            result["error"] = "cancelled"
-            result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            save()
             try:
-                transcript.flush()
-            except Exception:  # noqa: BLE001
-                pass
+                if f.name == "ALL":
+                    print(time.strftime("%H:%M:%S"), "CẢNH BÁO: testruns/cancel/ALL đang tồn tại, job bị hủy; hãy xóa file này.")
+                    ui_log("CẢNH BÁO: testruns/cancel/ALL đang tồn tại; xóa file này sau khi dừng job")
+                cancelled.set()
+                with _SAVE_LOCK:
+                    if cur_req[0] is not None:
+                        result["requests"].append({"request": cur_req[0], "answer": "", "error": CANCEL_ERROR,
+                                                   "secs": 0, "turns": 0, "copilot_secs": 0, "format_errors": 0,
+                                                   "finished": False,
+                                                   "model": getattr(backend, "current_model", "")})
+                    result["error"] = "cancelled"
+                    result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                for attempt in range(5):   # Windows: a reader may briefly lock result.json
+                    try:
+                        save()
+                        break
+                    except Exception:  # noqa: BLE001
+                        time.sleep(0.2)
+                try:
+                    transcript.flush()
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception:  # noqa: BLE001 - nothing may stop the exit below
+                cancelled.set()
             # no backend.close(): Playwright's sync API is bound to the main thread; process exit is the cleanup
             _drop_cancel(f)
             _exit(3)
