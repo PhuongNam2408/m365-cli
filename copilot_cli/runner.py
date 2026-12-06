@@ -660,7 +660,7 @@ def _run_session_job(job: dict) -> int:
         cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         env, _dirs, _found = tool_env()
         env.update(COPILOT_CLI_UNATTENDED="1", PYTHONUTF8="1")
-        exe = job.get("exe") or ""
+        exe = resolve_session_exe(job.get("exe"))
         if not exe:
             env["PYTHONPATH"] = str(APP_DIR)
         runs = _session_runs(job)
@@ -716,28 +716,73 @@ def _heartbeat(state: str, current=None, tools=None, extra=None):
     (RUNS / "_daemon.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def taskkill_command(pid: int) -> list:
+    """Windows: kill a process and every process it started."""
+    return ["taskkill", "/F", "/T", "/PID", str(pid)]
+
+
+def kill_tree(proc) -> None:
+    """Kill `proc` and all its descendants (browser, build tools...), then reap it. Windows: taskkill /T;
+    POSIX: the whole process group (children are started in their own session, see _popen)."""
+    try:
+        if os.name == "nt":
+            try:
+                subprocess.run(taskkill_command(proc.pid), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            import signal
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+        proc.kill()          # the direct child in any case
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _popen(cmd, **kw):
+    if os.name != "nt":
+        kw["start_new_session"] = True      # own process group, so kill_tree can reach the whole tree
+    return subprocess.Popen(cmd, **kw)
+
+
 def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0,
                     stdin_text=None, kill_after=None):
     """Run the job subprocess; poll for a cancel file and the timeout. Returns its exit code,
     "timeout", "cancelled" or "killed" (killed on purpose after `kill_after` seconds, to simulate a crash).
-    stdin_text is written to its stdin; stdin is then closed, except with kill_after (the process stays waiting)."""
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
-                            stdin=subprocess.PIPE if stdin_text is not None else None)
-    try:
-        if stdin_text is not None:
+    stdin_text is written to its stdin by a helper thread (a child that never reads cannot block the timeout);
+    stdin is then closed, except with kill_after (the process stays waiting). Every kill takes the whole tree."""
+    proc = _popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                  stdin=subprocess.PIPE if stdin_text is not None else None)
+    writer = None
+    if stdin_text is not None:
+        def feed():
             try:
                 proc.stdin.write(stdin_text.encode("utf-8"))
                 proc.stdin.flush()
                 if kill_after is None:
                     proc.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass     # the process ended before reading its input
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+    try:
         return _wait_job_process(proc, jid, timeout, log, poll, kill_after)
     finally:
+        if proc.poll() is None:
+            kill_tree(proc)
+        if writer is not None:
+            writer.join(timeout=5)
         if proc.stdin is not None:
             try:
                 proc.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
 
@@ -750,8 +795,7 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
         except subprocess.TimeoutExpired:
             pass
         if kill_after is not None and time.time() - t0 >= kill_after:
-            proc.kill()
-            proc.wait()
+            kill_tree(proc)
             return "killed"
         f = cancel_file(jid)
         if f is not None and f.name == "ALL" and not warned:
@@ -762,15 +806,81 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
         reason = "cancelled" if f is not None else ("timeout" if time.time() - t0 > timeout else None)
         if reason is None:
             continue
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        kill_tree(proc)
         if reason == "cancelled":
             _drop_cancel(f)
         return reason
+
+
+def resolve_session_exe(exe) -> str:
+    """"" -> "" (python -m copilot_cli). Otherwise the path of a copilot.exe inside the app dir, else ValueError."""
+    if exe in (None, ""):
+        return ""
+    if not isinstance(exe, str):
+        raise ValueError(f"exe phải là chuỗi ({exe!r})")
+    p = Path(exe)
+    p = (p if p.is_absolute() else APP_DIR / p)
+    try:
+        p = p.resolve()
+        app = APP_DIR.resolve()
+    except (OSError, ValueError) as ex:
+        raise ValueError(f"exe không hợp lệ ({exe!r}): {ex}")
+    if p.name.lower() != "copilot.exe" or not (p == app or app in p.parents):
+        raise ValueError(f"exe chỉ được là copilot.exe nằm trong thư mục chương trình ({app}); nhận được {exe!r}")
+    return str(p)
+
+
+def validate_job(job) -> float:
+    """Check a queued job before anything runs; returns the daemon timeout in seconds. Raises ValueError
+    (Vietnamese message) for a malformed job."""
+    if not isinstance(job, dict):
+        raise ValueError("job phải là một đối tượng JSON")
+    if not isinstance(job.get("id"), str) or not job["id"]:
+        raise ValueError("job thiếu 'id' (chuỗi)")
+    kind = job.get("kind", "agent")
+    if kind not in ("agent", *KIND_RUNNERS):
+        raise ValueError(f"kind không hợp lệ: {kind!r} (agent | {' | '.join(KIND_RUNNERS)})")
+
+    def number(value, name):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise ValueError(f"{name} phải là số dương ({value!r})")
+    try:
+        if "timeout_min" in job:
+            number(job["timeout_min"], "timeout_min")
+        if kind == "session":
+            resolve_session_exe(job.get("exe"))
+            if "runs" in job and (not isinstance(job["runs"], list) or not job["runs"]):
+                raise ValueError("runs phải là danh sách không rỗng")
+            for i, r in enumerate(_session_runs(job), 1):
+                if not isinstance(r, dict):
+                    raise ValueError(f"runs[{i}] phải là một đối tượng")
+                if "timeout_min" in r:
+                    number(r["timeout_min"], f"runs[{i}].timeout_min")
+                if r.get("kill_after_sec") is not None:
+                    number(r["kill_after_sec"], f"runs[{i}].kill_after_sec")
+                for key in ("args", "inputs", "before_run"):
+                    if key in r and not isinstance(r[key], list):
+                        raise ValueError(f"runs[{i}].{key} phải là danh sách")
+                if any(not isinstance(st, dict) for st in r.get("before_run") or []):
+                    raise ValueError(f"runs[{i}].before_run phải gồm các đối tượng")
+        return job_timeout(job)
+    except (TypeError, AttributeError) as ex:
+        raise ValueError(f"job không hợp lệ: {ex}")
+
+
+def _reject_job(jf: Path, job, why: str) -> None:
+    """Move an invalid queued job to done/ and leave a result.json (testruns/<id>/) saying why."""
+    print(f"Job không hợp lệ {jf.name}: {why}")
+    jid = job.get("id") if isinstance(job, dict) else None
+    name = jid if isinstance(jid, str) and re.fullmatch(r"[\w.-]+", jid) else jf.stem
+    out = RUNS / name
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        _write_json_atomic(out / "result.json", {"id": name, "error": f"job không hợp lệ: {why}",
+                                                 "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+    except OSError:
+        pass
+    jf.replace(RUNS / "done" / (jf.name + ".invalid"))
 
 
 def daemon(poll_secs: float = 5.0) -> int:
@@ -815,18 +925,22 @@ def daemon(poll_secs: float = 5.0) -> int:
         jf = jobs[0]
         try:
             job = json.loads(jf.read_text(encoding="utf-8"))
-            jid = job["id"]
-        except (OSError, ValueError, KeyError) as ex:
+        except (OSError, ValueError) as ex:
             print(f"Job hỏng {jf.name}: {ex}")
-            jf.rename(RUNS / "done" / (jf.name + ".invalid"))
+            jf.replace(RUNS / "done" / (jf.name + ".invalid"))
             continue
+        try:
+            timeout = validate_job(job)
+        except ValueError as ex:
+            _reject_job(jf, job, str(ex))
+            continue
+        jid = job["id"]
         running = RUNS / "running" / jf.name
         jf.replace(running)
         _heartbeat("running", current=jid, tools=tools)
         print(time.strftime("%H:%M:%S"), "▶", jid)
         log_dir = RUNS / "_console"
         log_dir.mkdir(exist_ok=True)
-        timeout = job_timeout(job)
         with open(log_dir / f"{jid}.log", "w", encoding="utf-8") as log:
             rc = run_job_process([sys.executable, "-m", "copilot_cli", "job", str(running)], jid, timeout, log,
                                  cwd=APP_DIR, env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),

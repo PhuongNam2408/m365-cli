@@ -639,6 +639,10 @@ class SessionRepl:
         left = next((i for i in infos if i.id in crashed), None)
         if left is None:
             return None
+        if os.environ.get("COPILOT_CLI_UNATTENDED") == "1":     # nobody can answer: never swallow an input
+            print(c(f"Phiên trước \"{left.title or '(chưa có yêu cầu)'}\" chưa kết thúc bình thường; mở phiên mới "
+                    "(dùng --resume để tiếp tục phiên đó).", "33"))
+            return None
         try:
             ans = read_input(f"Phiên trước \"{left.title or '(chưa có yêu cầu)'}\" chưa kết thúc bình thường. "
                              "Tiếp tục phiên đó? [Y/n] ").strip().lower()

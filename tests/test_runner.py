@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -371,8 +372,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class JobKinds(unittest.TestCase):
-    """Task P1: job["kind"] = agent (default) | build_exe | session."""
+class JobFixture(unittest.TestCase):
+    """Shared setup for job-kind tests (not collected as tests itself: it has none)."""
 
     def setUp(self):
         from copilot_cli import paths
@@ -417,7 +418,12 @@ class JobKinds(unittest.TestCase):
         env = {"COPILOT_CLI_FAKE_BACKEND": str(self.script(replies))}
         with mock.patch.dict(os.environ, env):
             rc = runner.run_job(str(self.job(kind="session", **fields)))
-        return rc, self.result()
+        return rc, self.result(fields.get("id", "k1"))
+
+
+
+class JobKinds(JobFixture):
+    """Task P1: job["kind"] = agent (default) | build_exe | session."""
 
     # ------------------------------------------------------------ kind dispatch
     def test_kind_defaults_to_agent(self):
@@ -598,3 +604,164 @@ class JobKinds(unittest.TestCase):
         self.assertEqual(res["runs"][0]["rc"], "timeout")
         self.assertEqual(rc, 1)
         self.assertTrue(res["error"])
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"      # a zombie is dead
+    except OSError:
+        return False
+
+
+class ProcessTrees(unittest.TestCase):
+    """Kills take the whole process tree; stdin cannot block the timeout."""
+
+    def tree(self, tmp):
+        pidfile = Path(tmp) / "grandchild.pid"
+        grand = ("import os,time;open(r'%s','w').write(str(os.getpid()));time.sleep(120)" % pidfile)
+        code = ("import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',%r]);time.sleep(120)" % grand)
+        return [sys.executable, "-c", code], pidfile
+
+    def grandchild_pid(self, pidfile):
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text():
+                return int(pidfile.read_text())
+            time.sleep(0.1)
+        self.fail("grandchild did not start")
+
+    def check_tree_dies(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, pidfile = self.tree(tmp)
+            with open(Path(tmp) / "log", "w") as log:
+                import threading
+                res = []
+                th = threading.Thread(target=lambda: res.append(runner.run_job_process(cmd, "tree", 600, log, poll=0.2, **kw)))
+                th.start()
+                gpid = self.grandchild_pid(pidfile)
+                th.join(30)
+            self.assertFalse(th.is_alive())
+            for _ in range(50):
+                if not _pid_alive(gpid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(_pid_alive(gpid), "grandchild survived")
+            return res[0]
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_kill_after_kills_grandchild(self):
+        self.assertEqual(self.check_tree_dies(kill_after=2), "killed")
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_timeout_kills_grandchild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, pidfile = self.tree(tmp)
+            with open(Path(tmp) / "log", "w") as log:
+                rc = runner.run_job_process(cmd, "tree2", 2, log, poll=0.2)
+            self.assertEqual(rc, "timeout")
+            gpid = self.grandchild_pid(pidfile)
+            for _ in range(50):
+                if not _pid_alive(gpid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(_pid_alive(gpid), "grandchild survived the timeout")
+
+    def test_windows_uses_taskkill_tree(self):
+        self.assertEqual(runner.taskkill_command(123), ["taskkill", "/F", "/T", "/PID", "123"])
+        calls = []
+
+        class P:
+            pid = 123
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+        with mock.patch.object(runner.os, "name", "nt"), \
+                mock.patch.object(runner.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw))):
+            runner.kill_tree(P())
+        self.assertEqual(calls[0][0], ["taskkill", "/F", "/T", "/PID", "123"])
+        self.assertIn("timeout", calls[0][1])
+
+    def test_large_stdin_to_stalled_child_cannot_block_timeout(self):
+        t = time.time()
+        with tempfile.TemporaryDirectory() as tmp, open(Path(tmp) / "log", "w") as log:
+            rc = runner.run_job_process([sys.executable, "-c", "import time; time.sleep(120)"], "big", 1.5, log,
+                                        poll=0.2, stdin_text="x" * 200_000)
+        self.assertEqual(rc, "timeout")
+        self.assertLess(time.time() - t, 20)
+
+
+class JobValidation(JobFixture):
+    """Malformed jobs, the exe restriction and the unattended crash prompt (reuses the JobKinds fixture)."""
+
+    def test_validate_job_rejects_malformed(self):
+        bad = [[], {"id": 5}, {"id": "a", "timeout_min": "abc"}, {"id": "a", "kind": "x"},
+               {"id": "a", "kind": "session", "runs": ["x"]}, {"id": "a", "kind": "session", "runs": []},
+               {"id": "a", "kind": "session", "runs": [{"timeout_min": "abc"}]},
+               {"id": "a", "kind": "session", "runs": [{"inputs": "x"}]},
+               {"id": "a", "kind": "session", "exe": "/bin/sh"}]
+        for job in bad:
+            with self.assertRaises(ValueError, msg=str(job)):
+                runner.validate_job(job)
+        self.assertEqual(runner.validate_job({"id": "a", "timeout_min": 3}), 180)
+
+    def test_daemon_survives_malformed_job(self):
+        for d in ("queue", "running", "done"):
+            (runner.RUNS / d).mkdir(exist_ok=True)
+        (runner.RUNS / "queue" / "bad.json").write_text(
+            json.dumps({"id": "bad1", "kind": "session", "timeout_min": "abc", "inputs": ["x"]}), encoding="utf-8")
+        real = runner._reject_job
+
+        def reject_then_stop(*a):
+            real(*a)
+            (runner.RUNS / "STOP").write_text("")
+        with mock.patch.object(runner, "tool_env", lambda: ({}, [], {"cmake": "x", "ninja": "x"})), \
+                mock.patch.object(runner, "should_reload", lambda *a: False), \
+                mock.patch.object(runner, "_reject_job", reject_then_stop), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = runner.daemon(poll_secs=0.1)
+        self.assertEqual(rc, 0)
+        self.assertTrue((runner.RUNS / "done" / "bad.json.invalid").exists())
+        self.assertFalse(list((runner.RUNS / "running").glob("*")))
+        res = self.result("bad1")
+        self.assertIn("timeout_min", res["error"])
+
+    def test_session_exe_must_be_copilot_exe_inside_app_dir(self):
+        app = runner.APP_DIR
+        ok = app / "dist" / "copilot" / "COPILOT.EXE"
+        self.assertEqual(runner.resolve_session_exe(""), "")
+        self.assertEqual(runner.resolve_session_exe(str(ok)), str(ok.resolve()))
+        self.assertEqual(runner.resolve_session_exe("dist/copilot/copilot.exe"),
+                         str((app / "dist" / "copilot" / "copilot.exe").resolve()))
+        for bad in ("/bin/sh", str(app / "evil.exe"), str(app.parent / "copilot.exe"),
+                    str(app / ".." / "copilot.exe"), "C:\\Windows\\System32\\copilot.exe", "copilot.exe.bat"):
+            with self.assertRaises(ValueError, msg=bad):
+                runner.resolve_session_exe(bad)
+
+    def test_session_job_with_foreign_exe_fails_before_running(self):
+        def boom(*a, **kw):
+            raise AssertionError("must not run")
+        with mock.patch.object(runner, "run_job_process", boom):
+            rc = runner.run_job(str(self.job(kind="session", exe="/bin/sh", inputs=["x"])))
+        self.assertEqual(rc, 1)
+        res = self.result()
+        self.assertIn("copilot.exe", res["error"])
+        self.assertEqual(res["runs"], [])
+
+    def test_unattended_crash_does_not_ask_and_resume_reopens(self):
+        first = {"args": [], "inputs": ["một"], "timeout_min": 2, "kill_after_sec": 4}
+        rc, res = self.run_session_job(["Trả lời."], runs=[first, {"inputs": ["hai"], "timeout_min": 2}])
+        self.assertEqual(rc, 0, res)
+        r2 = res["runs"][1]["stdout_tail"]
+        self.assertNotIn("[Y/n]", r2)
+        self.assertIn("--resume", r2)                                         # the Vietnamese status line
+        self.assertIn("Trả lời.", r2)                                         # "hai" was a real request
+        sessions = list((runner.RUNS / "k1" / "ws" / "copilot_memory" / "sessions").iterdir())
+        self.assertEqual(len(sessions), 2)                                    # crashed one + a new one
+
+    def test_unattended_resume_reopens_crashed_session(self):
+        first = {"inputs": ["một"], "timeout_min": 2, "kill_after_sec": 4}
+        rc, res = self.run_session_job(["Trả lời."], id="k3", runs=[first, {"args": ["--resume"], "inputs": ["hai"],
+                                                                         "timeout_min": 2}])
+        self.assertEqual(rc, 0, res)
+        self.assertIn("Không mở lại được cuộc chat cũ", self.result("k3")["runs"][1]["stdout_tail"])
+        sessions = list((runner.RUNS / "k3" / "ws" / "copilot_memory" / "sessions").iterdir())
+        self.assertEqual(len(sessions), 1)                                    # the crashed session was continued
