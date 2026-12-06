@@ -36,6 +36,7 @@
 
 <script>
 window.MOCK = Object.assign({
+  copyDelayMs: 0, pauseMs: 0,   // late Copy button; pause (Stop visible, text unchanged) after the first chunk
   noIds: false, removeOldest: false,   // virtualised-list simulation: no data-message-id, oldest reply dropped
   thinkMs: 300, chunkMs: 40, chunkChars: 80, collapseWhitespace: true,
   stopClicks: 0, received: [], history: [],
@@ -179,11 +180,12 @@ document.getElementById('send').onclick = async () => {
   for (let i = 0; i < reply.length && !stopRequested; i += MOCK.chunkChars) {
     shown = reply.slice(0, i + MOCK.chunkChars);
     renderReply(md, shown);
-    await sleep(MOCK.chunkMs);
+    await sleep(i === 0 && MOCK.pauseMs ? MOCK.pauseMs : MOCK.chunkMs);
   }
   if (stopRequested) reply = shown;
   MOCK.history.push({role: 'bot', text: reply});
   stop.remove();
+  if (MOCK.copyDelayMs) await sleep(MOCK.copyDelayMs);
   const copy = document.createElement('button'); copy.setAttribute('data-testid', 'CopyButtonTestId'); copy.textContent = 'Copy';
   copy.onclick = () => navigator.clipboard.write([new ClipboardItem({
     'text/plain': new Blob([reply], {type: 'text/plain'}),

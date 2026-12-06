@@ -188,16 +188,19 @@ class Agent:
         low = text.lower()
         return any(p.lower() in low for p in self.error_patterns if p)
 
-    def compact(self) -> str:
-        """Ask Copilot for a handoff summary, open a new chat; the next ask() starts it with the summary."""
+    def compact(self, ask_summary: bool = True) -> str:
+        """Ask Copilot for a handoff summary (or build one automatically when ask_summary is False, e.g. the
+        chat is exhausted), open a new chat; the next ask() starts it with the summary."""
         if not self.started:
             return "Chưa có gì để tóm tắt (chat còn trống)."
-        try:
-            summary = self._send(HANDOFF_PROMPT, AskStat("(compact)")).strip()
-            if self.is_error_reply(summary):
+        summary = ""
+        if ask_summary:
+            try:
+                summary = self._send(HANDOFF_PROMPT, AskStat("(compact)")).strip()
+                if self.is_error_reply(summary):
+                    summary = ""
+            except BackendError:
                 summary = ""
-        except BackendError:
-            summary = ""
         if not summary:
             summary = self._fallback_summary()
         summary = self._clean_summary(summary)
@@ -289,12 +292,12 @@ class Agent:
                 try:
                     reply = self._send(msg, stat)
                 except ModelLimitError as ex:
-                    new = self.backend.use_next_model()
-                    if new is None or switches >= 3:
+                    new = self.backend.use_next_model() if switches < 3 else None
+                    if new is None:
                         raise
                     switches += 1
                     self.ui.status(f"{ex}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
-                    self.compact()      # the summary request fails in the exhausted chat -> automatic summary
+                    self.compact(ask_summary=False)   # never ask the exhausted chat: automatic summary
                     msg = self._first_message(request)
                     self.started = True
                     continue            # a model switch does not use up a step

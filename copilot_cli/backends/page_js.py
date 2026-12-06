@@ -60,20 +60,6 @@ async (sel) => {
 }
 """
 
-# {id, text, n} of the newest reply element, or null.
-LAST_REPLY_JS = r"""
-(sels) => {
-  for (const s of sels) {
-    const all = document.querySelectorAll(s);
-    if (all.length) {
-      const el = all[all.length - 1];
-      return {id: el.getAttribute('data-message-id') || ('n' + all.length), text: el.innerText};
-    }
-  }
-  return null;
-}
-"""
-
 # Click the newest Copy button and return what it tried to put on the clipboard.
 COPY_LAST_JS = r"""
 async (sels) => {
@@ -177,7 +163,7 @@ STATE_JS = r"""
     const all = document.querySelectorAll(s);
     if (all.length) {
       const el = all[all.length - 1];
-      reply = {id: el.getAttribute('data-message-id') || ('n' + all.length), text: el.innerText};
+      reply = {id: el.getAttribute('data-message-id'), text: el.innerText};   // id: real id or null
       break;
     }
   }

@@ -162,6 +162,57 @@ class EdgeMockTests(unittest.TestCase):
             b.send("hi")
         self.assertLess(time.time() - t, 20)
 
+    LIMIT = ("You've used your available priority access to the Opus model for today. You can choose another "
+             "available model or wait until tomorrow to use the Opus model again.")
+
+    def test_stale_reply_is_never_returned_and_hard_cap_is_reached(self):
+        b = self.backend("{noIds: true, removeOldest: true, "
+                         "brain: (t) => t.includes('msg2') ? null : 'ECHO:\\n' + t}", timeout=2)
+        self.assertEqual(b.send("msg0"), "ECHO:\nmsg0")
+        self.assertEqual(b.send("msg1"), "ECHO:\nmsg1")
+        t = time.time()
+        with self.assertRaises(BackendError):
+            b.send("msg2")
+        self.assertGreaterEqual(time.time() - t, 5)   # waited for the hard cap (3 x timeout), Stop stayed visible
+
+    def test_copy_count_rise_does_not_make_old_reply_new(self):
+        b = self.backend("{}", timeout=20)
+        self.assertEqual(b.send("a"), "ECHO:\na")
+        b.page.evaluate("""(t) => {
+            window.mockNextNotice = t;
+            document.getElementById('send').addEventListener('click', () => setTimeout(() => {
+              const x = document.createElement('button'); x.setAttribute('data-testid', 'CopyButtonTestId');
+              const list = document.getElementById('list'); list.insertBefore(x, list.firstChild);
+            }, 50));
+        }""", self.LIMIT)
+        with self.assertRaises(ModelLimitError):
+            b.send("b")
+
+    def test_limit_text_in_a_normal_answer_is_not_an_error(self):
+        b = self.backend("{brain: () => 'Giải thích: priority access to the queue là gì'}")
+        self.assertIn("priority access to the", b.send("hi"))
+
+    def test_late_copy_button_does_not_return_previous_reply(self):
+        b = self.backend("{copyDelayMs: 1500}", timeout=20)
+        self.assertEqual(b.send("aaa"), "ECHO:\naaa")
+        self.assertEqual(b.send("bbb"), "ECHO:\nbbb")
+
+    def test_stop_visible_while_text_is_paused_keeps_waiting(self):
+        b = self.backend("{pauseMs: 5000, chunkChars: 10, brain: () => 'x'.repeat(40)}", timeout=3)
+        self.assertEqual(b.send("hi"), "x" * 40)
+
+    def test_model_chain_is_deduplicated(self):
+        b = self.backend(model="Sonnet 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
+        self.assertEqual(b.use_next_model(), "GPT-6")
+        self.assertIsNone(b.use_next_model())
+
+    def test_fallback_that_fails_keeps_walking_chain(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["Gemini 9", "Sonnet 5.5"],
+                         pre='window.mockDisabled = ["Opus 5.5"];')
+        self.assertEqual(b.current_model, "Sonnet 5.5")
+        self.assertIn("Model Opus 5.5 không dùng được", b.model_warning)
+        self.assertIn("dùng Sonnet 5.5", b.model_warning)
+
     # ------------------------------------------------------------------ send / receive
     def test_multiline_roundtrip(self):
         b = self.backend("{collapseWhitespace: false}")

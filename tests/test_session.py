@@ -204,6 +204,21 @@ class FallbackBackend(Scripted):
         super().__init__(replies)
         self.models = list(models)
         self.next_calls = 0
+        self.strict = False
+        self.exhausted = False
+
+    def new_chat(self):
+        super().new_chat()
+        self.exhausted = False
+
+    def send(self, text, progress=None):
+        if self.strict and self.exhausted:
+            raise AssertionError("request sent to the exhausted chat")
+        try:
+            return super().send(text, progress)
+        except ModelLimitError:
+            self.exhausted = True
+            raise
 
     def use_next_model(self):
         self.next_calls += 1
@@ -217,19 +232,21 @@ class ModelLimitTest(Base):
         return Agent(self.be, Workspace(str(self.root), shell=SHELL), **kw)
 
     def test_switches_model_and_continues(self):
-        a = self.agent_fb([ModelLimitError("Model đã hết lượt: x"), ModelLimitError("hết lượt"), "xong"],
-                          ["Sonnet 5.5"], max_steps=3)
-        self.assertEqual(a.ask("làm việc A"), "xong")
+        a = self.agent_fb([ModelLimitError("Model đã hết lượt: x"), "xong"], ["Sonnet 5.5"], max_steps=1)
+        self.assertEqual(a.ask("làm việc A"), "xong")     # max_steps=1: the switch consumed no step
+        self.assertEqual(len(a.stats[-1].turns), 1)
         self.assertEqual(self.be.next_calls, 1)
         self.assertEqual(self.be.chats, 1)                       # new chat opened by compact()
+        self.assertEqual(len(self.be.sent), 2)                  # no summary request to the exhausted chat
         last = self.be.sent[-1]
         self.assertTrue(last.startswith(SYSTEM_PROMPT.split("{")[0][:60]))
         self.assertIn("làm việc A", last)
         self.assertIn(HANDOFF_INTRO.strip()[:30], last)
-        self.assertEqual(a.max_steps, 3)
+        self.assertIn("tự động", last)                           # automatic handoff summary
 
-    def test_switch_does_not_consume_a_step(self):
-        a = self.agent_fb([ModelLimitError("x"), ModelLimitError("x"), READ, "xong"], ["Sonnet 5.5"], max_steps=2)
+    def test_exhausted_chat_gets_no_request(self):
+        a = self.agent_fb([ModelLimitError("x"), "xong"], ["Sonnet 5.5"])
+        self.be.strict = True        # a send() to the exhausted chat (before new_chat) raises AssertionError
         self.assertEqual(a.ask("hi"), "xong")
 
     def test_no_fallback_left_propagates(self):
@@ -243,7 +260,7 @@ class ModelLimitTest(Base):
         a = self.agent_fb(errs, ["m1", "m2", "m3", "m4"])
         with self.assertRaises(ModelLimitError):
             a.ask("hi")
-        self.assertEqual(self.be.next_calls, 4)                 # the 4th call finds the switch budget used
+        self.assertEqual(self.be.next_calls, 3)                 # the limit is checked before asking for a model
 
     def test_generic_error_still_retried_but_limit_is_not(self):
         a = self.agent([ERR, "ok"])

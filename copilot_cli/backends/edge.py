@@ -13,6 +13,7 @@ Findings from testing the real page (copilot.cloud.microsoft, Dec 2026):
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -47,7 +48,7 @@ class EdgeBackend(Backend):
         self.poll = poll_secs
         self.model = model
         self.fallback_models = [m for m in (fallback_models or []) if m]
-        self._chain = [model] + self.fallback_models
+        self._chain = list(dict.fromkeys([model] + self.fallback_models))   # no repeats, order kept
         self._chain_pos = 0
         self.account = account
         self.channel = channel
@@ -131,12 +132,6 @@ class EdgeBackend(Backend):
         except Exception:  # noqa: BLE001
             return False
 
-    def _last_reply(self):
-        try:
-            return self.page.evaluate(js.LAST_REPLY_JS, self.sel["response"])
-        except Exception:  # noqa: BLE001 - page re-rendering
-            return None
-
     # ---------------------------------------------------------------- API
     def login(self) -> None:
         self.start()
@@ -215,15 +210,15 @@ class EdgeBackend(Backend):
                     if self.model != wanted:
                         self.model_warning = f"Model {wanted} không dùng được (disabled); dùng {self.current_model}"
                     break
-                except _ModelDisabled:
-                    nxt = self.use_next_model()
-                    if not nxt:   # chain exhausted (or it reaches the page default)
+                except BackendError as ex:
+                    if not isinstance(ex, _ModelDisabled) and self.model == wanted:
+                        # keep working with Copilot's default model rather than failing the whole session
+                        self.model_warning = str(ex)
+                        break
+                    # the model is disabled, or a fallback failed: keep walking the chain
+                    if not self.use_next_model():   # exhausted (or the chain reaches the page default)
                         self.model_warning = f"Model {wanted} không dùng được (disabled); dùng mặc định"
                         break
-                except BackendError as ex:
-                    # keep working with Copilot's default model rather than failing the whole session
-                    self.model_warning = str(ex)
-                    break
 
     def use_next_model(self):
         """Make the next name of [model] + fallback_models the model of the next new_chat().
@@ -308,17 +303,27 @@ class EdgeBackend(Backend):
             self.page.locator(btn).first.click()
         else:
             self.page.locator(sel).first.press("Enter")
-        reply = self._wait_reply(before_id, progress, before_copies, before_notice, before_text)
-        self._check_limit(reply)
-        return reply
+        return self._wait_reply(before_id, progress, before_copies, before_notice, before_text)
 
-    def _check_limit(self, reply: str) -> None:
-        """A short reply that says the model's quota is used up -> ModelLimitError."""
-        if len(reply) > 600 or "[[TOOL" in reply:
-            return
-        low = reply.lower()
-        if any(p.lower() in low for p in self.sel.get("limit_patterns", []) if p):
-            raise ModelLimitError("Model đã hết lượt: " + reply.strip()[:200])
+    def _notice_reply(self, notice: str) -> str:
+        """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
+        if len(notice) <= 600 and "[[TOOL" not in notice:
+            low = notice.lower()
+            if any(p.lower() in low for p in self.sel.get("limit_patterns", []) if p):
+                raise ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
+        return notice
+
+    @staticmethod
+    def _alnum(s: str) -> str:
+        return re.sub(r"\W+", "", s).lower()
+
+    def _same_reply(self, raw: str, dom_text: str) -> bool:
+        """Does the Copy-button text belong to the reply whose DOM text is dom_text? (the Copy button of a
+        new reply may render late, and the newest button is then the previous reply's)"""
+        a, b = self._alnum(raw)[:40], self._alnum(dom_text)[:40]
+        if not a or not b:
+            return True
+        return a in self._alnum(dom_text) or b in self._alnum(raw)
 
     def _state(self):
         try:
@@ -335,15 +340,32 @@ class EdgeBackend(Backend):
         t0 = time.time()
         deadline = t0 + self.reply_timeout
         hard_cap = t0 + 3 * self.reply_timeout
-        notice_since = None
+        seen_notice = [None, 0.0]   # notice text being watched, since when
 
         def is_new(st) -> bool:
-            # never trust an id alone (the list is virtualized): the text must differ from the previous
-            # reply, or a new Copy button must have appeared while Copilot is no longer writing
+            # The chat list is virtualized, so the newest element may be an older reply: a reply is new only
+            # if its text differs from the previous one, or it has a real message id that differs.
             r = st["reply"]
             if not r or not r["text"].strip():
                 return False
-            return r["text"] != before_text or (st["copies"] > before_copies and not st["stop"])
+            return r["text"] != before_text or (r["id"] is not None and r["id"] != before_id)
+
+        def steady_notice(st):
+            """Text of a notice card (instead of a reply) that has stayed unchanged for 2 s, else None."""
+            n = st.get("notice")
+            if n and n != before_notice and not st["stop"]:
+                if seen_notice[0] != n:
+                    seen_notice[:] = [n, time.time()]
+                elif time.time() - seen_notice[1] >= 2.0:
+                    return n
+            else:
+                seen_notice[:] = [None, 0.0]
+            return None
+
+        def extend():
+            nonlocal deadline
+            deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
+
         tick = lambda stage, chars: progress and progress(Progress(stage, time.time() - t0, chars))
         # 1) wait for a new reply element
         while True:
@@ -355,15 +377,10 @@ class EdgeBackend(Backend):
             if is_new(st):
                 break
             if st["stop"]:   # Copilot is still working: keep waiting (up to the hard cap)
-                deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
-            # a notice card instead of a reply (no markdown, no Stop button): take it once it is steady
-            n = st.get("notice")
-            if n and n != before_notice and not st["stop"]:
-                notice_since = notice_since or time.time()
-                if time.time() - notice_since >= 2.0:
-                    return n
-            else:
-                notice_since = None
+                extend()
+            n = steady_notice(st)
+            if n:
+                return self._notice_reply(n)
             if time.time() > deadline:
                 self.debug_dump("no_reply")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
@@ -372,38 +389,39 @@ class EdgeBackend(Backend):
         # 2) wait until it is finished: Stop button gone and either a new Copy button appeared
         #    (the page adds it when the reply is complete) or the text stayed unchanged for a while
         text, since, saw_stop = st["reply"]["text"], time.time(), st["stop"]
-        # the deadline moves while Copilot writes (Stop visible or text changing), up to the hard cap
-        deadline = min(max(deadline, since + self.reply_timeout), hard_cap)
+        fresh = True
+        extend()
         while True:
             if self._stop_requested:
                 self._click_stop()
                 if not st["stop"]:
                     raise KeyboardInterrupt
             if time.time() > deadline:
-                if text == before_text and st["copies"] <= before_copies:
-                    self.debug_dump("stale")
+                if not fresh or not text.strip():
+                    self.debug_dump("stale" if not fresh else "no_text")
                     raise BackendError("Copilot không trả lời (hết thời gian chờ).")
-                if text.strip():
-                    if deadline >= hard_cap:
-                        self.debug_dump("hard_cap")
-                    break
-                self.debug_dump("no_text")
-                raise BackendError("Copilot không trả lời (hết thời gian chờ).")
+                if deadline >= hard_cap:
+                    self.debug_dump("hard_cap")
+                break
             time.sleep(self.poll)
             st = self._state()
-            cur = st["reply"] or {"text": text}
-            saw_stop = saw_stop or st["stop"]
             if st["stop"]:
-                deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
+                extend()
+            fresh = is_new(st)
+            if not fresh:   # the newest element is the previous reply (or nothing): maybe a notice card
+                n = steady_notice(st)
+                if n:
+                    return self._notice_reply(n)
+                continue
+            cur = st["reply"]
+            saw_stop = saw_stop or st["stop"]
             tick("writing", len(cur["text"]))
             if cur["text"] != text:
                 text, since = cur["text"], time.time()
-                deadline = min(max(deadline, since + self.reply_timeout), hard_cap)
+                extend()
                 continue
             if st["stop"] or not text.strip():
                 continue
-            if text == before_text and st["copies"] <= before_copies:
-                continue   # still the previous reply: never return it as the new one
             if st["copies"] > before_copies:
                 break
             quiet = self.stable_secs if saw_stop else max(self.stable_secs, 2.0)
@@ -412,17 +430,18 @@ class EdgeBackend(Backend):
         if self._stop_requested:
             raise KeyboardInterrupt
         tick("copying", len(text))
-        # 3) the raw text via the Copy button (full code blocks), else from the DOM
+        # 3) the raw text via the Copy button (full code blocks) when it belongs to this reply, else the DOM
         raw = None
-        for _ in range(3):
+        for _ in range(6):
             try:
                 raw = self.page.evaluate(js.COPY_LAST_JS, self.sel.get("copy_button", []))
             except Exception:  # noqa: BLE001
                 raw = None
-            if raw and raw.strip():
+            if raw and raw.strip() and self._same_reply(raw, text):
                 break
+            raw = None
             time.sleep(0.3)
-        if not raw or not raw.strip():
+        if not raw:
             raw = self.page.evaluate(js.DOM_TEXT_JS, self.sel["response"]) or ""
         if not raw.strip():
             raise BackendError("Copilot trả lời rỗng.")
