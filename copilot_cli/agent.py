@@ -1,0 +1,200 @@
+"""The agent loop: user request -> Copilot -> tool calls -> results -> Copilot ... -> answer."""
+from __future__ import annotations
+
+import os
+import platform
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .backends.base import Backend
+from .protocol import FORMAT_REMINDER, SYSTEM_PROMPT, format_result, parse_reply
+from .tools import ToolError, Workspace
+
+READ_TOOLS = ("list_dir", "read_file", "search")
+KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
+
+
+@dataclass
+class TurnStat:
+    copilot_secs: float      # time Copilot took to answer this message
+    sent_chars: int
+    reply_chars: int
+    tools: int
+
+
+@dataclass
+class AskStat:
+    request: str
+    turns: list = field(default_factory=list)
+    tool_secs: float = 0.0
+    total_secs: float = 0.0
+    format_errors: int = 0
+    finished: bool = False
+
+    @property
+    def copilot_secs(self) -> float:
+        return sum(t.copilot_secs for t in self.turns)
+
+
+class NullUI:
+    """Silent UI used by tests and evals. The real one lives in ui.py."""
+
+    def progress(self, p): pass
+    def prose(self, text): pass
+    def tool(self, name, label): pass
+    def tool_result(self, name, ok, summary): pass
+    def confirm(self, kind, title, detail): return True, ""
+    def status(self, text): pass
+
+
+class Agent:
+    def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25):
+        self.backend = backend
+        self.ws = workspace
+        self.ui = ui or NullUI()
+        self.max_steps = max_steps
+        self.started = False
+        self.undo_stack = []      # (Path, previous bytes or None if the file did not exist)
+        self.stats = []           # AskStat per request
+
+    # ------------------------------------------------------------------
+    def new_chat(self) -> None:
+        self.backend.new_chat()
+        self.started = False
+
+    def _first_message(self, request: str) -> str:
+        values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
+                  "shell": self.ws.shell, "request": request}
+        text = SYSTEM_PROMPT
+        for k, v in values.items():   # not str.format: the prompt contains C braces
+            text = text.replace("{" + k + "}", v)
+        return text
+
+    def _send(self, msg: str, stat: AskStat) -> str:
+        msg = self._fit(msg)
+        t = time.time()
+        reply = self.backend.send(msg, progress=self.ui.progress)
+        stat.turns.append(TurnStat(time.time() - t, len(msg), len(reply), 0))
+        return reply
+
+    def ask(self, request: str) -> str:
+        """Handle one user request end-to-end. Returns Copilot's final answer."""
+        stat = AskStat(request)
+        self.stats.append(stat)
+        t_start = time.time()
+        msg = request if self.started else self._first_message(request)
+        self.started = True
+        format_retries = 0
+        try:
+            for _ in range(self.max_steps):
+                reply = self._send(msg, stat)
+                parsed = parse_reply(reply)
+                stat.turns[-1].tools = len(parsed.calls)
+                if not parsed.calls:
+                    if parsed.errors and format_retries < 2:
+                        format_retries += 1
+                        stat.format_errors += 1
+                        msg = FORMAT_REMINDER.format(errors="\n".join(parsed.errors))
+                        continue
+                    stat.finished = True
+                    return parsed.text or reply
+                if parsed.text:
+                    self.ui.prose(parsed.text)
+                if parsed.errors:
+                    stat.format_errors += 1
+                t_tools = time.time()
+                results = []
+                for i, call in enumerate(parsed.calls):
+                    ok, body, stop = self._run(call)
+                    results.append(format_result(call.name, body, ok))
+                    if stop:
+                        skipped = [x.name for x in parsed.calls[i + 1:]]
+                        if skipped:
+                            results.append("Các công cụ sau KHÔNG được chạy vì người dùng đã từ chối bước trước: "
+                                           + ", ".join(skipped))
+                        break
+                stat.tool_secs += time.time() - t_tools
+                if parsed.errors:
+                    results.append(FORMAT_REMINDER.format(errors="\n".join(parsed.errors)))
+                msg = "\n\n".join(results)
+            return f"(Dừng sau {self.max_steps} vòng công cụ. Gõ 'tiếp tục' để Copilot làm tiếp.)"
+        finally:
+            stat.total_secs = time.time() - t_start
+
+    # ------------------------------------------------------------------
+    def undo(self) -> str:
+        if not self.undo_stack:
+            return "Không có thay đổi nào để hoàn tác."
+        p, data = self.undo_stack.pop()
+        if data is None:
+            try:
+                p.unlink()
+            except OSError as ex:
+                return f"Không xóa được {self.ws.rel(p)}: {ex}"
+            return f"Đã xóa file mới tạo {self.ws.rel(p)}."
+        p.write_bytes(data)
+        return f"Đã khôi phục {self.ws.rel(p)}."
+
+    def _fit(self, msg: str) -> str:
+        limit = self.backend.max_message_chars
+        if len(msg) <= limit:
+            return msg
+        note = f"\n\n[Tin nhắn đã bị cắt vì vượt {limit} ký tự; hãy yêu cầu phần nhỏ hơn.]"
+        return self.ws.truncate(msg, limit - len(note) - 200) + note
+
+    def _apply(self, p: Path, tf) -> str:
+        self.undo_stack.append((p, p.read_bytes() if p.exists() else None))
+        return self.ws.apply_write(p, tf)
+
+    def _run(self, call):
+        """Returns (ok, body, stop_remaining)."""
+        name, a = call.name, call.args
+        label = " ".join(str(v) for k, v in a.items() if k not in ("content", "old", "new"))
+        try:
+            if name not in KNOWN_TOOLS:
+                raise ToolError(f"Không có công cụ '{name}'. Các công cụ: {', '.join(KNOWN_TOOLS)}.")
+            if name in READ_TOOLS:
+                self.ui.tool(name, label)
+                if name == "list_dir":
+                    out = self.ws.list_dir(a.get("path", "."), a.get("depth", 2))
+                elif name == "read_file":
+                    out = self.ws.read_file(a.get("path", ""), a.get("start", 1), a.get("end"))
+                else:
+                    out = self.ws.search(a.get("pattern", ""), a.get("glob", ""), a.get("path", "."),
+                                         a.get("context", 0))
+                self.ui.tool_result(name, True, out.split("\n", 1)[0] if name == "read_file"
+                                    else f"{out.count(chr(10)) + 1} dòng")
+                return True, out, False
+
+            if name in ("write_file", "edit_file"):
+                if name == "write_file":
+                    p, tf, diff = self.ws.prepare_write(a.get("path", ""), a.get("content", ""))
+                else:
+                    p, tf, diff = self.ws.prepare_edit(a.get("path", ""), a.get("old"), a.get("new"))
+                ok, note = self.ui.confirm("edit", f"{'Ghi' if name == 'write_file' else 'Sửa'} {self.ws.rel(p)}", diff)
+                if not ok:
+                    return False, "Người dùng TỪ CHỐI thay đổi này." + (f" Chỉ dẫn: {note}" if note else ""), True
+                out = self._apply(p, tf)
+                plus = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
+                minus = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
+                self.ui.tool_result(name, True, f"{self.ws.rel(p)} (+{plus} -{minus})")
+                return True, out, False
+
+            # run_command
+            cmd = a.get("command", "")
+            ok, note = self.ui.confirm("command", "Chạy lệnh", cmd)
+            if not ok:
+                return False, "Người dùng TỪ CHỐI chạy lệnh này." + (f" Chỉ dẫn: {note}" if note else ""), True
+            self.ui.tool(name, cmd)
+            t = time.time()
+            out = self.ws.run_command(cmd, a.get("timeout", 120))
+            first = out.split("\n", 1)[0]
+            self.ui.tool_result(name, "[exit code 0]" in first, f"{first} ({time.time() - t:.1f}s)\n" + out.split("\n", 1)[-1])
+            return True, out, False
+        except ToolError as ex:
+            self.ui.tool_result(name, False, str(ex))
+            return False, str(ex), False
+        except (ValueError, OSError) as ex:
+            self.ui.tool_result(name, False, str(ex))
+            return False, f"Lỗi: {ex}", False

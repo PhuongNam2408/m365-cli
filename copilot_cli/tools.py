@@ -1,0 +1,311 @@
+"""Local tools that Copilot can ask the CLI to run inside the workspace."""
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import locale
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from .protocol import decode_indent
+
+ENCODINGS = ("utf-8", "cp932", "cp1258", "latin-1")
+SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs"}
+MAX_SEARCH_FILE_BYTES = 2_000_000
+
+
+class ToolError(Exception):
+    pass
+
+
+@dataclass
+class TextFile:
+    text: str        # content with "\n" newlines
+    encoding: str
+    newline: str     # "\r\n" or "\n"
+    bom: bool
+
+
+def read_text(path: Path) -> TextFile:
+    data = path.read_bytes()
+    if b"\x00" in data[:8000]:
+        raise ToolError(f"{path.name} có vẻ là file nhị phân, không đọc được dạng văn bản.")
+    bom = data.startswith(b"\xef\xbb\xbf")
+    if bom:
+        data = data[3:]
+    for enc in ENCODINGS:
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return TextFile(text.replace("\r\n", "\n"), enc, newline, bom)
+
+
+def write_text(path: Path, tf: TextFile) -> None:
+    data = tf.text.replace("\n", tf.newline).encode(tf.encoding)
+    if tf.bom:
+        data = b"\xef\xbb\xbf" + data
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def unified_diff(old: str, new: str, name: str, context: int = 3) -> str:
+    return "".join(difflib.unified_diff(
+        old.splitlines(keepends=True), new.splitlines(keepends=True),
+        fromfile=f"a/{name}", tofile=f"b/{name}", n=context))
+
+
+LINE_NO_RE = re.compile(r"^\s*\d+\| ?", re.M)
+INDENT_RE = re.compile(r"^[ \t]+")
+
+
+def show_indent(line: str) -> str:
+    """The Copilot web chat collapses whitespace, so leading indentation is sent as
+    visible characters: '·' = one space, '→' = one tab. protocol.decode_indent reverses it."""
+    m = INDENT_RE.match(line)
+    if not m:
+        return line
+    return m.group(0).replace(" ", "·").replace("\t", "→") + line[m.end():]
+
+
+class Workspace:
+    def __init__(self, root: str, shell: str = "auto", max_output: int = 12000):
+        self.root = Path(root).resolve()
+        self.max_output = max_output
+        if shell == "auto":
+            shell = "powershell" if os.name == "nt" else "bash"
+        self.shell = shell
+
+    # ---------- helpers ----------
+    def resolve(self, rel: str) -> Path:
+        if not rel:
+            raise ToolError("Thiếu tham số path.")
+        p = Path(rel)
+        if not p.is_absolute():
+            p = self.root / p
+        p = p.resolve()
+        if p != self.root and self.root not in p.parents:
+            raise ToolError(f"Đường dẫn '{rel}' nằm ngoài thư mục làm việc, bị chặn.")
+        return p
+
+    def rel(self, p: Path) -> str:
+        return p.relative_to(self.root).as_posix() or "."
+
+    def truncate(self, s: str, limit: int | None = None) -> str:
+        limit = limit or self.max_output
+        if len(s) <= limit:
+            return s
+        head = s[: limit * 2 // 3]
+        tail = s[-limit // 3:]
+        return f"{head}\n... [đã cắt {len(s) - len(head) - len(tail)} ký tự] ...\n{tail}"
+
+    # ---------- read-only tools ----------
+    def list_dir(self, path: str = ".", depth: str | int = 2) -> str:
+        base = self.resolve(path or ".")
+        if not base.is_dir():
+            raise ToolError(f"'{path}' không phải thư mục.")
+        depth = max(1, min(int(depth or 2), 6))
+        # one full relative path per line: the chat UI collapses indentation, so no tree drawing
+        lines = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            d = Path(dirpath)
+            level = len(d.relative_to(base).parts)
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+            if level + 1 >= depth:
+                for x in dirnames:
+                    lines.append(self.rel(d / x) + "/ (chưa liệt kê)")
+                dirnames[:] = []
+            for f in sorted(filenames):
+                lines.append(self.rel(d / f))
+                if len(lines) >= 800:
+                    lines.append("... (quá nhiều file, hãy liệt kê thư mục con cụ thể hơn)")
+                    return "\n".join(lines)
+        return "\n".join(lines) or "(thư mục trống)"
+
+    def read_file(self, path: str, start: str | int = 1, end: str | int | None = None) -> str:
+        p = self.resolve(path)
+        if not p.is_file():
+            raise ToolError(f"Không tìm thấy file '{path}'.")
+        text = read_text(p).text
+        lines = text.split("\n")
+        if text.endswith("\n"):
+            lines.pop()
+        total = len(lines)
+        if total == 0:
+            return f"[{self.rel(p)}: file rỗng]"
+        s = max(1, int(start or 1))
+        e = min(total, int(end) if end else s + 399)
+        body = "\n".join(f"{i}| {show_indent(lines[i - 1])}" for i in range(s, e + 1))
+        note = f"[{self.rel(p)}: dòng {s}-{e} / tổng {total} dòng]"
+        if e < total:
+            note += f" — còn tiếp, đọc tiếp bằng start: {e + 1}"
+        return self.truncate(f"{note}\n{body}")
+
+    def search(self, pattern: str, glob: str = "", path: str = ".", context: str | int = 0) -> str:
+        """grep-like: 'file:line: text' for hits, 'file-line- text' for context lines.
+        Indentation is shown with the visible markers so Copilot can edit straight from the results."""
+        if not pattern:
+            raise ToolError("Thiếu tham số pattern.")
+        try:
+            rx = re.compile(pattern)
+        except re.error as ex:
+            raise ToolError(f"Biểu thức chính quy không hợp lệ: {ex}")
+        ctx = max(0, min(int(context or 0), 10))
+        base = self.resolve(path or ".")
+        files = [base] if base.is_file() else None
+        out, hits = [], 0
+        walker = ((str(base.parent), [], [base.name]),) if files else os.walk(base)
+        for dirpath, dirnames, filenames in walker:
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+            for f in sorted(filenames):
+                if glob and not fnmatch.fnmatch(f, glob):
+                    continue
+                fp = Path(dirpath) / f
+                try:
+                    if fp.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                        continue
+                    text = read_text(fp).text
+                except (ToolError, OSError):
+                    continue
+                lines = text.split("\n")
+                if text.endswith("\n"):
+                    lines.pop()
+                rel = self.rel(fp)
+                matched = [i for i, line in enumerate(lines) if rx.search(line)]
+                if not matched:
+                    continue
+                shown = set()
+                for i in matched:
+                    lo, hi = max(0, i - ctx), min(len(lines), i + ctx + 1)
+                    if ctx and out and lo not in shown and (lo - 1) not in shown:
+                        out.append("--")
+                    for j in range(lo, hi):
+                        if j in shown:
+                            continue
+                        shown.add(j)
+                        sep = ":" if j == i or j in matched else "-"
+                        out.append(f"{rel}{sep}{j + 1}{sep} {show_indent(lines[j].rstrip())[:240]}")
+                    hits += 1
+                    if hits >= 200:
+                        out.append("... (hơn 200 kết quả, hãy thu hẹp pattern/glob)")
+                        return "\n".join(out)
+        return "\n".join(out) or "(không có kết quả)"
+
+    # ---------- write tools: prepare (for confirmation) then apply ----------
+    def prepare_write(self, path: str, content: str):
+        p = self.resolve(path)
+        if p.exists():
+            tf = read_text(p)
+            old = tf.text
+            new_tf = TextFile(content, tf.encoding, tf.newline, tf.bom)
+        else:
+            old = ""
+            new_tf = TextFile(content, "utf-8", "\r\n" if os.name == "nt" else "\n", False)
+        if content and not content.endswith("\n"):
+            new_tf.text += "\n"
+        diff = unified_diff(old, new_tf.text, self.rel(p)) or "(không thay đổi)"
+        return p, new_tf, diff
+
+    def prepare_edit(self, path: str, old: str, new: str):
+        p = self.resolve(path)
+        if not p.is_file():
+            raise ToolError(f"Không tìm thấy file '{path}'.")
+        if old is None or old == "":
+            raise ToolError("Thiếu mục [[OLD]].")
+        new = new or ""
+        tf = read_text(p)
+        text = tf.text
+        candidates = [(old, new)]
+        stripped_old = decode_indent(LINE_NO_RE.sub("", old))
+        if stripped_old != old:   # Copilot copied the line-number prefixes
+            candidates.append((stripped_old, decode_indent(LINE_NO_RE.sub("", new))))
+        for o, n in candidates:
+            cnt = text.count(o)
+            if cnt == 1:
+                new_text = text.replace(o, n, 1)
+                break
+            if cnt > 1:
+                raise ToolError(f"[[OLD]] xuất hiện {cnt} lần trong {path}; hãy thêm dòng xung quanh cho duy nhất.")
+        else:
+            new_text = self._fuzzy_edit(text, candidates[-1][0], candidates[-1][1], path)
+        new_tf = TextFile(new_text, tf.encoding, tf.newline, tf.bom)
+        return p, new_tf, unified_diff(text, new_text, self.rel(p))
+
+    @staticmethod
+    def _fuzzy_edit(text: str, old: str, new: str, path: str) -> str:
+        """Fallbacks when [[OLD]] is not found verbatim:
+        1) ignore trailing whitespace; 2) ignore leading indentation too, then re-indent [[NEW]]."""
+        lines = text.split("\n")
+        olines = old.strip("\n").split("\n")
+        nlines = new.strip("\n").split("\n") if new.strip("\n") else []
+        n = len(olines)
+        for key in (str.rstrip, str.strip):
+            want = [key(l) for l in olines]
+            matches = [i for i in range(len(lines) - n + 1) if [key(l) for l in lines[i:i + n]] == want]
+            if len(matches) > 1:
+                raise ToolError(f"[[OLD]] khớp {len(matches)} chỗ trong {path}; hãy thêm dòng xung quanh cho duy nhất.")
+            if len(matches) == 1:
+                break
+        else:
+            raise ToolError(f"Không tìm thấy [[OLD]] trong {path}. Hãy read_file lại và chép chính xác "
+                            "(nhớ viết thụt lề bằng '·').")
+        i = matches[0]
+        if key is str.strip:  # indentation was lost: rebuild it from the file
+            file_indent = {l.strip(): l[: len(l) - len(l.lstrip())] for l in lines[i:i + n] if l.strip()}
+            base = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+            fixed, prev = [], base
+            for l in nlines:
+                if l and l == l.lstrip():  # line came without indentation
+                    ind = file_indent.get(l.strip(), prev)
+                    l = ind + l
+                prev = l[: len(l) - len(l.lstrip())] if l.strip() else prev
+                fixed.append(l)
+            nlines = fixed
+        lines[i:i + n] = nlines
+        return "\n".join(lines)
+
+    def apply_write(self, p: Path, tf: TextFile) -> str:
+        write_text(p, tf)
+        return f"Đã ghi {self.rel(p)} ({len(tf.text.splitlines())} dòng)."
+
+    def shell_argv(self, command: str) -> list:
+        if self.shell == "powershell":
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command]
+        if self.shell == "cmd":
+            return ["cmd", "/d", "/s", "/c", command]
+        return ["bash", "-lc", command]
+
+    def run_command(self, command: str, timeout: str | int = 120) -> str:
+        if not command:
+            raise ToolError("Thiếu tham số command.")
+        timeout = max(1, min(int(timeout or 120), 1800))
+        try:
+            proc = subprocess.run(self.shell_argv(command), cwd=self.root, capture_output=True,
+                                  timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as ex:
+            out = _decode(ex.stdout or b"") + _decode(ex.stderr or b"")
+            return self.truncate(f"[Hết thời gian {timeout}s, lệnh bị dừng]\n{out}")
+        except FileNotFoundError as ex:
+            raise ToolError(f"Không chạy được shell '{self.shell}': {ex}")
+        out = _decode(proc.stdout)
+        err = _decode(proc.stderr)
+        body = f"[exit code {proc.returncode}]\n{out}"
+        if err.strip():
+            body += f"\n[stderr]\n{err}"
+        return self.truncate(body)
+
+
+def _decode(b: bytes) -> str:
+    for enc in ("utf-8", locale.getpreferredencoding(False), "cp932", "latin-1"):
+        try:
+            return b.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return b.decode("utf-8", errors="replace")

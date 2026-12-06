@@ -1,0 +1,271 @@
+"""Backend that drives the Microsoft 365 Copilot web chat in Microsoft Edge via Playwright.
+
+Findings from testing the real page (copilot.cloud.microsoft, Dec 2026):
+- The input is a Lexical contenteditable; a synthetic 'paste' event inserts multi-line text
+  without triggering '@' / '/' pickers or sending on newline.
+- Each reply is a [data-testid=markdown-reply] with a data-message-id.
+- Code blocks are virtualised (only visible lines are in the DOM), so the reliable way to get
+  the full raw reply is the message's Copy button; we intercept navigator.clipboard so the
+  user's real clipboard is not touched.
+- A 'Stop generating' button is visible while Copilot is still writing.
+- The model picker resets to "Auto" on every new chat, so the model is re-selected each time.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import page_js as js
+from .base import Backend, BackendError, Progress
+
+# keep the page running at full speed even when the window is minimised or covered
+BROWSER_ARGS = [
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+]
+
+
+class EdgeBackend(Backend):
+    def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
+                 reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
+                 model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25):
+        self.url = url
+        self.profile_dir = profile_dir
+        self.headless = headless
+        self.sel = json.loads(Path(selectors_path).read_text(encoding="utf-8"))
+        self.reply_timeout = reply_timeout
+        self.max_message_chars = max_message_chars
+        self.stable_secs = stable_secs
+        self.poll = poll_secs
+        self.model = model
+        self.channel = channel
+        self.window = window
+        self.current_model = None
+        self._pw = None
+        self.ctx = None
+        self.page = None
+        self._stop_requested = False
+        self._stop_clicked = False
+
+    # ---------------------------------------------------------------- lifecycle
+    def start(self) -> None:
+        if self.page:
+            return
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise BackendError("Chưa cài Playwright: .venv\\Scripts\\pip install -r requirements.txt")
+        self._pw = sync_playwright().start()
+        args = list(BROWSER_ARGS)
+        if not self.headless:
+            if self.window == "minimized":
+                args.append("--start-minimized")
+            elif self.window == "offscreen":
+                args += ["--window-position=-2400,-2400", "--window-size=1280,900"]
+            else:
+                args.append("--start-maximized")
+        try:
+            self.ctx = self._pw.chromium.launch_persistent_context(
+                self.profile_dir, channel=self.channel or None, headless=self.headless,
+                no_viewport=True, args=args)
+        except Exception as ex:  # noqa: BLE001
+            self._pw.stop()
+            self._pw = None
+            msg = str(ex).splitlines()[0]
+            raise BackendError(f"Không mở được trình duyệt ({self.channel}). Có thể cửa sổ của tool "
+                               f"đang mở sẵn ở terminal khác. Chi tiết: {msg}")
+        self.ctx.add_init_script(js.CLIPBOARD_HOOK)
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+
+    def close(self) -> None:
+        try:
+            if self.ctx:
+                self.ctx.close()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                if self._pw:
+                    self._pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.ctx = self.page = self._pw = None
+
+    # ---------------------------------------------------------------- helpers
+    def _find(self, key: str, timeout: float = 0):
+        """First selector in selectors[key] matching a visible element, else None."""
+        deadline = time.time() + timeout
+        while True:
+            for s in self.sel.get(key, []):
+                try:
+                    loc = self.page.locator(s)
+                    if loc.count() and loc.first.is_visible():
+                        return s
+                except Exception:  # noqa: BLE001 - page navigating
+                    pass
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.2)
+
+    def _on_login_page(self) -> bool:
+        host = urlparse(self.page.url).hostname or ""
+        return any(h in host for h in self.sel.get("login_hosts", []))
+
+    def _stop_visible(self) -> bool:
+        try:
+            return bool(self.page.evaluate(js.ANY_VISIBLE_JS, self.sel["stop_button"]))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _last_reply(self):
+        try:
+            return self.page.evaluate(js.LAST_REPLY_JS, self.sel["response"])
+        except Exception:  # noqa: BLE001 - page re-rendering
+            return None
+
+    # ---------------------------------------------------------------- API
+    def login(self) -> None:
+        self.start()
+        self.page.goto(self.url)
+        print("Hãy đăng nhập tài khoản công ty trong cửa sổ trình duyệt vừa mở (kể cả MFA).")
+        print("Tool sẽ tự nhận ra khi anh vào được trang chat Copilot (chờ tối đa 10 phút)...")
+        if self._find("input", timeout=600) is None:
+            raise BackendError("Hết thời gian chờ đăng nhập.")
+        time.sleep(3)
+        print("Đăng nhập thành công. Từ giờ chạy: copilot.bat (trong thư mục repo).")
+
+    def new_chat(self) -> None:
+        self.start()
+        self.page.goto(self.url)
+        if self._find("input", timeout=60) is None:
+            if self._on_login_page():
+                raise BackendError("Chưa đăng nhập hoặc phiên đã hết hạn. Chạy: copilot.bat login")
+            raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
+        self.current_model = None
+        if self.model:
+            self.set_model(self.model)
+
+    def set_model(self, name: str) -> str:
+        """Select a model by its menu name (e.g. 'Opus 5.5'). Returns the model now active."""
+        res = self.page.evaluate(js.SELECT_MODEL_JS, name)
+        if not res or not res.get("ok"):
+            avail = ", ".join(res.get("available", [])) if res else ""
+            raise BackendError(f"Không chọn được model '{name}'." + (f" Có sẵn: {avail}" if avail else ""))
+        self.model = name
+        self.current_model = res.get("model")
+        return self.current_model
+
+    def stop(self) -> None:
+        """Ask Copilot to stop generating. Safe to call from a signal handler: it only sets a
+        flag; the wait loop clicks Copilot's Stop button at its next poll."""
+        self._stop_requested = True
+
+    def _click_stop(self) -> None:
+        if self._stop_clicked:
+            return
+        self._stop_clicked = True
+        s = self._find("stop_button")
+        if s:
+            try:
+                self.page.locator(s).first.click(timeout=2000)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def send(self, text: str, progress=None) -> str:
+        sel = self._find("input", timeout=30)
+        if sel is None:
+            if self._on_login_page():
+                raise BackendError("Phiên đăng nhập đã hết hạn. Chạy: copilot.bat login")
+            raise BackendError("Không tìm thấy ô nhập của Copilot (selectors.json > input).")
+        self._stop_requested = False
+        self._stop_clicked = False
+        st0 = self._state()
+        before_id = st0["reply"]["id"] if st0["reply"] else None
+        before_copies = st0["copies"]
+
+        n = self.page.evaluate(js.PASTE_JS, [sel, text])
+        if n is None or n < min(len(text.strip()), 10) // 2:
+            # paste event not accepted: fall back to native text insertion
+            self.page.locator(sel).first.click()
+            self.page.keyboard.press("Control+A")
+            self.page.keyboard.press("Delete")
+            self.page.keyboard.insert_text(text)
+        btn = self._find("send_button")
+        if btn:
+            self.page.locator(btn).first.click()
+        else:
+            self.page.locator(sel).first.press("Enter")
+        return self._wait_reply(before_id, progress, before_copies)
+
+    def _state(self):
+        try:
+            return self.page.evaluate(js.STATE_JS, [self.sel["response"], self.sel["stop_button"],
+                                                    self.sel.get("copy_button", [])])
+        except Exception:  # noqa: BLE001 - page re-rendering
+            return {"reply": None, "stop": False, "copies": 0}
+
+    def _wait_reply(self, before_id, progress=None, before_copies: int = 0) -> str:
+        t0 = time.time()
+        deadline = t0 + self.reply_timeout
+        tick = lambda stage, chars: progress and progress(Progress(stage, time.time() - t0, chars))
+        # 1) wait for a new reply element
+        while True:
+            st = self._state()
+            if self._stop_requested:
+                self._click_stop()
+                if time.time() - t0 > 3 and not (st["reply"] and st["reply"]["id"] != before_id):
+                    raise KeyboardInterrupt
+            if st["reply"] and st["reply"]["id"] != before_id:
+                break
+            if time.time() > deadline:
+                raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
+            tick("waiting", 0)
+            time.sleep(self.poll)
+        # 2) wait until it is finished: Stop button gone and either a new Copy button appeared
+        #    (the page adds it when the reply is complete) or the text stayed unchanged for a while
+        text, since, saw_stop = st["reply"]["text"], time.time(), st["stop"]
+        while True:
+            if self._stop_requested:
+                self._click_stop()
+                if not st["stop"]:
+                    raise KeyboardInterrupt
+            if time.time() > deadline:
+                if text.strip():
+                    break
+                raise BackendError("Copilot không trả lời (hết thời gian chờ).")
+            time.sleep(self.poll)
+            st = self._state()
+            cur = st["reply"] or {"text": text}
+            saw_stop = saw_stop or st["stop"]
+            tick("writing", len(cur["text"]))
+            if cur["text"] != text:
+                text, since = cur["text"], time.time()
+                continue
+            if st["stop"] or not text.strip():
+                continue
+            if st["copies"] > before_copies:
+                break
+            quiet = self.stable_secs if saw_stop else max(self.stable_secs, 2.0)
+            if time.time() - since >= quiet:
+                break
+        if self._stop_requested:
+            raise KeyboardInterrupt
+        tick("copying", len(text))
+        # 3) the raw text via the Copy button (full code blocks), else from the DOM
+        raw = None
+        for _ in range(3):
+            try:
+                raw = self.page.evaluate(js.COPY_LAST_JS, self.sel.get("copy_button", []))
+            except Exception:  # noqa: BLE001
+                raw = None
+            if raw and raw.strip():
+                break
+            time.sleep(0.3)
+        if not raw or not raw.strip():
+            raw = self.page.evaluate(js.DOM_TEXT_JS, self.sel["response"]) or ""
+        if not raw.strip():
+            raise BackendError("Copilot trả lời rỗng.")
+        return raw.strip()

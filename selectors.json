@@ -1,0 +1,29 @@
+{
+  "_ghi_chu": "Mỗi mục là danh sách selector thử lần lượt (đã kiểm tra trên copilot.cloud.microsoft, 12/2026). Khi Microsoft đổi giao diện, sửa file này thay vì sửa code. Giao diện tiếng Việt có thể dùng nhãn khác (Gửi, Dừng...).",
+  "input": [
+    "[role='textbox'][aria-label='Message Copilot']",
+    "[role='textbox'].fai-EditorInput__input",
+    "[role='textbox'][contenteditable='true']"
+  ],
+  "send_button": [
+    "button[aria-label='Send']",
+    "button[aria-label='Gửi']"
+  ],
+  "stop_button": [
+    "button[aria-label='Stop generating']",
+    "button[aria-label*='Stop']",
+    "button[aria-label*='Dừng']"
+  ],
+  "response": [
+    "[data-testid='markdown-reply']",
+    "[data-testid='chat-response-message']"
+  ],
+  "copy_button": [
+    "[data-testid='CopyButtonTestId']"
+  ],
+  "login_hosts": [
+    "login.microsoftonline.com",
+    "login.live.com",
+    "login.microsoft.com"
+  ]
+}

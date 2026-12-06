@@ -1,0 +1,188 @@
+"""Text-based tool protocol between the CLI and Microsoft 365 Copilot.
+
+Copilot has no native tool calling, so we ask it to emit tool calls as plain
+text blocks with [[...]] markers, which survive markdown rendering:
+
+    [[TOOL edit_file]]
+    path: src/main.c
+    [[OLD]]
+    int x = 1;
+    [[NEW]]
+    int x = 2;
+    [[END]]
+
+Scalar args are "key: value" lines right after the [[TOOL name]] line.
+Multi-line args are sections introduced by [[CONTENT]], [[OLD]] or [[NEW]].
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+SECTION_NAMES = ("CONTENT", "OLD", "NEW")
+
+TOOL_START_RE = re.compile(r"^[ \t>`*]*\[\[\s*TOOL\s+([A-Za-z_][A-Za-z0-9_]*)\s*\]\][ \t`*]*$", re.M | re.I)
+END_RE = re.compile(r"^[ \t>`*]*\[\[\s*END\s*\]\][ \t`*]*$", re.M | re.I)
+SECTION_RE = re.compile(r"^[ \t]*\[\[\s*(CONTENT|OLD|NEW)\s*\]\][ \t]*$", re.I)
+KV_RE = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]?(.*)$")
+
+
+@dataclass
+class ToolCall:
+    name: str
+    args: dict = field(default_factory=dict)
+    raw: str = ""
+
+
+@dataclass
+class ParseResult:
+    calls: list
+    text: str          # the reply with tool blocks removed (Copilot's prose)
+    errors: list       # human-readable parse problems
+
+
+def _strip_fence_lines(lines: list) -> list:
+    """Drop markdown code-fence lines that Copilot may wrap around sections."""
+    out = list(lines)
+    while out and out[0].strip().startswith(("```", "~~~")):
+        out.pop(0)
+    while out and out[-1].strip().startswith(("```", "~~~")):
+        out.pop()
+    return out
+
+
+VISIBLE_INDENT_RE = re.compile(r"^[·→]+", re.M)
+
+
+def decode_indent(text: str) -> str:
+    """'····x' -> '    x', '→x' -> '\\tx' (only at the start of each line)."""
+    return VISIBLE_INDENT_RE.sub(lambda m: m.group(0).replace("·", " ").replace("→", "\t"), text)
+
+
+def _clean_value(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'`":
+        v = v[1:-1]
+    return v
+
+
+def parse_reply(reply: str) -> ParseResult:
+    reply = reply.replace("\r\n", "\n").replace("\u00a0", " ")
+    calls, errors, prose_parts = [], [], []
+    pos = 0
+    while True:
+        m = TOOL_START_RE.search(reply, pos)
+        if not m:
+            prose_parts.append(reply[pos:])
+            break
+        prose_parts.append(reply[pos:m.start()])
+        end = END_RE.search(reply, m.end())
+        next_start = TOOL_START_RE.search(reply, m.end())
+        if not end or (next_start and next_start.start() < end.start()):
+            errors.append(f"Khối [[TOOL {m.group(1)}]] thiếu dòng [[END]].")
+            pos = m.end()
+            continue
+        body = reply[m.end():end.start()].strip("\n")
+        call = ToolCall(name=m.group(1).lower(), raw=reply[m.start():end.end()])
+        section, buf = None, []
+        for line in body.split("\n"):
+            sm = SECTION_RE.match(line)
+            if sm:
+                if section:
+                    call.args[section.lower()] = decode_indent("\n".join(_strip_fence_lines(buf)))
+                section, buf = sm.group(1).upper(), []
+                continue
+            if section:
+                buf.append(line)
+                continue
+            if line.strip().startswith(("```", "~~~")) or not line.strip():
+                continue
+            km = KV_RE.match(line)
+            if km:
+                call.args[km.group(1)] = _clean_value(km.group(2))
+            else:
+                errors.append(f"[[TOOL {call.name}]]: không hiểu dòng: {line.strip()[:80]}")
+        if section:
+            call.args[section.lower()] = decode_indent("\n".join(_strip_fence_lines(buf)))
+        calls.append(call)
+        pos = end.end()
+    text = "".join(prose_parts)
+    # remove empty fences left over after cutting tool blocks out
+    text = re.sub(r"```[a-zA-Z]*\s*```", "", text)
+    return ParseResult(calls=calls, text=text.strip(), errors=errors)
+
+
+def format_result(name: str, body: str, ok: bool = True) -> str:
+    status = "OK" if ok else "ERROR"
+    return f"[[RESULT {name} {status}]]\n{body}\n[[/RESULT]]"
+
+
+SYSTEM_PROMPT = """\
+Bạn đang đóng vai một trợ lý lập trình chạy trong terminal trên máy của tôi (giống Claude Code). \
+Bạn KHÔNG tự truy cập được máy tôi, nhưng một chương trình trung gian sẽ thực hiện công cụ thay bạn \
+và gửi kết quả lại. Thư mục làm việc: {cwd} (hệ điều hành: {os_name}, shell: {shell}).
+
+CÁCH GỌI CÔNG CỤ: viết đúng các khối sau, mỗi khối đặt trong một code block riêng, \
+dòng đầu là [[TOOL tên]], dòng cuối là [[END]]. Đường dẫn là tương đối so với thư mục làm việc.
+
+[[TOOL list_dir]]
+path: .
+depth: 2
+[[END]]
+
+[[TOOL read_file]]
+path: src/main.c
+start: 1
+end: 200
+[[END]]
+
+[[TOOL search]]
+pattern: GprsMgr_Init
+glob: *.c
+context: 3
+[[END]]
+(pattern là biểu thức chính quy Python; glob và context (số dòng xung quanh) không bắt buộc. \
+Kết quả search đã có thụt lề nên có thể edit_file ngay mà không cần read_file lại.)
+
+[[TOOL write_file]]
+path: notes/todo.txt
+[[CONTENT]]
+toàn bộ nội dung file
+[[END]]
+
+[[TOOL edit_file]]
+path: src/main.c
+[[OLD]]
+····return 0;
+}
+[[NEW]]
+····return 1;
+}
+[[END]]
+
+[[TOOL run_command]]
+command: git status
+timeout: 120
+[[END]]
+
+QUY TẮC:
+1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
+nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
+2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
+3. Khung chat làm mất khoảng trắng, nên thụt lề đầu dòng được hiển thị bằng '·' (mỗi '·' = 1 dấu cách) \
+và '→' (mỗi '→' = 1 tab). Trong [[CONTENT]], [[OLD]], [[NEW]] LUÔN viết thụt lề bằng đúng các ký tự đó.
+3b. read_file trả về mỗi dòng dạng "12| nội dung"; [[OLD]] và [[NEW]] KHÔNG được chứa phần "12| " đó.
+4. [[OLD]] phải xuất hiện đúng một lần trong file; nếu cần, lấy thêm vài dòng xung quanh cho duy nhất.
+5. Ưu tiên edit_file cho thay đổi nhỏ; chỉ dùng write_file để tạo file mới hoặc viết lại toàn bộ.
+6. Khi đã xong việc và không cần công cụ nữa, trả lời bình thường, KHÔNG kèm khối [[TOOL]].
+7. Trả lời bằng tiếng Việt. Câu trả lời cuối cùng (khi không còn công cụ) chỉ cần 1-4 câu tóm tắt.
+
+YÊU CẦU ĐẦU TIÊN CỦA TÔI:
+{request}\
+"""
+
+FORMAT_REMINDER = (
+    "Có lỗi định dạng khi đọc lệnh công cụ của bạn:\n{errors}\n"
+    "Hãy gửi lại đúng định dạng: dòng [[TOOL tên]], các dòng 'khóa: giá trị', "
+    "các mục [[CONTENT]]/[[OLD]]/[[NEW]] nếu cần, và kết thúc bằng dòng [[END]]."
+)

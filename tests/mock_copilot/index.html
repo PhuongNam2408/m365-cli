@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mock Microsoft Copilot</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; }
+  #list { min-height: 200px; }
+  .user { background: #eef; margin: 6px 0; padding: 6px; }
+  .bot { background: #efe; margin: 6px 0; padding: 6px; }
+  [role=menu] { position: absolute; background: #fff; border: 1px solid #999; padding: 4px; }
+  [role=menu] [role^=menuitem] { padding: 4px 8px; cursor: pointer; }
+  #editor { display: block; border: 1px solid #333; min-height: 40px; padding: 4px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!--
+  Mimics the DOM of copilot.cloud.microsoft (Dec 2026) closely enough to test the Edge backend:
+  model selector menu with submenus, Lexical-like editor that accepts synthetic paste,
+  Send / Stop generating buttons, streamed replies in [data-testid=markdown-reply],
+  virtualised code blocks (only the first 30 lines in the DOM) and a Copy button that
+  writes the raw reply with navigator.clipboard.write.
+  Test hooks: window.MOCK = {thinkMs, chunkMs, chunkChars, collapseWhitespace, brain(text, history)}.
+-->
+<div>
+  <button id="modelBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Auto, Model Selector">Auto</button>
+</div>
+<div id="list" data-testid="MessageListContainer"></div>
+<span id="editor" role="textbox" aria-label="Message Copilot" contenteditable="true"
+      class="fai-EditorInput__input"></span>
+<button id="send" aria-label="Send" type="button">Send</button>
+<div id="stopHost"></div>
+
+<script>
+window.MOCK = Object.assign({
+  thinkMs: 300, chunkMs: 40, chunkChars: 80, collapseWhitespace: true,
+  stopClicks: 0, received: [], history: [],
+  brain: (text) => 'ECHO:\n' + text,
+}, window.MOCK_OVERRIDE || {});
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const editor = document.getElementById('editor');
+
+// ---------------- model selector ----------------
+const models = {top: ['Auto', 'Quick response', 'Think deeper'],
+                subs: {Claude: ['Sonnet 5.5', 'Opus 5.5'], GPT: ['GPT-6', 'GPT-6.2 Sol']}};
+let current = 'Auto';
+const btn = document.getElementById('modelBtn');
+function closeMenus() { document.querySelectorAll('[role=menu]').forEach(m => m.remove()); btn.setAttribute('aria-expanded', 'false'); }
+function radio(name) {
+  const d = document.createElement('div');
+  d.setAttribute('role', 'menuitemradio');
+  d.setAttribute('aria-checked', String(name === current));
+  d.innerHTML = '<span><div>' + name + '</div></span>';
+  d.onclick = () => { current = name; btn.textContent = name; btn.setAttribute('aria-label', name + ', Model Selector'); closeMenus(); };
+  return d;
+}
+btn.onclick = () => {
+  if (btn.getAttribute('aria-expanded') === 'true') { closeMenus(); return; }
+  btn.setAttribute('aria-expanded', 'true');
+  const m = document.createElement('div'); m.setAttribute('role', 'menu');
+  models.top.forEach(n => m.appendChild(radio(n)));
+  Object.keys(models.subs).forEach(group => {
+    const t = document.createElement('div');
+    t.setAttribute('role', 'menuitem'); t.setAttribute('aria-haspopup', 'menu'); t.setAttribute('aria-expanded', 'false');
+    t.innerHTML = '<div>' + group + '</div><div>vendor</div>';
+    t.onclick = () => setTimeout(() => {   // submenus open asynchronously, like the real page
+      document.querySelectorAll('[role=menu].sub').forEach(x => x.remove());
+      const s = document.createElement('div'); s.setAttribute('role', 'menu'); s.className = 'sub';
+      models.subs[group].forEach(n => s.appendChild(radio(n)));
+      document.body.appendChild(s); t.setAttribute('aria-expanded', 'true');
+    }, 150);
+    m.appendChild(t);
+  });
+  document.body.appendChild(m);
+};
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); }, true);
+
+// ---------------- editor (Lexical-like) ----------------
+function setEditorText(text) {
+  editor.innerHTML = '';
+  text.split('\n').forEach(line => {
+    const p = document.createElement('p');
+    const s = document.createElement('span'); s.setAttribute('data-lexical-text', 'true'); s.textContent = line;
+    p.appendChild(s); editor.appendChild(p);
+  });
+}
+function editorText() { return [...editor.querySelectorAll('p')].map(p => p.textContent).join('\n'); }
+function selectionCoversEditor() {
+  const s = window.getSelection();
+  if (!s.rangeCount) return false;
+  const r = s.getRangeAt(0);
+  return editor.contains(r.startContainer) || r.startContainer === editor;
+}
+editor.addEventListener('paste', e => {
+  e.preventDefault();
+  const t = e.clipboardData.getData('text/plain');
+  // render asynchronously like Lexical does
+  setTimeout(() => {
+    const s = window.getSelection();
+    const replaceAll = s.rangeCount && s.toString().length >= editorText().length - 1;
+    setEditorText(replaceAll || !editorText() ? t : editorText() + t);
+  }, 30);
+});
+editor.addEventListener('beforeinput', e => {
+  if (e.inputType === 'deleteContentBackward' && selectionCoversEditor()) { e.preventDefault(); editor.innerHTML = ''; }
+});
+
+// ---------------- conversation ----------------
+let msgCounter = 0;
+let stopRequested = false;
+function renderReply(el, raw) {
+  el.innerHTML = '';
+  const parts = raw.split(/```[^\n]*\n?/);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {   // code block: virtualised, only the first 30 lines are in the DOM
+      const ed = document.createElement('div');
+      ed.setAttribute('role', 'textbox'); ed.setAttribute('aria-label', 'Code editor');
+      part.replace(/\n$/, '').split('\n').slice(0, 30).forEach((l, idx) => {
+        const d = document.createElement('div'); d.setAttribute('data-line-index', idx); d.textContent = l; ed.appendChild(d);
+      });
+      el.appendChild(ed);
+    } else if (part.trim()) {
+      part.split('\n').forEach(l => { const p = document.createElement('p'); p.textContent = l; el.appendChild(p); });
+    }
+  });
+}
+document.getElementById('send').onclick = async () => {
+  let text = editorText().replace(/\s+$/, '');
+  if (!text.trim()) return;
+  setEditorText('');
+  editor.innerHTML = '';
+  const u = document.createElement('div'); u.className = 'user'; u.setAttribute('data-testid', 'chatQuestion'); u.textContent = text;
+  document.getElementById('list').appendChild(u);
+  if (MOCK.collapseWhitespace) text = text.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).join('\n');
+  MOCK.received.push(text);
+  MOCK.history.push({role: 'user', text});
+
+  const stop = document.createElement('button'); stop.setAttribute('aria-label', 'Stop generating'); stop.textContent = 'Stop';
+  stopRequested = false;
+  stop.onclick = () => { stopRequested = true; MOCK.stopClicks++; };
+  document.getElementById('stopHost').appendChild(stop);
+
+  let reply = await MOCK.brain(text, MOCK.history);
+  await sleep(MOCK.thinkMs);
+  if (reply === null) return;   // simulate "never answers"
+  const wrap = document.createElement('div'); wrap.className = 'bot';
+  const md = document.createElement('div'); md.setAttribute('data-testid', 'markdown-reply');
+  md.setAttribute('data-message-id', 'm' + (++msgCounter)); md.setAttribute('data-message-type', 'Chat');
+  wrap.appendChild(md); document.getElementById('list').appendChild(wrap);
+  let shown = '';
+  for (let i = 0; i < reply.length && !stopRequested; i += MOCK.chunkChars) {
+    shown = reply.slice(0, i + MOCK.chunkChars);
+    renderReply(md, shown);
+    await sleep(MOCK.chunkMs);
+  }
+  if (stopRequested) reply = shown;
+  MOCK.history.push({role: 'bot', text: reply});
+  stop.remove();
+  const copy = document.createElement('button'); copy.setAttribute('data-testid', 'CopyButtonTestId'); copy.textContent = 'Copy';
+  copy.onclick = () => navigator.clipboard.write([new ClipboardItem({
+    'text/plain': new Blob([reply], {type: 'text/plain'}),
+    'text/html': new Blob(['<div>' + reply + '</div>'], {type: 'text/html'})})]);
+  wrap.appendChild(copy);
+  MOCK.doneAt = performance.now();
+};
+</script>
+</body>
+</html>

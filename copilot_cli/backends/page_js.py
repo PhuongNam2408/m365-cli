@@ -1,0 +1,171 @@
+"""JavaScript snippets run inside the Copilot page. Each one was tested on the real
+copilot.cloud.microsoft page (Dec 2026) before being put here."""
+
+# Installed on every page load: capture what the Copy button writes instead of using the clipboard.
+CLIPBOARD_HOOK = r"""
+(() => {
+  if (window.__ccliHooked) return;
+  window.__ccliHooked = true;
+  window.__ccliCap = null;
+  const cb = navigator.clipboard;
+  if (!cb) return;
+  cb.writeText = async (t) => { window.__ccliCap = String(t); };
+  cb.write = async (items) => {
+    let plain = null;
+    for (const it of items) {
+      if (it.types.includes('text/plain')) plain = await (await it.getType('text/plain')).text();
+    }
+    window.__ccliCap = plain;
+  };
+})();
+"""
+
+# Replace the whole input box content with `text` via a synthetic paste (Lexical editor).
+PASTE_JS = r"""
+async ([sel, text]) => {
+  const el = document.querySelector(sel);
+  if (!el) return -1;
+  el.focus();
+  // select everything already in the box so the paste replaces it (execCommand does not work here)
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const s = window.getSelection();
+  s.removeAllRanges();
+  s.addRange(range);
+  await new Promise(r => setTimeout(r, 100));
+  const dt = new DataTransfer();
+  dt.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+  // the editor renders asynchronously: wait until the text shows up before measuring
+  await new Promise(r => setTimeout(r, 300));
+  for (let i = 0; i < 20 && el.innerText.trim().length < 2; i++) await new Promise(r => setTimeout(r, 100));
+  return el.innerText.replace(/[​‌]/g, '').trim().length;
+}
+"""
+
+# Clear the input box.
+CLEAR_JS = r"""
+async (sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return false;
+  el.focus();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const s = window.getSelection();
+  s.removeAllRanges();
+  s.addRange(range);
+  el.dispatchEvent(new InputEvent('beforeinput', {inputType: 'deleteContentBackward', bubbles: true, cancelable: true}));
+  await new Promise(r => setTimeout(r, 200));
+  return el.innerText.replace(/[\u200b\u200c]/g, '').trim() === '';
+}
+"""
+
+# {id, text, n} of the newest reply element, or null.
+LAST_REPLY_JS = r"""
+(sels) => {
+  for (const s of sels) {
+    const all = document.querySelectorAll(s);
+    if (all.length) {
+      const el = all[all.length - 1];
+      return {id: el.getAttribute('data-message-id') || ('n' + all.length), text: el.innerText};
+    }
+  }
+  return null;
+}
+"""
+
+# Click the newest Copy button and return what it tried to put on the clipboard.
+COPY_LAST_JS = r"""
+async (sels) => {
+  window.__ccliCap = null;
+  let btns = [];
+  for (const s of sels) { btns = [...document.querySelectorAll(s)]; if (btns.length) break; }
+  if (!btns.length) return null;
+  btns[btns.length - 1].click();
+  for (let i = 0; i < 30 && window.__ccliCap === null; i++) await new Promise(r => setTimeout(r, 100));
+  return window.__ccliCap;
+}
+"""
+
+# Fallback: reply text straight from the DOM (may miss lines of very long code blocks).
+DOM_TEXT_JS = r"""
+(sels) => {
+  let el = null;
+  for (const s of sels) { const a = document.querySelectorAll(s); if (a.length) { el = a[a.length - 1]; break; } }
+  if (!el) return '';
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll('[aria-label="Code editor"]').forEach(ed => {
+    const lines = [...ed.querySelectorAll('[data-line-index]')].map(d => d.textContent);
+    ed.replaceWith(document.createTextNode('\n' + lines.join('\n') + '\n'));
+  });
+  clone.querySelectorAll('button, style, script').forEach(n => n.remove());
+  clone.style.position = 'fixed'; clone.style.left = '-99999px';
+  document.body.appendChild(clone);
+  const t = clone.innerText;
+  clone.remove();
+  return t;
+}
+"""
+
+# Pick a model in the "Model Selector" menu (top-level items and Claude/GPT submenus).
+SELECT_MODEL_JS = r"""
+async (name) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(name);
+  const esc = () => { const t = document.activeElement || document.body;
+    t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true})); };
+  const closeAll = async () => { for (let i = 0; i < 3 && document.querySelector('[role="menu"]'); i++) { esc(); await sleep(150); } };
+  const findBtn = () => [...document.querySelectorAll('button[aria-haspopup="menu"]')]
+    .find(b => /model selector/i.test(b.getAttribute('aria-label') || ''));
+  const current = () => { const b = findBtn(); return b ? (b.getAttribute('aria-label') || '').split(',')[0].trim() : null; };
+  let btn = null;
+  for (let i = 0; i < 40 && !(btn = findBtn()); i++) await sleep(200);
+  if (!btn) return {ok: false, error: 'no model selector button'};
+  if (norm(current()) === want) return {ok: true, model: current(), changed: false};
+  if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
+  const seen = new Set();
+  const options = () => [...document.querySelectorAll('[role="menu"] [role="menuitemradio"]')];
+  const pick = () => { const o = options(); o.forEach(e => seen.add(e.innerText.split('\n')[0].trim()));
+    return o.find(e => norm(e.innerText.split('\n')[0]) === want); };
+  let opt = null;
+  for (let i = 0; i < 15 && !(opt = pick()); i++) await sleep(100);
+  if (!opt) {
+    const subs = [...document.querySelectorAll('[role="menu"] [role="menuitem"][aria-haspopup="menu"]')];
+    for (const s of subs) {
+      s.click();
+      for (let i = 0; i < 10 && !(opt = pick()); i++) await sleep(100);
+      if (opt) break;
+    }
+  }
+  if (!opt) { await closeAll(); return {ok: false, error: 'model not found', available: [...seen]}; }
+  opt.click();
+  for (let i = 0; i < 20 && norm(current()) !== want; i++) await sleep(100);
+  await closeAll();
+  return {ok: norm(current()) === want, model: current(), changed: true};
+}
+"""
+
+# Is any element matching one of the selectors visible?
+ANY_VISIBLE_JS = r"""
+(sels) => sels.some(s => [...document.querySelectorAll(s)].some(e => e.offsetParent !== null))
+"""
+
+# One round trip per poll: newest reply, whether Copilot is still writing, number of Copy buttons.
+STATE_JS = r"""
+([respSels, stopSels, copySels]) => {
+  let reply = null;
+  for (const s of respSels) {
+    const all = document.querySelectorAll(s);
+    if (all.length) {
+      const el = all[all.length - 1];
+      reply = {id: el.getAttribute('data-message-id') || ('n' + all.length), text: el.innerText};
+      break;
+    }
+  }
+  const stop = stopSels.some(s => [...document.querySelectorAll(s)].some(e => e.offsetParent !== null));
+  let copies = 0;
+  for (const s of copySels) { copies = document.querySelectorAll(s).length; if (copies) break; }
+  return {reply, stop, copies};
+}
+"""
