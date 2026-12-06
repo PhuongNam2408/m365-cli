@@ -13,6 +13,8 @@ from pathlib import Path
 
 from .protocol import decode_indent
 
+ERROR_LINE_RE = re.compile(r"(?i:\berror\b|\bfatal\b|undefined reference|multiple definition|no such file|cannot find|ld returned)|FAILED:|\*\*\*|Error \d+")
+
 ENCODINGS = ("utf-8", "cp932", "cp1258", "latin-1")
 SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs"}
 MAX_SEARCH_FILE_BYTES = 2_000_000
@@ -348,15 +350,50 @@ class Workspace:
                                   timeout=timeout, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired as ex:
             out = _decode(ex.stdout or b"") + _decode(ex.stderr or b"")
-            return self.truncate(f"[Hết thời gian {timeout}s, lệnh bị dừng]\n{out}")
+            return self.truncate_with_errors(f"[Hết thời gian {timeout}s, lệnh bị dừng]", out)
         except FileNotFoundError as ex:
             raise ToolError(f"Không chạy được shell '{self.shell}': {ex}")
         out = _decode(proc.stdout)
         err = _decode(proc.stderr)
-        body = f"[exit code {proc.returncode}]\n{out}"
+        body = out
         if err.strip():
             body += f"\n[stderr]\n{err}"
-        return self.truncate(body)
+        return self.truncate_with_errors(f"[exit code {proc.returncode}]", body)
+
+    def truncate_with_errors(self, header: str, body: str) -> str:
+        """header + body, cut to max_output; error lines of a long body are kept in a section up front."""
+        full = f"{header}\n{body}"
+        if len(full) <= self.max_output:
+            return full
+        lines = body.split("\n")
+        hits = [i for i, ln in enumerate(lines) if ERROR_LINE_RE.search(ln)]
+        if not hits:
+            return self.truncate(full)
+        take, seen = [], set()
+        for i in hits:
+            for j in (i, i + 1):
+                if j < len(lines) and j not in seen:
+                    seen.add(j)
+                    take.append(lines[j][:300])
+        section = f"[Các dòng lỗi quan trọng: {len(hits)} dòng khớp]\n" + "\n".join(take)
+        cap = self.max_output // 3
+        if len(section) > cap:
+            more = "... (còn dòng lỗi khác)"
+            kept = [f"[Các dòng lỗi quan trọng: {len(hits)} dòng khớp]"]
+            size = len(kept[0]) + 1 + len(more)
+            for ln in take:
+                if size + 1 + len(ln) > cap:
+                    break
+                kept.append(ln)
+                size += 1 + len(ln)
+            section = "\n".join(kept + [more])
+        prefix = f"{header}\n{section}\n\n"
+        limit = self.max_output - len(prefix) - 40   # room for the cut marker
+        tail = self.truncate(body, max(limit, 3))
+        while len(prefix) + len(tail) > self.max_output and limit > 3:
+            limit -= 20
+            tail = self.truncate(body, max(limit, 3))
+        return prefix + tail
 
 
 def _decode(b: bytes) -> str:

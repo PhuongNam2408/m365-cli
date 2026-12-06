@@ -46,7 +46,10 @@ def _strip_fence_lines(lines: list) -> list:
     out = list(lines)
     while out and out[0].strip().startswith(("```", "~~~")):
         out.pop(0)
+    # a trailing fence is a wrapper's closing one only if the fences left are unpaired
     while out and out[-1].strip().startswith(("```", "~~~")):
+        if sum(1 for x in out if x.strip().startswith(("```", "~~~"))) % 2 == 0:
+            break
         out.pop()
     return out
 
@@ -146,7 +149,9 @@ Bạn KHÔNG tự truy cập được máy tôi, nhưng một chương trình tr
 và gửi kết quả lại. Thư mục làm việc: {cwd} (hệ điều hành: {os_name}, shell: {shell}).
 
 CÁCH GỌI CÔNG CỤ: viết đúng các khối sau, mỗi khối đặt trong một code block riêng, \
-dòng đầu là [[TOOL tên]], dòng cuối là [[END]]. Đường dẫn là tương đối so với thư mục làm việc.
+dòng đầu là [[TOOL tên]], dòng cuối là [[END]]. Nếu nội dung bên trong có dòng bắt đầu bằng ``` \
+(ví dụ file Markdown có khối code), hãy mở và đóng khối công cụ bằng ```` (4 dấu backtick) \
+để khối ngoài không bị đóng sớm. Đường dẫn là tương đối so với thư mục làm việc.
 
 [[TOOL list_dir]]
 path: .
@@ -209,7 +214,8 @@ các cặp áp dụng lần lượt và chỉ được ghi nếu tất cả đ�
 FORMAT_REMINDER = (
     "Có lỗi định dạng khi đọc lệnh công cụ của bạn:\n{errors}\n"
     "Hãy gửi lại đúng định dạng: dòng [[TOOL tên]], các dòng 'khóa: giá trị', "
-    "các mục [[CONTENT]]/[[OLD]]/[[NEW]] nếu cần, và kết thúc bằng dòng [[END]]."
+    "các mục [[CONTENT]]/[[OLD]]/[[NEW]] nếu cần, và kết thúc bằng dòng [[END]]. "
+    "Nếu nội dung có dòng ```, hãy bọc cả khối công cụ bằng ```` (4 dấu backtick)."
 )
 
 

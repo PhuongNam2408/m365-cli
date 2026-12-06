@@ -61,6 +61,7 @@ def check_command(command: str, workspace: Path) -> str | None:
         except ValueError:
             parts = seg.split()
         first = parts[0].strip("'\"")
+        first = re.sub(r"^(@?\()+", "", first) or first   # read-only PowerShell: (Get-Content x) / @(dir)
         name = re.split(r"[\\/]", first)[-1].lower()
         name = re.sub(r"\.(exe|cmd|bat|ps1)$", "", name)
         if name in ("python", "python3", "py"):

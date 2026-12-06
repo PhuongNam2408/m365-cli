@@ -35,6 +35,12 @@ class CommandGuard(unittest.TestCase):
                     "findstr /s /i ntp *.c", "dir build\\bin", "echo ok > build/log.txt"]:
             self.allowed(cmd)
 
+    def test_parenthesised_readonly_powershell_allowed(self):
+        self.allowed("(Get-Content a.txt | Measure-Object -Line).Lines")
+        self.allowed("@(Get-ChildItem src)")
+        self.allowed("((Get-Content a.txt))")
+        self.blocked("Get-Content a | ForEach-Object { $_ }")
+
     def test_dangerous_commands_blocked(self):
         for cmd in ["Remove-Item -Recurse C:\\Users", "rm -rf /", "del /s *.c", "python -c \"import os\"",
                     "curl http://x", "Invoke-WebRequest http://x", "echo $(Remove-Item x)", "git push",
