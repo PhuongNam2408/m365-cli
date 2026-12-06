@@ -144,6 +144,24 @@ class EdgeMockTests(unittest.TestCase):
         b = self.backend("{chunkChars: 4, chunkMs: 250, brain: () => 'x'.repeat(60)}", timeout=3)
         self.assertEqual(b.send("hi"), text)   # takes ~4 s > reply_timeout, but keeps growing
 
+    def test_stop_visible_longer_than_timeout_keeps_waiting(self):
+        b = self.backend("{thinkMs: 6000}", timeout=3)
+        t = time.time()
+        self.assertEqual(b.send("hi"), "ECHO:\nhi")
+        self.assertGreater(time.time() - t, 5)
+
+    def test_virtualized_list_never_returns_previous_reply(self):
+        b = self.backend("{noIds: true, removeOldest: true, thinkMs: 1500}", timeout=20)
+        for i in range(4):
+            self.assertEqual(b.send(f"msg{i}"), f"ECHO:\nmsg{i}")
+
+    def test_hard_cap_when_nothing_new_arrives(self):
+        b = self.backend("{brain: (t) => null}", timeout=2)
+        t = time.time()
+        with self.assertRaises(BackendError):
+            b.send("hi")
+        self.assertLess(time.time() - t, 20)
+
     # ------------------------------------------------------------------ send / receive
     def test_multiline_roundtrip(self):
         b = self.backend("{collapseWhitespace: false}")

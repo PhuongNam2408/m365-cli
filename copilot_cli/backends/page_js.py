@@ -166,7 +166,12 @@ ANY_VISIBLE_JS = r"""
 # One round trip per poll: newest reply, whether Copilot is still writing, number of Copy buttons,
 # and the text of a notice card (or null).
 STATE_JS = r"""
-([respSels, stopSels, copySels, noticeSels, noticeContentSels]) => {
+([respSels, stopSels, copySels, noticeSels, noticeContentSels, sentinelSels]) => {
+  // the chat list is virtualized: keep the newest message rendered by scrolling the bottom sentinel into view
+  for (const s of (sentinelSels || [])) {
+    const all = document.querySelectorAll(s);
+    if (all.length) { all[all.length - 1].scrollIntoView(); break; }
+  }
   let reply = null;
   for (const s of respSels) {
     const all = document.querySelectorAll(s);

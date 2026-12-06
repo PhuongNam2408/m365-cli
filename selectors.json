@@ -18,6 +18,9 @@
     "[data-testid='markdown-reply']",
     "[data-testid='chat-response-message']"
   ],
+  "scroll_sentinel": [
+    "[data-testid=scroll-bottom-sentinel]"
+  ],
   "notice": [
     "[data-testid=lastChatMessage] [role=article]"
   ],

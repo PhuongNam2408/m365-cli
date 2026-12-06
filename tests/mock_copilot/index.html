@@ -32,9 +32,11 @@
       class="fai-EditorInput__input"></span>
 <button id="send" aria-label="Send" type="button">Send</button>
 <div id="stopHost"></div>
+<div data-testid="scroll-bottom-sentinel"></div>
 
 <script>
 window.MOCK = Object.assign({
+  noIds: false, removeOldest: false,   // virtualised-list simulation: no data-message-id, oldest reply dropped
   thinkMs: 300, chunkMs: 40, chunkChars: 80, collapseWhitespace: true,
   stopClicks: 0, received: [], history: [],
   brain: (text) => 'ECHO:\n' + text,
@@ -146,6 +148,10 @@ document.getElementById('send').onclick = async () => {
   document.getElementById('stopHost').appendChild(stop);
 
   document.querySelectorAll('[data-testid=lastChatMessage]').forEach(n => n.remove());
+  if (MOCK.removeOldest) {   // virtualized list: old reply elements are dropped as new messages come
+    const bots = document.querySelectorAll('#list .bot');
+    if (bots.length >= 2) bots[0].remove();
+  }
   if (window.mockNextNotice) {   // notice card, like the real page: no markdown-reply, no Stop, no Copy
     const notice = window.mockNextNotice; window.mockNextNotice = null;
     await sleep(MOCK.thinkMs);
@@ -165,7 +171,9 @@ document.getElementById('send').onclick = async () => {
   if (reply === null) return;   // simulate "never answers"
   const wrap = document.createElement('div'); wrap.className = 'bot';
   const md = document.createElement('div'); md.setAttribute('data-testid', 'markdown-reply');
-  md.setAttribute('data-message-id', 'm' + (++msgCounter)); md.setAttribute('data-message-type', 'Chat');
+  ++msgCounter;
+  if (!MOCK.noIds) md.setAttribute('data-message-id', 'm' + msgCounter);
+  md.setAttribute('data-message-type', 'Chat');
   wrap.appendChild(md); document.getElementById('list').appendChild(wrap);
   let shown = '';
   for (let i = 0; i < reply.length && !stopRequested; i += MOCK.chunkChars) {

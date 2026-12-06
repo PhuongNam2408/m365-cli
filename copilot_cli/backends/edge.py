@@ -294,6 +294,7 @@ class EdgeBackend(Backend):
         before_id = st0["reply"]["id"] if st0["reply"] else None
         before_copies = st0["copies"]
         before_notice = st0.get("notice")
+        before_text = st0["reply"]["text"] if st0["reply"] else ""
 
         n = self.page.evaluate(js.PASTE_JS, [sel, text])
         if n is None or n < min(len(text.strip()), 10) // 2:
@@ -307,7 +308,7 @@ class EdgeBackend(Backend):
             self.page.locator(btn).first.click()
         else:
             self.page.locator(sel).first.press("Enter")
-        reply = self._wait_reply(before_id, progress, before_copies, before_notice)
+        reply = self._wait_reply(before_id, progress, before_copies, before_notice, before_text)
         self._check_limit(reply)
         return reply
 
@@ -324,25 +325,37 @@ class EdgeBackend(Backend):
             return self.page.evaluate(js.STATE_JS, [self.sel["response"], self.sel["stop_button"],
                                                     self.sel.get("copy_button", []),
                                                     self.sel.get("notice", []),
-                                                    self.sel.get("notice_content", [])])
+                                                    self.sel.get("notice_content", []),
+                                                    self.sel.get("scroll_sentinel", [])])
         except Exception:  # noqa: BLE001 - page re-rendering
             return {"reply": None, "stop": False, "copies": 0, "notice": None}
 
-    def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None) -> str:
+    def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None,
+                    before_text: str = "") -> str:
         t0 = time.time()
         deadline = t0 + self.reply_timeout
         hard_cap = t0 + 3 * self.reply_timeout
         notice_since = None
+
+        def is_new(st) -> bool:
+            # never trust an id alone (the list is virtualized): the text must differ from the previous
+            # reply, or a new Copy button must have appeared while Copilot is no longer writing
+            r = st["reply"]
+            if not r or not r["text"].strip():
+                return False
+            return r["text"] != before_text or (st["copies"] > before_copies and not st["stop"])
         tick = lambda stage, chars: progress and progress(Progress(stage, time.time() - t0, chars))
         # 1) wait for a new reply element
         while True:
             st = self._state()
             if self._stop_requested:
                 self._click_stop()
-                if time.time() - t0 > 3 and not (st["reply"] and st["reply"]["id"] != before_id):
+                if time.time() - t0 > 3 and not is_new(st):
                     raise KeyboardInterrupt
-            if st["reply"] and st["reply"]["id"] != before_id:
+            if is_new(st):
                 break
+            if st["stop"]:   # Copilot is still working: keep waiting (up to the hard cap)
+                deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
             # a notice card instead of a reply (no markdown, no Stop button): take it once it is steady
             n = st.get("notice")
             if n and n != before_notice and not st["stop"]:
@@ -359,7 +372,7 @@ class EdgeBackend(Backend):
         # 2) wait until it is finished: Stop button gone and either a new Copy button appeared
         #    (the page adds it when the reply is complete) or the text stayed unchanged for a while
         text, since, saw_stop = st["reply"]["text"], time.time(), st["stop"]
-        # the deadline is an inactivity deadline: it moves while the text keeps growing (up to the hard cap)
+        # the deadline moves while Copilot writes (Stop visible or text changing), up to the hard cap
         deadline = min(max(deadline, since + self.reply_timeout), hard_cap)
         while True:
             if self._stop_requested:
@@ -367,6 +380,9 @@ class EdgeBackend(Backend):
                 if not st["stop"]:
                     raise KeyboardInterrupt
             if time.time() > deadline:
+                if text == before_text and st["copies"] <= before_copies:
+                    self.debug_dump("stale")
+                    raise BackendError("Copilot không trả lời (hết thời gian chờ).")
                 if text.strip():
                     if deadline >= hard_cap:
                         self.debug_dump("hard_cap")
@@ -377,6 +393,8 @@ class EdgeBackend(Backend):
             st = self._state()
             cur = st["reply"] or {"text": text}
             saw_stop = saw_stop or st["stop"]
+            if st["stop"]:
+                deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
             tick("writing", len(cur["text"]))
             if cur["text"] != text:
                 text, since = cur["text"], time.time()
@@ -384,6 +402,8 @@ class EdgeBackend(Backend):
                 continue
             if st["stop"] or not text.strip():
                 continue
+            if text == before_text and st["copies"] <= before_copies:
+                continue   # still the previous reply: never return it as the new one
             if st["copies"] > before_copies:
                 break
             quiet = self.stable_secs if saw_stop else max(self.stable_secs, 2.0)
