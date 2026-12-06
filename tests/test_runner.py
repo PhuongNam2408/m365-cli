@@ -1,9 +1,12 @@
 """Unattended runner: command guard and job execution with a scripted backend."""
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -366,3 +369,232 @@ class CancelAndReload(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JobKinds(unittest.TestCase):
+    """Task P1: job["kind"] = agent (default) | build_exe | session."""
+
+    def setUp(self):
+        from copilot_cli import paths
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name).resolve()
+        self.src = self.t / "src_ws"
+        (self.src / "Debug").mkdir(parents=True)
+        (self.src / "a.c").write_text("int a;\n")
+        (self.src / "Debug" / "big.o").write_text("x")
+        self.cfg_file = self.t / "config.json"
+        self.profile = self.t / "profile"
+        self.cfg_file.write_text(json.dumps({"model": "Auto", "profile_dir": str(self.profile)}), encoding="utf-8")
+        self.old_runs = runner.RUNS
+        runner.RUNS = self.t / "runs"
+        runner.RUNS.mkdir()
+        self.patches = [mock.patch.object(paths, "config_path", lambda: self.cfg_file)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        runner.RUNS = self.old_runs
+        self.tmp.cleanup()
+
+    def job(self, **fields):
+        job = {"id": "k1", "workspace": str(self.src)}
+        job.update(fields)
+        jf = self.t / f"{job['id']}.json"
+        jf.write_text(json.dumps(job), encoding="utf-8")
+        return jf
+
+    def result(self, jid="k1"):
+        return json.loads((runner.RUNS / jid / "result.json").read_text(encoding="utf-8"))
+
+    def script(self, replies):
+        f = self.t / "fake.json"
+        f.write_text(json.dumps({"replies": replies}), encoding="utf-8")
+        return f
+
+    def run_session_job(self, replies, **fields):
+        env = {"COPILOT_CLI_FAKE_BACKEND": str(self.script(replies))}
+        with mock.patch.dict(os.environ, env):
+            rc = runner.run_job(str(self.job(kind="session", **fields)))
+        return rc, self.result()
+
+    # ------------------------------------------------------------ kind dispatch
+    def test_kind_defaults_to_agent(self):
+        import copilot_cli.main as main_mod
+        with mock.patch.object(main_mod, "make_backend", lambda cfg, args: FakeBackend()):
+            rc = runner.run_job(str(self.job(requests=["tạo hello.txt"])))
+        self.assertEqual(rc, 0)
+        res = self.result()
+        self.assertEqual(res["requests"][0]["answer"], "Xong.")
+        self.assertNotIn("kind", res)
+        self.assertTrue((runner.RUNS / "k1" / "ws" / "hello.txt").exists())
+
+    def test_agent_job_uses_shared_config_path(self):
+        import copilot_cli.main as main_mod
+        seen = []
+        with mock.patch.object(main_mod, "make_backend", lambda cfg, args: seen.append(cfg) or FakeBackend()):
+            runner.run_job(str(self.job(requests=["x"])))
+        self.assertEqual(seen[0]["model"], "Auto")            # read from paths.config_path()
+
+    # ------------------------------------------------------------ build_exe
+    def test_build_exe_kind_runs_only_script(self):
+        calls = []
+
+        def fake_process(cmd, jid, timeout, log, cwd=None, env=None, poll=5.0, **kw):
+            calls.append({"cmd": list(cmd), "timeout": timeout, "cwd": cwd})
+            log.write("Building...\nDONE dist\\copilot\\copilot.exe\n")
+            return 0
+        evil = {"command": "calc.exe", "cmd": ["calc.exe"], "script": "evil.bat", "exe": "evil.exe"}
+        with mock.patch.object(runner, "run_job_process", fake_process):
+            rc = runner.run_job(str(self.job(kind="build_exe", timeout_min=1, **evil)))
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["cmd"], ["cmd", "/c", str(runner.APP_DIR / "packaging" / "build_exe.bat")])
+        self.assertEqual(calls[0]["timeout"], 30 * 60)         # fixed, not the job's timeout_min
+        self.assertEqual(Path(calls[0]["cwd"]), runner.APP_DIR)
+        res = self.result()
+        self.assertEqual(res["rc"], 0)
+        self.assertEqual(res["exe_path"], str(runner.APP_DIR / "dist" / "copilot" / "copilot.exe"))
+        self.assertIn("DONE", res["log_tail"])
+        self.assertIsNone(res["error"])
+
+    def test_build_exe_failure_is_reported(self):
+        with mock.patch.object(runner, "run_job_process", lambda cmd, jid, timeout, log, **kw: 2):
+            rc = runner.run_job(str(self.job(kind="build_exe")))
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.result()["rc"], 2)
+        self.assertTrue(self.result()["error"])
+
+    def test_unknown_kind_is_an_error(self):
+        rc = runner.run_job(str(self.job(kind="rm_rf")))
+        self.assertEqual(rc, 1)
+        self.assertIn("rm_rf", self.result()["error"])
+
+    def test_daemon_timeout_per_kind(self):
+        self.assertEqual(runner.job_timeout({"timeout_min": 7}), 7 * 60)
+        self.assertEqual(runner.job_timeout({}), 45 * 60)
+        self.assertEqual(runner.job_timeout({"kind": "build_exe", "timeout_min": 1}), (30 + 2) * 60)
+        runs = {"kind": "session", "runs": [{"timeout_min": 5}, {}], "timeout_min": 10}
+        self.assertEqual(runner.job_timeout(runs), (5 + 10 + 2) * 60)
+
+    # ------------------------------------------------------------ session
+    def test_session_kind_feeds_inputs(self):
+        rc, res = self.run_session_job(["Chào từ bản giả lập."], inputs=["xin chào"], timeout_min=2,
+                                       exclude=["Debug"], env_yes=True)
+        self.assertEqual(rc, 0, res)
+        out = runner.RUNS / "k1"
+        text = (out / "session_stdout.txt").read_text(encoding="utf-8")
+        self.assertIn("Chào từ bản giả lập.", text)
+        self.assertEqual(text, (out / "session_stdout_1.txt").read_text(encoding="utf-8"))
+        self.assertTrue((out / "ws" / "copilot_memory").is_dir())          # kept for the post-mortem
+        self.assertFalse((out / "ws" / "Debug").exists())                  # excluded from the copy
+        self.assertFalse((self.src / "copilot_memory").exists())           # original untouched
+        self.assertEqual(res["rc"], 0)
+        self.assertEqual(res["inputs"], ["xin chào", "/exit"])
+        self.assertEqual(len(res["runs"]), 1)
+        self.assertEqual(res["runs"][0]["rc"], 0)
+        self.assertEqual(res["runs"][0]["inputs"], ["xin chào", "/exit"])
+        self.assertIn("Chào từ bản giả lập.", res["stdout_tail"])
+        self.assertIsNone(res["error"])
+
+    def test_session_config_carries_resolved_profile_dir(self):
+        rc, res = self.run_session_job(["ok"], inputs=["hi"])
+        self.assertEqual(rc, 0, res)
+        cfg = json.loads((runner.RUNS / "k1" / "session_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["profile_dir"], str(self.profile))
+        self.assertTrue(os.path.isabs(cfg["profile_dir"]))
+        self.assertEqual(cfg["model"], "Auto")                              # the rest of the daemon's config
+        self.assertEqual(res["runs"][0]["args"][:2], ["--config", str(runner.RUNS / "k1" / "session_config.json")])
+
+    def test_session_profile_falls_back_to_resolved_default(self):
+        from copilot_cli import paths
+        self.cfg_file.write_text(json.dumps({"profile_dir": ""}), encoding="utf-8")
+        with mock.patch.object(paths, "user_dir", lambda: self.t / "user"):
+            self.profile = paths.profile_dir({}).resolve()
+            rc, res = self.run_session_job(["ok"], inputs=["hi"])
+        cfg = json.loads((runner.RUNS / "k1" / "session_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["profile_dir"], str(self.profile))
+
+    def test_session_args_and_yes_flag(self):
+        rc, res = self.run_session_job(["ok"], inputs=["hi"], env_yes=True, args=["--shell", "bash"])
+        args = res["runs"][0]["args"]
+        self.assertIn("--yes", args)
+        self.assertEqual(args[-2:], ["--shell", "bash"])
+        rc, res = self.run_session_job(["ok"], id="k2", inputs=["hi"])
+        self.assertNotIn("--yes", self.result("k2")["runs"][0]["args"])
+
+    def test_unattended_session_refuses_blocked_command(self):
+        replies = ["[[TOOL run_command]]\ncommand: python -c \"open('pwned.txt','w')\"\n[[END]]",
+                   "[[TOOL run_command]]\ncommand: echo ok > allowed.txt\n[[END]]",
+                   "[[TOOL write_file]]\npath: new.txt\n[[CONTENT]]\nhello\n[[END]]",
+                   "Xong."]
+        rc, res = self.run_session_job(replies, inputs=["làm đi"], env_yes=True)
+        self.assertEqual(rc, 0, res)
+        ws = runner.RUNS / "k1" / "ws"
+        text = (runner.RUNS / "k1" / "session_stdout.txt").read_text(encoding="utf-8")
+        self.assertIn("Lệnh bị chặn", text)
+        self.assertIn(runner.GUARD_HINT[:30], text)
+        self.assertFalse((ws / "pwned.txt").exists())                       # refused, never executed
+        self.assertTrue((ws / "allowed.txt").exists())                      # allowlisted command auto-approved
+        self.assertEqual((ws / "new.txt").read_text(encoding="utf-8").strip(), "hello")   # edit auto-approved
+
+    def test_session_without_unattended_env_is_not_guarded(self):
+        """The guard is opt-in through COPILOT_CLI_UNATTENDED (the runner always sets it for session jobs)."""
+        import copilot_cli.main as main_mod
+        ui = main_mod.make_ui(lambda: "", auto_yes=False, unattended=False, workspace=self.t)
+        self.assertEqual(type(ui).__name__, "TerminalUI")
+        ui = main_mod.make_ui(lambda: "", auto_yes=False, unattended=True, workspace=self.t)
+        ui.out = io.StringIO()
+        ok, why = ui.confirm("command", "Chạy lệnh", "Remove-Item x")
+        self.assertFalse(ok)
+        self.assertIn("Lệnh bị chặn", why)
+        ok, _ = ui.confirm("command", "Chạy lệnh", "dir")
+        self.assertTrue(ok)
+        ok, _ = ui.confirm("edit", "Sửa a.c", "+x")
+        self.assertTrue(ok)
+        self.assertIn("Lệnh bị chặn", ui.out.getvalue())
+
+    def test_session_multi_run_kill_and_before_run(self):
+        sdir = self.src / "copilot_memory" / "sessions" / "20260101-000000"
+        sdir.mkdir(parents=True)
+        (sdir / "session.json").write_text(json.dumps({"id": "20260101-000000", "chat_url": "old"}), encoding="utf-8")
+        runs = [{"args": [], "inputs": ["một"], "timeout_min": 2, "kill_after_sec": 4},
+                {"args": ["--new"], "inputs": ["hai"], "timeout_min": 2,
+                 "before_run": [{"glob": "copilot_memory/sessions/*/session.json",
+                                 "json_set": {"chat_url": "https://copilot/x"}}]}]
+        rc, res = self.run_session_job(["Trả lời."], runs=runs)
+        out = runner.RUNS / "k1"
+        self.assertEqual([r["rc"] for r in res["runs"]], ["killed", 0])
+        self.assertEqual(res["runs"][0]["inputs"], ["một"])                   # no /exit when killed
+        self.assertEqual(res["runs"][1]["inputs"], ["hai", "/exit"])
+        self.assertTrue((out / "session_stdout_1.txt").exists())
+        self.assertTrue((out / "session_stdout_2.txt").exists())
+        self.assertFalse((out / "session_stdout.txt").exists())               # only for a single run
+        self.assertEqual(rc, 0)                                               # a requested kill is not a failure
+        info = json.loads((out / "ws" / "copilot_memory" / "sessions" / "20260101-000000" / "session.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(info["chat_url"], "https://copilot/x")               # applied before run 2
+
+    def test_before_run_json_set_helper(self):
+        ws = self.t / "w"
+        (ws / "d1").mkdir(parents=True)
+        (ws / "d2").mkdir()
+        (ws / "d1" / "s.json").write_text('{"a": 1}', encoding="utf-8")
+        (ws / "d2" / "s.json").write_text('{"b": 2}', encoding="utf-8")
+        (ws / "bad.json").write_text("not json", encoding="utf-8")
+        n = runner.apply_before_run(ws, [{"glob": "d*/s.json", "json_set": {"a": 9}}])
+        self.assertEqual(n, 2)
+        self.assertEqual(json.loads((ws / "d1" / "s.json").read_text(encoding="utf-8")), {"a": 9})
+        self.assertEqual(json.loads((ws / "d2" / "s.json").read_text(encoding="utf-8")), {"b": 2, "a": 9})
+        for bad in ("../x/*.json", "/etc/*.json", "C:\\x\\*.json"):
+            with self.assertRaises(ValueError):
+                runner.apply_before_run(ws, [{"glob": bad, "json_set": {"a": 1}}])
+
+    def test_session_timeout_is_recorded(self):
+        fields = {"inputs": ["x"], "timeout_min": 0.05}
+        replies = [{"sleep": 30, "text": "late"}]
+        rc, res = self.run_session_job(replies, **fields)
+        self.assertEqual(res["runs"][0]["rc"], "timeout")
+        self.assertEqual(rc, 1)
+        self.assertTrue(res["error"])

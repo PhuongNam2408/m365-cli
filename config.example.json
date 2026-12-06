@@ -1,0 +1,15 @@
+{
+  "copilot_url": "https://m365.cloud.microsoft/chat",
+  "model": "Opus 5.5",
+  "model_fallbacks": ["Sonnet 5.5", "GPT-6.2 Sol"],
+  "account": "",
+  "browser_channel": "msedge",
+  "headless": false,
+  "window": "normal",
+  "shell": "powershell",
+  "max_steps": 25,
+  "max_message_chars": 15000,
+  "max_tool_output_chars": 12000,
+  "reply_timeout_sec": 300,
+  "profile_dir": ""
+}

@@ -313,14 +313,15 @@ def main(argv=None) -> int:
     import argparse
 
     from .agent import Agent, NullUI
-    from .main import APP_DIR, DEFAULT_CONFIG, load_config, make_backend
+    from . import paths
+    from .main import APP_DIR, load_config, make_backend
     from .tools import Workspace
 
     ap = argparse.ArgumentParser(prog="copilot-cli eval")
     ap.add_argument("tasks", nargs="*", help=f"tên task: {', '.join(BY_NAME)}")
     ap.add_argument("-m", "--model")
     ap.add_argument("--headless", dest="headless", action="store_true", default=None)
-    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    ap.add_argument("--config", default=str(paths.config_path()))
     args = ap.parse_args(argv)
     tasks = [BY_NAME[n] for n in args.tasks] if args.tasks else TASKS
     cfg = load_config(Path(args.config))

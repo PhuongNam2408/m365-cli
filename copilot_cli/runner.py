@@ -279,15 +279,29 @@ class UnattendedUI:
         self._w("ok" if ok else "ERR", f"{name}: {summary}".replace("\n", " | ")[:600])
 
     def confirm(self, kind, title, detail):
-        if kind == "command":
-            why = check_command(detail, self.workspace)
-            if why:
-                self._w("BLOCKED", f"{detail} — {why}")
-                return False, (f"Lệnh bị chặn trong chế độ test tự động: {why}. "
-                               "Hãy dùng lệnh build/test/đọc thông thường (cmake, ninja, west, gcc, python -m unittest...). "
-                               + GUARD_HINT)
+        why = guard_reason(kind, self.workspace, detail)
+        if why:
+            self._w("BLOCKED", f"{detail} — {why}")
+            return False, blocked_message(why)
         self._w("approve", f"{title}: {detail.splitlines()[0][:200] if detail else ''}")
         return True, ""
+
+
+def guard_reason(kind: str, workspace: Path, detail: str):
+    """Why an unattended confirmation is refused (a Vietnamese reason), or None when it is approved:
+    edits always (the tools keep them inside the workspace), a command only if check_command accepts it."""
+    return check_command(detail, workspace) if kind == "command" else None
+
+
+def blocked_message(why: str) -> str:
+    return (f"Lệnh bị chặn trong chế độ test tự động: {why}. "
+            "Hãy dùng lệnh build/test/đọc thông thường (cmake, ninja, west, gcc, python -m unittest...). " + GUARD_HINT)
+
+
+def unattended_decision(kind: str, workspace: Path, detail: str) -> tuple:
+    """(approved, message): the job runner's confirm logic, shared with sessions run under COPILOT_CLI_UNATTENDED=1."""
+    why = guard_reason(kind, workspace, detail)
+    return (False, blocked_message(why)) if why else (True, "")
 
 
 # --------------------------------------------------------------------------- one job
@@ -342,18 +356,25 @@ def _source_mtimes() -> list:
 
 
 def run_job(job_file: str) -> int:
+    job = json.loads(Path(job_file).read_text(encoding="utf-8"))
+    kind = job.get("kind", "agent")
+    if kind in KIND_RUNNERS:
+        return KIND_RUNNERS[kind](job)
+    if kind != "agent":
+        jid, out = _start_out(job)
+        _write_json_atomic(out / "result.json", {"id": jid, "kind": kind, "error": f"kind không hợp lệ: {kind!r} "
+                                                 f"(agent | {' | '.join(KIND_RUNNERS)})"})
+        return 1
+    return _run_agent_job(job)
+
+
+def _run_agent_job(job: dict) -> int:
     from .agent import Agent
     from .backends.base import BackendError, ModelLimitError
-    from .main import load_config, make_backend, agent_options, DEFAULT_CONFIG
+    from .main import load_config, make_backend, agent_options
     from .tools import Workspace
 
-    job = json.loads(Path(job_file).read_text(encoding="utf-8"))
-    jid = job["id"]
-    out = RUNS / jid
-    if out.exists():
-        out.rename(RUNS / f"{jid}.prev-{time.strftime('%Y%m%d-%H%M%S')}")
-    out.mkdir(parents=True)
-    (out / "job.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    jid, out = _start_out(job)
     result = {"id": jid, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "requests": [], "error": None}
     transcript = open(out / "transcript.jsonl", "a", encoding="utf-8")
     t0 = time.time()
@@ -373,6 +394,7 @@ def run_job(job_file: str) -> int:
             os.replace(tmp, out / "result.json")
 
     backend = None
+    ui = None
     cancelled = threading.Event()
     done_evt = threading.Event()
     cur_req = [None]
@@ -422,7 +444,7 @@ def run_job(job_file: str) -> int:
             src = APP_DIR / src
         ws_dir = out / "ws"
         _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
-        cfg = load_config(DEFAULT_CONFIG)
+        cfg = load_config(paths.config_path())
 
         class A:  # argparse-like options for make_backend
             headless = job.get("headless")
@@ -509,6 +531,8 @@ def run_job(job_file: str) -> int:
         result["traceback"] = traceback.format_exc()
     finally:
         done_evt.set()
+        if ui is not None:
+            ui.log.close()
         try:
             if backend:
                 backend.close()
@@ -522,6 +546,165 @@ def run_job(job_file: str) -> int:
     return 3 if cancelled.is_set() else (0 if not result["error"] else 1)
 
 
+# --------------------------------------------------------------------------- job kinds: build_exe, session
+BUILD_TIMEOUT_MIN = 30        # build_exe: fixed, no job field changes it
+SESSION_RUN_TIMEOUT_MIN = 30  # session: default timeout of one run
+TIMEOUT_SLACK_MIN = 2         # the daemon waits this long beyond the work a job declares
+TAIL_CHARS = 2000
+
+
+def _start_out(job: dict) -> tuple:
+    """Output folder testruns/<id> (an older run of the same id is renamed aside) with a copy of the job."""
+    jid = job["id"]
+    out = RUNS / jid
+    if out.exists():
+        out.rename(RUNS / f"{jid}.prev-{time.strftime('%Y%m%d-%H%M%S')}")
+    out.mkdir(parents=True)
+    (out / "job.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    return jid, out
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _tail(path: Path, chars: int = TAIL_CHARS) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-chars:]
+    except OSError:
+        return ""
+
+
+def _session_runs(job: dict) -> list:
+    """The runs of a session job: `runs`, or the single run described by the top-level fields."""
+    if job.get("runs"):
+        return list(job["runs"])
+    return [{k: job[k] for k in ("args", "inputs", "timeout_min", "kill_after_sec", "before_run") if k in job}]
+
+
+def job_timeout(job: dict) -> float:
+    """Seconds the daemon lets a job process live."""
+    kind = job.get("kind", "agent")
+    if kind == "build_exe":
+        return (BUILD_TIMEOUT_MIN + TIMEOUT_SLACK_MIN) * 60.0
+    if kind == "session":
+        default = job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN)
+        return (sum(float(r.get("timeout_min", default)) for r in _session_runs(job)) + TIMEOUT_SLACK_MIN) * 60.0
+    return float(job.get("timeout_min", 45)) * 60
+
+
+def apply_before_run(ws: Path, steps) -> int:
+    """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy).
+    Returns how many files were changed. A glob that leaves the workspace raises ValueError."""
+    changed = 0
+    for step in steps or []:
+        pat = str(step.get("glob", ""))
+        if not pat or Path(pat).is_absolute() or re.match(r"^([a-zA-Z]:|[\\/])", pat) or ".." in re.split(r"[\\/]", pat):
+            raise ValueError(f"before_run: glob phải là đường dẫn tương đối trong workspace ({pat!r})")
+        for f in sorted(ws.glob(pat)):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            data.update(step.get("json_set") or {})
+            f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            changed += 1
+    return changed
+
+
+def _run_build_job(job: dict) -> int:
+    """kind "build_exe": run packaging\build_exe.bat from the app dir. The command is fixed: no job field
+    can change what runs."""
+    jid, out = _start_out(job)
+    t0 = time.time()
+    result = {"id": jid, "kind": "build_exe", "started": time.strftime("%Y-%m-%d %H:%M:%S"), "error": None}
+    exe = APP_DIR / "dist" / "copilot" / "copilot.exe"
+    log_path = out / "build.log"
+    rc = None
+    try:
+        cmd = ["cmd", "/c", str(APP_DIR / "packaging" / "build_exe.bat")]
+        with open(log_path, "w", encoding="utf-8") as log:
+            rc = run_job_process(cmd, jid, BUILD_TIMEOUT_MIN * 60.0, log, cwd=str(APP_DIR), env=dict(os.environ))
+        if rc != 0:
+            result["error"] = "cancelled" if rc == "cancelled" else f"build_exe lỗi: rc = {rc}"
+    except Exception as ex:  # noqa: BLE001
+        result["error"] = f"{type(ex).__name__}: {ex}"
+        result["traceback"] = traceback.format_exc()
+    result.update({"rc": rc, "secs": round(time.time() - t0, 1), "exe_path": str(exe), "exe_exists": exe.exists(),
+                   "log_tail": _tail(log_path), "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+    _write_json_atomic(out / "result.json", result)
+    return 3 if rc == "cancelled" else (0 if not result["error"] else 1)
+
+
+def _run_session_job(job: dict) -> int:
+    """kind "session": drive the interactive program (python -m copilot_cli, or `exe`) on a copy of the workspace,
+    one or more runs in a row; inputs go to its stdin. Runs under COPILOT_CLI_UNATTENDED=1 with the daemon's
+    config and Edge profile (session_config.json), so the profile that is already signed in is reused."""
+    from .main import load_config
+    jid, out = _start_out(job)
+    t0 = time.time()
+    result = {"id": jid, "kind": "session", "started": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": [], "error": None}
+    cancelled = False
+    try:
+        src = Path(job["workspace"])
+        src = src if src.is_absolute() else APP_DIR / src
+        ws_dir = out / "ws"
+        _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
+        cfg = load_config(paths.config_path())
+        cfg["profile_dir"] = str(Path(paths.profile_dir(cfg)).resolve())
+        cfg_file = out / "session_config.json"
+        cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        env, _dirs, _found = tool_env()
+        env.update(COPILOT_CLI_UNATTENDED="1", PYTHONUTF8="1")
+        exe = job.get("exe") or ""
+        if not exe:
+            env["PYTHONPATH"] = str(APP_DIR)
+        runs = _session_runs(job)
+        for n, run in enumerate(runs, 1):
+            kill_after = run.get("kill_after_sec")
+            inputs = [str(x) for x in run.get("inputs", [])]
+            if not kill_after and not (inputs and inputs[-1].strip() == "/exit"):
+                inputs.append("/exit")
+            args = ["--config", str(cfg_file)] + (["--yes"] if job.get("env_yes") else []) + [str(a) for a in run.get("args", [])]
+            apply_before_run(ws_dir, run.get("before_run"))
+            cmd = ([exe] if exe else [sys.executable, "-m", "copilot_cli"]) + args
+            timeout = float(run.get("timeout_min", job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN))) * 60
+            log_path = out / f"session_stdout_{n}.txt"
+            t = time.time()
+            with open(log_path, "w", encoding="utf-8") as log:
+                rc = run_job_process(cmd, jid, timeout, log, cwd=str(ws_dir), env=env, poll=1.0,
+                                     stdin_text="\n".join(inputs) + "\n",
+                                     kill_after=float(kill_after) if kill_after else None)
+            result["runs"].append({"args": args, "inputs": inputs, "rc": rc, "secs": round(time.time() - t, 1),
+                                   "stdout_tail": _tail(log_path)})
+            if len(runs) == 1:
+                shutil.copyfile(log_path, out / "session_stdout.txt")
+            last = result["runs"][-1]
+            result.update(rc=last["rc"], secs=last["secs"], inputs=last["inputs"], stdout_tail=last["stdout_tail"])
+            _write_json_atomic(out / "result.json", dict(result, total_secs=round(time.time() - t0, 1)))
+            if rc == "cancelled":
+                cancelled = True
+                result["error"] = "cancelled"
+                break
+            if rc not in (0, "killed"):
+                result["error"] = f"lượt chạy {n}: rc = {rc}"
+                break
+    except Exception as ex:  # noqa: BLE001
+        result["error"] = f"{type(ex).__name__}: {ex}"
+        result["traceback"] = traceback.format_exc()
+    result["total_secs"] = round(time.time() - t0, 1)
+    result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    _write_json_atomic(out / "result.json", result)
+    return 3 if cancelled else (0 if not result["error"] else 1)
+
+
+KIND_RUNNERS = {"build_exe": _run_build_job, "session": _run_session_job}
+
+
 # --------------------------------------------------------------------------- daemon
 def _heartbeat(state: str, current=None, tools=None, extra=None):
     info = {"pid": os.getpid(), "time": time.strftime("%Y-%m-%d %H:%M:%S"), "state": state,
@@ -533,10 +716,32 @@ def _heartbeat(state: str, current=None, tools=None, extra=None):
     (RUNS / "_daemon.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0):
+def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0,
+                    stdin_text=None, kill_after=None):
     """Run the job subprocess; poll for a cancel file and the timeout. Returns its exit code,
-    "timeout" or "cancelled"."""
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+    "timeout", "cancelled" or "killed" (killed on purpose after `kill_after` seconds, to simulate a crash).
+    stdin_text is written to its stdin; stdin is then closed, except with kill_after (the process stays waiting)."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.PIPE if stdin_text is not None else None)
+    try:
+        if stdin_text is not None:
+            try:
+                proc.stdin.write(stdin_text.encode("utf-8"))
+                proc.stdin.flush()
+                if kill_after is None:
+                    proc.stdin.close()
+            except OSError:
+                pass     # the process ended before reading its input
+        return _wait_job_process(proc, jid, timeout, log, poll, kill_after)
+    finally:
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+
+def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_after):
     t0 = time.time()
     warned = False
     while True:
@@ -544,6 +749,10 @@ def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll
             return proc.wait(timeout=poll)
         except subprocess.TimeoutExpired:
             pass
+        if kill_after is not None and time.time() - t0 >= kill_after:
+            proc.kill()
+            proc.wait()
+            return "killed"
         f = cancel_file(jid)
         if f is not None and f.name == "ALL" and not warned:
             warned = True
@@ -617,7 +826,7 @@ def daemon(poll_secs: float = 5.0) -> int:
         print(time.strftime("%H:%M:%S"), "▶", jid)
         log_dir = RUNS / "_console"
         log_dir.mkdir(exist_ok=True)
-        timeout = float(job.get("timeout_min", 45)) * 60
+        timeout = job_timeout(job)
         with open(log_dir / f"{jid}.log", "w", encoding="utf-8") as log:
             rc = run_job_process([sys.executable, "-m", "copilot_cli", "job", str(running)], jid, timeout, log,
                                  cwd=APP_DIR, env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),

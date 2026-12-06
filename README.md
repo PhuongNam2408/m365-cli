@@ -75,6 +75,36 @@ Lệnh trong phiên:
   (`a` = đồng ý luôn loại này trong phiên; `n` cho phép nhập chỉ dẫn gửi lại Copilot).
   Đọc / liệt kê / tìm kiếm thì không hỏi. Mọi đường dẫn ngoài thư mục làm việc đều bị chặn.
 
+## copilot.exe (không cần cài Python)
+
+Đóng gói một lần trên máy có Python (cần `py` launcher):
+
+```bat
+packaging\build_exe.bat
+```
+
+Script cài PyInstaller rồi build, kết quả là thư mục `dist\copilot\` với `dist\copilot\copilot.exe` (mã thoát = mã của PyInstaller).
+Copy cả thư mục `dist\copilot\` sang máy khác, thêm vào PATH rồi chạy **trong thư mục dự án**:
+
+```bat
+D:\repos\cmcell> copilot
+```
+
+- Đây chính là phiên tương tác (REPL) ở trên: mỗi thư mục dự án có `copilot_memory\` (bộ nhớ `MEMORY.md`, các phiên, plan, việc cần làm, skill riêng của dự án).
+- Lệnh trong phiên: `/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/cd`, `/yes`, `/stats`, `/exit`.
+- **Skill:** `/skills` liệt kê các skill (của dự án, của người dùng, và 11 skill đi kèm); `/<tên skill> [yêu cầu]` chạy yêu cầu theo skill đó.
+- Cấu hình dùng chung cho mọi dự án nằm ở `%LOCALAPPDATA%\CopilotCLI` (`config.json`, `edge-profile\` lưu đăng nhập, `skills\`). Nếu có `config.json` cạnh `copilot.exe` thì file đó được ưu tiên; mẫu: `config.example.json`. Cấu hình riêng của dự án: `copilot_memory\config.json`.
+- Lần đầu: `copilot login` để đăng nhập Edge (một lần; dùng lại cho các lần sau).
+
+### Job tự động (daemon)
+
+`python -m copilot_cli daemon` chạy các job trong `testruns\queue\*.json`. Ngoài job agent (mặc định), có hai loại qua khóa `kind`:
+
+| `kind` | Việc làm |
+|---|---|
+| `build_exe` | chạy `packaging\build_exe.bat` (lệnh cố định, tối đa 30 phút); `result.json`: `rc`, `secs`, `exe_path`, `log_tail` |
+| `session` | chạy chương trình (`exe`, để trống = `python -m copilot_cli`) trên bản sao `workspace`, đưa `inputs` vào stdin (tự thêm `/exit`), với `COPILOT_CLI_UNATTENDED=1`: chỉ lệnh qua bộ lọc của runner mới được tự chạy. Dùng cùng cấu hình và profile Edge đã đăng nhập của daemon. Nhiều lượt chạy liên tiếp trên cùng một bản sao: `runs: [{args, inputs, timeout_min, kill_after_sec, before_run}]` |
+
 ## Tài liệu (`--docs`)
 
 ```text

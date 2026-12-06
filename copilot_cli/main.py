@@ -79,6 +79,10 @@ def agent_options(cfg: dict) -> dict:
 
 
 def make_backend(cfg: dict, args):
+    fake = os.environ.get("COPILOT_CLI_FAKE_BACKEND")     # test-only hook: scripted replies, no browser
+    if fake:
+        from .backends.fake import FakeBackend
+        return FakeBackend(fake)
     from .backends.edge import EdgeBackend
     return EdgeBackend(
         url=cfg.get("copilot_url", "https://m365.cloud.microsoft/chat"),
@@ -93,6 +97,31 @@ def make_backend(cfg: dict, args):
         account=cfg.get("account", ""),
         fallback_models=cfg.get("model_fallbacks", []),
     )
+
+
+class UnattendedTerminalUI(TerminalUI):
+    """COPILOT_CLI_UNATTENDED=1 (job runner): confirmations are decided by the runner's guard, nobody is asked."""
+
+    def __init__(self, workspace, **kw):
+        super().__init__(**kw)
+        self.workspace = workspace          # a folder, or a function giving the current one (/cd)
+
+    def confirm(self, kind, title, detail):
+        from . import runner
+        self.clear_status()
+        root = self.workspace() if callable(self.workspace) else self.workspace
+        ok, why = runner.unattended_decision(kind, Path(root), detail)
+        print(c(f"{'✓' if ok else '✗'} {title}: {(detail.splitlines() or [''])[0][:200]}", "2" if ok else "31"),
+              file=self.out)
+        if not ok:
+            print(c(why, "31"), file=self.out)
+        return ok, why
+
+
+def make_ui(model_name, auto_yes: bool, unattended: bool, workspace):
+    if unattended:
+        return UnattendedTerminalUI(workspace, model_name=model_name, auto_yes=auto_yes)
+    return TerminalUI(model_name=model_name, auto_yes=auto_yes)
 
 
 def format_collections(cols) -> str:
@@ -637,7 +666,8 @@ class SessionRepl:
     def start(self) -> int:
         crashed = self.open_project(self.root)
         backend = self.backend = make_backend(self.cfg, self.args)      # after the project config: it may set the model
-        self.ui = TerminalUI(model_name=lambda: backend.current_model, auto_yes=self.args.yes)
+        self.ui = make_ui(lambda: backend.current_model, self.args.yes,
+                          os.environ.get("COPILOT_CLI_UNATTENDED") == "1", lambda: self.ws.root)
         try:
             resume_info = self.choose_start(crashed)
         except ValueError as ex:
