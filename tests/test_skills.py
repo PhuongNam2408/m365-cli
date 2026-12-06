@@ -123,6 +123,41 @@ class LibraryTest(Base):
         self.assertEqual(len(pages), 3)
         self.assertEqual("\n".join(pages), body)
 
+    def test_single_huge_line_paged_within_cap(self):
+        d = self.root / "s"
+        body = "".join(chr(65 + i % 26) + str(i % 10) for i in range(25000))   # 50 000 chars, one line
+        make_skill(d, "huge", body=body)
+        lib = SkillLibrary([("user", d)])
+        pages, start = [], 1
+        while True:
+            page = lib.read("huge", start=start)
+            self.assertLessEqual(len(page), 11000)
+            m = re.search(r"\n\(còn tiếp: gọi lại với start: (\d+)\)$", page)
+            pages.append(page[:m.start()] if m else page)
+            if not m:
+                break
+            start = int(m.group(1))
+        self.assertGreater(len(pages), 4)
+        self.assertEqual("".join(pages), body)
+
+    def test_file_list_counted_in_budget(self):
+        d = self.root / "s"
+        extra = {f"ref/file-{i:03d}-" + "n" * 40 + ".md": "x" for i in range(100)}
+        make_skill(d, "many", body="\n".join("b" * 99 for _ in range(110)), extra=extra)
+        lib = SkillLibrary([("user", d)])
+        self.assertEqual(len(lib.get("many").files), 100)
+        seen, start = "", 1
+        while True:
+            page = lib.read("many", start=start, max_chars=11000)
+            self.assertLessEqual(len(page), 11000)
+            seen += page
+            m = re.search(r"\(còn tiếp: gọi lại với start: (\d+)\)$", page)
+            if not m:
+                break
+            start = int(m.group(1))
+        self.assertIn("file-099-", seen)
+        self.assertIn("File phụ", seen)
+
     def test_prompt_section_cap(self):
         d = self.root / "s"
         for i in range(60):
@@ -171,6 +206,23 @@ class AgentTest(Base):
         ag2, be2 = self.agent([tool("skill", name="tdd"), "ok"], None)
         ag2.ask("q")
         self.assertIn("[[RESULT skill ERROR]]", be2.sent[1])
+
+    def test_skill_tool_result_within_configured_cap(self):
+        d = self.root / "skills"
+        extra = {f"ref/file-{i:03d}-" + "n" * 40 + ".md": "x" for i in range(100)}
+        make_skill(d, "many", body="\n".join("b" * 99 for _ in range(130)), extra=extra)
+        ag, be = self.agent([tool("skill", name="many"), tool("skill", name="many", start=119), "ok"],
+                            SkillLibrary([("user", d)]))
+        self.assertEqual(ag.ws.max_output, 12000)
+        ag.ask("q")
+        for sent in be.sent[1:3]:
+            self.assertLessEqual(len(sent), 12000)
+        self.assertIn("(còn tiếp: gọi lại với start: 119)", be.sent[1])
+        self.assertNotIn("file-099-", be.sent[1])
+        self.assertIn("file-099-", be.sent[2])
+        self.assertNotIn("(còn tiếp", be.sent[2])
+        ag.ws.max_output = 4000
+        self.assertEqual(ag._skill_cap(), 3900)
 
     def test_skill_tool_paging_args(self):
         d = self.root / "skills"

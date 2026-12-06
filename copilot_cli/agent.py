@@ -286,6 +286,10 @@ class Agent:
         text = re.sub(r"\[(?=\[)", "[ ", text)   # defuse [[TOOL]] markers stored in memory
         return "BỘ NHỚ DỰ ÁN (copilot_memory/MEMORY.md):\n" + text + "\n\n"
 
+    def _skill_cap(self) -> int:
+        """Largest skill page: within the tool output limit and the message limit, minus the result wrapper."""
+        return max(500, min(self.ws.max_output, self.backend.max_message_chars) - 100)
+
     def _skills_prompt(self) -> str:
         """The KỸ NĂNG section (tool help + rule), whole section within SKILLS_SECTION_CHARS; empty without skills."""
         if self.skills is None or not len(self.skills):
@@ -499,7 +503,8 @@ class Agent:
                 if not skill_name:
                     raise ToolError("Thiếu tham số name.")
                 try:
-                    out = self.skills.read(skill_name, str(a.get("file", "")), _int(a, "start", 1))
+                    out = self.skills.read(skill_name, str(a.get("file", "")), _int(a, "start", 1),
+                                          self._skill_cap())
                 except SkillError as ex:
                     raise ToolError(str(ex))
                 self.ui.tool_result(name, True, f"{out.count(chr(10)) + 1} dòng")

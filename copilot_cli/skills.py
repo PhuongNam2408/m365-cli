@@ -15,6 +15,7 @@ SKILL_FILE = "SKILL.md"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 DESCRIPTION_CHARS = 200
 MAX_LISTED_FILES = 100
+HINT_RESERVE = 80   # room kept inside max_chars for the continuation hint
 
 
 class SkillError(ValueError):
@@ -147,23 +148,28 @@ class SkillLibrary:
                 raise SkillError(f"File '{file}' không phải văn bản UTF-8.")
             is_body = False
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        lines = text.split("\n")
+        if is_body and skill.files:
+            text += "\n\nFile phụ (đọc bằng skill với tham số file): " + ", ".join(skill.files)
+        budget = max(100, max_chars - HINT_RESERVE)   # the continuation hint fits inside max_chars
+        # Rows: one per line; a line longer than the budget is split into several rows (flag: row ends its line).
+        rows = []
+        for line in text.split("\n"):
+            chunks = [line[i:i + budget] for i in range(0, len(line), budget)] or [""]
+            rows += [(ch, k == len(chunks) - 1) for k, ch in enumerate(chunks)]
         start = max(1, int(start))
-        if start > len(lines):
-            raise SkillError(f"start {start} vượt quá số dòng ({len(lines)}).")
+        if start > len(rows):
+            raise SkillError(f"start {start} vượt quá số dòng ({len(rows)}).")
         out, size, i = [], 0, start - 1
-        while i < len(lines):
-            cost = len(lines[i]) + 1
-            if out and size + cost > max_chars:
+        while i < len(rows):
+            cost = len(rows[i][0]) + 1
+            if out and size + cost > budget:
                 break
-            out.append(lines[i])
+            out.append(rows[i])
             size += cost
             i += 1
-        result = "\n".join(out)
-        if i < len(lines):
+        result = "".join(t + ("\n" if end and k < len(out) - 1 else "") for k, (t, end) in enumerate(out))
+        if i < len(rows):
             result += f"\n(còn tiếp: gọi lại với start: {i + 1})"
-        elif is_body and start == 1 and skill.files:
-            result += "\n\nFile phụ (đọc bằng skill với tham số file): " + ", ".join(skill.files)
         return result
 
     # ------------------------------------------------------------ system prompt
