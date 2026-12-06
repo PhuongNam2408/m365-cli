@@ -85,11 +85,26 @@ def parse_reply(reply: str) -> ParseResult:
         body = reply[m.end():end.start()].strip("\n")
         call = ToolCall(name=m.group(1).lower(), raw=reply[m.start():end.end()])
         section, buf = None, []
+        pairs = []   # repeated [[OLD]]/[[NEW]] pairs of one edit_file block
+
+        def close_section():
+            value = decode_indent("\n".join(_strip_fence_lines(buf)))
+            key = section.lower()
+            if key == "old":
+                pairs.append([value, None])
+            elif key == "new":
+                if pairs and pairs[-1][1] is None:
+                    pairs[-1][1] = value
+                else:
+                    pairs.append(["", value])
+            if key not in call.args:   # old/new keep the first pair, for compatibility
+                call.args[key] = value
+
         for line in body.split("\n"):
             sm = SECTION_RE.match(line)
             if sm:
                 if section:
-                    call.args[section.lower()] = decode_indent("\n".join(_strip_fence_lines(buf)))
+                    close_section()
                 section, buf = sm.group(1).upper(), []
                 continue
             if section:
@@ -103,7 +118,9 @@ def parse_reply(reply: str) -> ParseResult:
             else:
                 errors.append(f"[[TOOL {call.name}]]: không hiểu dòng: {line.strip()[:80]}")
         if section:
-            call.args[section.lower()] = decode_indent("\n".join(_strip_fence_lines(buf)))
+            close_section()
+        if len(pairs) > 1:
+            call.args["edits"] = [(o, n or "") for o, n in pairs]
         calls.append(call)
         pos = end.end()
     text = "".join(prose_parts)
@@ -173,7 +190,9 @@ nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều f
 và '→' (mỗi '→' = 1 tab). Trong [[CONTENT]], [[OLD]], [[NEW]] LUÔN viết thụt lề bằng đúng các ký tự đó.
 3b. read_file trả về mỗi dòng dạng "12| nội dung"; [[OLD]] và [[NEW]] KHÔNG được chứa phần "12| " đó.
 4. [[OLD]] phải xuất hiện đúng một lần trong file; nếu cần, lấy thêm vài dòng xung quanh cho duy nhất.
-5. Ưu tiên edit_file cho thay đổi nhỏ; chỉ dùng write_file để tạo file mới hoặc viết lại toàn bộ.
+5. Ưu tiên edit_file cho thay đổi nhỏ; chỉ dùng write_file để tạo file mới hoặc viết lại toàn bộ. \
+Nhiều chỗ sửa trong cùng một file thì lặp [[OLD]]/[[NEW]] trong MỘT khối edit_file ([[OLD]] a [[NEW]] b [[OLD]] c [[NEW]] d [[END]]); \
+các cặp áp dụng lần lượt và chỉ được ghi nếu tất cả đều khớp.
 6. Khi đã xong việc và không cần công cụ nữa, trả lời bình thường, KHÔNG kèm khối [[TOOL]].
 7. Trả lời bằng tiếng Việt. Câu trả lời cuối cùng (khi không còn công cụ) chỉ cần 1-4 câu tóm tắt.
 

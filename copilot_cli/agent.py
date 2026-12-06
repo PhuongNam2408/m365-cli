@@ -18,6 +18,43 @@ MAX_DOC_NEIGHBORS = 3
 KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
 
 
+CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lại với phạm vi nhỏ hơn]"
+RESULT_END = "[[/RESULT]]"
+
+
+def _cut_result(r: str, budget: int) -> str:
+    """Cut one result at a line boundary so it fits budget, keeping its [[/RESULT]] line."""
+    if len(r) <= budget:
+        return r
+    tail = "\n" + RESULT_END if r.endswith(RESULT_END) else ""
+    body = r[: len(r) - len(tail)]
+    reserve = len(CUT_NOTE.format(n=len(str(len(r))) * "9")) + 1 + len(tail)
+    keep = max(0, budget - reserve)
+    kept = body[:keep]
+    nl = kept.rfind("\n")
+    if len(body) > keep and body[keep:keep + 1] == "\n":
+        pass   # the cut already falls on a line boundary
+    elif nl > 0:
+        kept = kept[:nl]
+    return f"{kept}\n{CUT_NOTE.format(n=len(body) - len(kept))}{tail}"
+
+
+def fit_results(results: list, limit: int) -> str:
+    """Join tool results with a blank line; when over limit, share the budget water-filling style:
+    short results stay whole, the leftover is split evenly among the long ones, each cut on a line boundary."""
+    joined = "\n\n".join(results)
+    if len(joined) <= limit or not results:
+        return joined
+    avail = limit - 2 * (len(results) - 1)
+    order = sorted(range(len(results)), key=lambda i: len(results[i]))
+    shares, left = {}, avail
+    for pos, i in enumerate(order):
+        fair = left // (len(order) - pos)
+        shares[i] = min(len(results[i]), fair)
+        left -= shares[i]
+    return "\n\n".join(_cut_result(r, shares[i]) for i, r in enumerate(results))
+
+
 @dataclass
 class TurnStat:
     copilot_secs: float      # time Copilot took to answer this message
@@ -149,7 +186,7 @@ class Agent:
                 stat.tool_secs += time.time() - t_tools
                 if parsed.errors:
                     results.append(FORMAT_REMINDER.format(errors="\n".join(parsed.errors)))
-                msg = "\n\n".join(results)
+                msg = fit_results(results, self.backend.max_message_chars)
             return f"(Dừng sau {self.max_steps} vòng công cụ. Gõ 'tiếp tục' để Copilot làm tiếp.)"
         finally:
             stat.total_secs = time.time() - t_start
@@ -237,9 +274,14 @@ class Agent:
             if name in ("write_file", "edit_file"):
                 if name == "write_file":
                     p, tf, diff = self.ws.prepare_write(a.get("path", ""), a.get("content", ""))
+                elif len(a.get("edits") or ()) > 1:
+                    p, tf, diff = self.ws.prepare_multi_edit(a.get("path", ""), a["edits"])
                 else:
                     p, tf, diff = self.ws.prepare_edit(a.get("path", ""), a.get("old"), a.get("new"))
-                ok, note = self.ui.confirm("edit", f"{'Ghi' if name == 'write_file' else 'Sửa'} {self.ws.rel(p)}", diff)
+                title = f"{'Ghi' if name == 'write_file' else 'Sửa'} {self.ws.rel(p)}"
+                if name == "edit_file" and len(a.get("edits") or ()) > 1:
+                    title += f" ({len(a['edits'])} chỗ)"
+                ok, note = self.ui.confirm("edit", title, diff)
                 if not ok:
                     return False, "Người dùng TỪ CHỐI thay đổi này." + (f" Chỉ dẫn: {note}" if note else ""), True
                 out = self._apply(p, tf)

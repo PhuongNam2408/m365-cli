@@ -122,7 +122,7 @@ class ToolEdgeCases(unittest.TestCase):
 
     def test_read_pagination(self):
         (self.root / "big.txt").write_text("\n".join(f"l{i}" for i in range(1, 1001)) + "\n")
-        out = self.ws.read_file("big.txt")
+        out = Workspace(str(self.root)).read_file("big.txt")
         self.assertIn("dòng 1-400 / tổng 1000", out.split("\n")[0])
         self.assertIn("start: 401", out)
         out2 = Workspace(str(self.root)).read_file("big.txt", 990, 2000)
@@ -240,7 +240,7 @@ class AgentFeatures(unittest.TestCase):
         b.max_message_chars = 3000
         Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui()).ask("đọc")
         self.assertLessEqual(len(b.sent[1]), 3000)
-        self.assertIn("bị cắt", b.sent[1])
+        self.assertIn("đã cắt", b.sent[1])
 
     def test_always_answer_skips_later_prompts(self):
         replies = ["[[TOOL run_command]]\ncommand: echo 1\n[[END]]",

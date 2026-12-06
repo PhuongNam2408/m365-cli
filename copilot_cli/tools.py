@@ -147,12 +147,27 @@ class Workspace:
             return f"[{self.rel(p)}: file rỗng]"
         s = max(1, int(start or 1))
         e = min(total, int(end) if end else s + 399)
-        body = "\n".join(f"{i}| {show_indent(lines[i - 1])}" for i in range(s, e + 1))
+        if s > total:
+            raise ToolError(f"start={s} vượt quá tổng {total} dòng của {path}.")
         what = f"văn bản trích từ {kind[1:].upper()}, " if extracted else ""
+        head_room = len(self.rel(p)) + len(what) + 120   # the note line, with margin
+        budget = max(200, self.max_output - head_room)
+        rows, used = [], 0
+        for i in range(s, e + 1):
+            row = f"{i}| {show_indent(lines[i - 1])}"
+            if used + len(row) + 1 > budget:
+                if not rows:   # a single line longer than the budget: keep its head
+                    rows.append(row[:budget])
+                    e = i
+                else:
+                    e = i - 1
+                break
+            rows.append(row)
+            used += len(row) + 1
         note = f"[{self.rel(p)}: {what}dòng {s}-{e} / tổng {total} dòng]"
         if e < total:
             note += f" — còn tiếp, đọc tiếp bằng start: {e + 1}"
-        return self.truncate(f"{note}\n{body}")
+        return f"{note}\n" + "\n".join(rows)
 
     def _extracted_lines(self, p: Path) -> list:
         from .docs import DocError, extract_sections
@@ -238,9 +253,33 @@ class Workspace:
             raise ToolError(f"Không tìm thấy file '{path}'.")
         if old is None or old == "":
             raise ToolError("Thiếu mục [[OLD]].")
-        new = new or ""
         tf = read_text(p)
         text = tf.text
+        new_text = self._edit_text(text, old, new or "", path)
+        new_tf = TextFile(new_text, tf.encoding, tf.newline, tf.bom)
+        return p, new_tf, unified_diff(text, new_text, self.rel(p))
+
+    def prepare_multi_edit(self, path: str, edits):
+        """Apply several (old, new) pairs in order on the in-memory text; all or nothing."""
+        p = self.resolve(path)
+        if not p.is_file():
+            raise ToolError(f"Không tìm thấy file '{path}'.")
+        if not edits:
+            raise ToolError("Thiếu mục [[OLD]].")
+        tf = read_text(p)
+        text = tf.text
+        for i, (old, new) in enumerate(edits, 1):
+            try:
+                text = self._edit_text(text, old, new or "", path)
+            except ToolError as ex:
+                raise ToolError(f"cặp thứ {i}: {ex} (chưa sửa gì cả)")
+        new_tf = TextFile(text, tf.encoding, tf.newline, tf.bom)
+        return p, new_tf, unified_diff(tf.text, text, self.rel(p))
+
+    def _edit_text(self, text: str, old: str, new: str, path: str) -> str:
+        """Replace one [[OLD]] by [[NEW]] in text, with the fuzzy fallbacks."""
+        if old is None or old == "":
+            raise ToolError("Thiếu mục [[OLD]].")
         candidates = [(old, new)]
         stripped_old = decode_indent(LINE_NO_RE.sub("", old))
         if stripped_old != old:   # Copilot copied the line-number prefixes
@@ -248,14 +287,10 @@ class Workspace:
         for o, n in candidates:
             cnt = text.count(o)
             if cnt == 1:
-                new_text = text.replace(o, n, 1)
-                break
+                return text.replace(o, n, 1)
             if cnt > 1:
                 raise ToolError(f"[[OLD]] xuất hiện {cnt} lần trong {path}; hãy thêm dòng xung quanh cho duy nhất.")
-        else:
-            new_text = self._fuzzy_edit(text, candidates[-1][0], candidates[-1][1], path)
-        new_tf = TextFile(new_text, tf.encoding, tf.newline, tf.bom)
-        return p, new_tf, unified_diff(text, new_text, self.rel(p))
+        return self._fuzzy_edit(text, candidates[-1][0], candidates[-1][1], path)
 
     @staticmethod
     def _fuzzy_edit(text: str, old: str, new: str, path: str) -> str:
