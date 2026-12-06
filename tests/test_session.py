@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from copilot_cli import main as cli_main
 from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend, BackendError
+from copilot_cli.backends.base import Backend, BackendError, ModelLimitError
 from copilot_cli.protocol import HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT
 from copilot_cli.tools import Workspace
 from copilot_cli.ui import TerminalUI
@@ -35,7 +35,10 @@ class Scripted(Backend):
     def send(self, text, progress=None):
         self.sent.append(text)
         self.log.append(("send", text))
-        return self.replies.pop(0)
+        r = self.replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
 
 
 class Base(unittest.TestCase):
@@ -196,6 +199,62 @@ class CompactCommandTest(Base):
         self.assertEqual(be.chats, 2)   # initial + handoff
 
 
+class FallbackBackend(Scripted):
+    def __init__(self, replies, models):
+        super().__init__(replies)
+        self.models = list(models)
+        self.next_calls = 0
+
+    def use_next_model(self):
+        self.next_calls += 1
+        return self.models.pop(0) if self.models else None
+
+
+class ModelLimitTest(Base):
+    def agent_fb(self, replies, models, **kw):
+        self.be = FallbackBackend(replies, models)
+        kw.setdefault("retry_wait", 0)
+        return Agent(self.be, Workspace(str(self.root), shell=SHELL), **kw)
+
+    def test_switches_model_and_continues(self):
+        a = self.agent_fb([ModelLimitError("Model đã hết lượt: x"), ModelLimitError("hết lượt"), "xong"],
+                          ["Sonnet 5.5"], max_steps=3)
+        self.assertEqual(a.ask("làm việc A"), "xong")
+        self.assertEqual(self.be.next_calls, 1)
+        self.assertEqual(self.be.chats, 1)                       # new chat opened by compact()
+        last = self.be.sent[-1]
+        self.assertTrue(last.startswith(SYSTEM_PROMPT.split("{")[0][:60]))
+        self.assertIn("làm việc A", last)
+        self.assertIn(HANDOFF_INTRO.strip()[:30], last)
+        self.assertEqual(a.max_steps, 3)
+
+    def test_switch_does_not_consume_a_step(self):
+        a = self.agent_fb([ModelLimitError("x"), ModelLimitError("x"), READ, "xong"], ["Sonnet 5.5"], max_steps=2)
+        self.assertEqual(a.ask("hi"), "xong")
+
+    def test_no_fallback_left_propagates(self):
+        a = self.agent_fb([ModelLimitError("hết")], [])
+        with self.assertRaises(ModelLimitError):
+            a.ask("hi")
+        self.assertEqual(len(self.be.sent), 1)                  # not retried
+
+    def test_at_most_three_switches(self):
+        errs = [ModelLimitError("x")] * 8
+        a = self.agent_fb(errs, ["m1", "m2", "m3", "m4"])
+        with self.assertRaises(ModelLimitError):
+            a.ask("hi")
+        self.assertEqual(self.be.next_calls, 4)                 # the 4th call finds the switch budget used
+
+    def test_generic_error_still_retried_but_limit_is_not(self):
+        a = self.agent([ERR, "ok"])
+        self.assertEqual(a.ask("hi"), "ok")
+        self.assertEqual(len(self.be.sent), 2)
+        b = self.agent([ModelLimitError("x"), "never"])
+        with self.assertRaises(ModelLimitError):
+            b.ask("hi")
+        self.assertEqual(len(self.be.sent), 1)
+
+
 class SelectorsTest(unittest.TestCase):
     def test_error_patterns_present(self):
         import json
@@ -203,6 +262,13 @@ class SelectorsTest(unittest.TestCase):
         self.assertIn("Something went wrong", sel["error_patterns"])
         self.assertEqual(len(sel["error_patterns"]), 9)
         self.assertNotIn("Rất tiếc", sel["error_patterns"])
+
+    def test_notice_and_limit_keys_present(self):
+        import json
+        sel = json.loads((Path(__file__).resolve().parents[1] / "selectors.json").read_text(encoding="utf-8"))
+        self.assertEqual(sel["notice"], ["[data-testid=lastChatMessage] [role=article]"])
+        self.assertEqual(sel["notice_content"], [".fai-CopilotMessage__content"])
+        self.assertEqual(len(sel["limit_patterns"]), 5)
 
 
 if __name__ == "__main__":

@@ -150,6 +150,7 @@ async (name) => {
     }
   }
   if (!opt) { await closeAll(); return {ok: false, error: 'model not found', available: [...seen]}; }
+  if (opt.getAttribute('aria-disabled') === 'true') { await closeAll(); return {ok: false, error: 'disabled', model: current()}; }
   opt.click();
   for (let i = 0; i < 20 && norm(current()) !== want; i++) await sleep(100);
   await closeAll();
@@ -162,9 +163,10 @@ ANY_VISIBLE_JS = r"""
 (sels) => sels.some(s => [...document.querySelectorAll(s)].some(e => e.offsetParent !== null))
 """
 
-# One round trip per poll: newest reply, whether Copilot is still writing, number of Copy buttons.
+# One round trip per poll: newest reply, whether Copilot is still writing, number of Copy buttons,
+# and the text of a notice card (or null).
 STATE_JS = r"""
-([respSels, stopSels, copySels]) => {
+([respSels, stopSels, copySels, noticeSels, noticeContentSels]) => {
   let reply = null;
   for (const s of respSels) {
     const all = document.querySelectorAll(s);
@@ -177,7 +179,20 @@ STATE_JS = r"""
   const stop = stopSels.some(s => [...document.querySelectorAll(s)].some(e => e.offsetParent !== null));
   let copies = 0;
   for (const s of copySels) { copies = document.querySelectorAll(s).length; if (copies) break; }
-  return {reply, stop, copies};
+  // a notice card (e.g. "used your priority access ...") is a Copilot message without a markdown reply
+  let notice = null;
+  let card = null;
+  for (const s of (noticeSels || [])) {
+    const all = document.querySelectorAll(s);
+    if (all.length) card = all[all.length - 1];
+  }
+  if (card && card.classList.contains('fai-CopilotMessage') && !respSels.some(s => card.querySelector(s))) {
+    let content = null;
+    for (const s of (noticeContentSels || [])) { content = card.querySelector(s); if (content) break; }
+    notice = content ? content.innerText.trim()
+                     : card.innerText.replace(/^\s*Copilot said:\s*\n?/i, '').trim();
+  }
+  return {reply, stop, copies, notice};
 }
 """
 

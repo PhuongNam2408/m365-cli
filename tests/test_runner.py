@@ -103,6 +103,82 @@ class FakeBackend:
         return self.replies.pop(0)
 
 
+class ScriptedBackend(FakeBackend):
+    """replies may be exceptions (raised) or strings; counts new_chat calls."""
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.chats = 0
+
+    def new_chat(self):
+        self.chats += 1
+
+    def use_next_model(self):
+        return None
+
+    def send(self, text, progress=None):
+        r = self.replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+class RunJobResilience(unittest.TestCase):
+    def run_job(self, backend, n_requests):
+        from copilot_cli.backends.base import BackendError  # noqa: F401
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src_ws"
+            src.mkdir()
+            jf = tmp / "j.json"
+            jf.write_text(json.dumps({"id": "j", "workspace": str(src),
+                                      "requests": [f"yc{i}" for i in range(n_requests)]}), encoding="utf-8")
+            old_runs = runner.RUNS
+            runner.RUNS = tmp / "runs"
+            import copilot_cli.main as main_mod
+            old_mb = main_mod.make_backend
+            main_mod.make_backend = lambda cfg, args: backend
+            try:
+                rc = runner.run_job(str(jf))
+            finally:
+                runner.RUNS = old_runs
+                main_mod.make_backend = old_mb
+            return rc, json.loads((tmp / "runs" / "j" / "result.json").read_text(encoding="utf-8"))
+
+    def test_backend_error_does_not_abandon_job(self):
+        from copilot_cli.backends.base import BackendError
+        be = ScriptedBackend([BackendError("boom"), "một", "hai"])
+        rc, res = self.run_job(be, 3)
+        self.assertEqual(rc, 0)
+        self.assertIsNone(res["error"])
+        self.assertEqual([r["answer"] for r in res["requests"]], ["", "một", "hai"])
+        self.assertIn("boom", res["requests"][0]["error"])
+        self.assertEqual(be.chats, 2)        # initial + after the failed request
+        self.assertEqual(res["requests"][1]["model"], "Fake")
+
+    def test_two_consecutive_backend_errors_stop_job(self):
+        from copilot_cli.backends.base import BackendError
+        be = ScriptedBackend([BackendError("a"), BackendError("b"), "ba"])
+        rc, res = self.run_job(be, 3)
+        self.assertEqual(rc, 1)
+        self.assertEqual(res["error"], "dừng: 2 yêu cầu liên tiếp lỗi backend")
+        self.assertEqual(len(res["requests"]), 2)
+
+    def test_error_streak_resets_after_success(self):
+        from copilot_cli.backends.base import BackendError
+        be = ScriptedBackend([BackendError("a"), "ok", BackendError("b"), "ok2"])
+        rc, res = self.run_job(be, 4)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(res["requests"]), 4)
+
+    def test_model_limit_stops_job_immediately(self):
+        from copilot_cli.backends.base import ModelLimitError
+        be = ScriptedBackend([ModelLimitError("Model đã hết lượt: hết"), "never"])
+        rc, res = self.run_job(be, 3)
+        self.assertEqual(rc, 1)
+        self.assertIn("Model đã hết lượt", res["error"])
+        self.assertEqual(len(res["requests"]), 1)
+
+
 class RunJob(unittest.TestCase):
     def test_job_runs_on_copy_logs_and_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .backends.base import Backend, BackendError
+from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT,
                        format_result, parse_reply)
@@ -283,9 +283,22 @@ class Agent:
         self._docs_pending = False
         self.started = True
         format_retries = 0
+        steps = switches = 0
         try:
-            for _ in range(self.max_steps):
-                reply = self._send(msg, stat)
+            while steps < self.max_steps:
+                try:
+                    reply = self._send(msg, stat)
+                except ModelLimitError as ex:
+                    new = self.backend.use_next_model()
+                    if new is None or switches >= 3:
+                        raise
+                    switches += 1
+                    self.ui.status(f"{ex}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
+                    self.compact()      # the summary request fails in the exhausted chat -> automatic summary
+                    msg = self._first_message(request)
+                    self.started = True
+                    continue            # a model switch does not use up a step
+                steps += 1
                 parsed = parse_reply(reply)
                 stat.turns[-1].tools = len(parsed.calls)
                 if not parsed.calls:

@@ -20,7 +20,9 @@
   Send / Stop generating buttons, streamed replies in [data-testid=markdown-reply],
   virtualised code blocks (only the first 30 lines in the DOM) and a Copy button that
   writes the raw reply with navigator.clipboard.write.
-  Test hooks: window.MOCK = {thinkMs, chunkMs, chunkChars, collapseWhitespace, brain(text, history)}.
+  Test hooks: window.MOCK = {thinkMs, chunkMs, chunkChars, collapseWhitespace, brain(text, history)};
+  window.mockNextNotice = "text" makes the next reply a notice card (no markdown-reply, no Stop button, no Copy);
+  window.mockDisabled = ["Opus 5.5"] renders those model options with aria-disabled="true" and ignores clicks.
 -->
 <div>
   <button id="modelBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Auto, Model Selector">Auto</button>
@@ -52,7 +54,9 @@ function radio(name) {
   d.setAttribute('role', 'menuitemradio');
   d.setAttribute('aria-checked', String(name === current));
   d.innerHTML = '<span><div>' + name + '</div></span>';
-  d.onclick = () => { current = name; btn.textContent = name; btn.setAttribute('aria-label', name + ', Model Selector'); closeMenus(); };
+  const disabled = (window.mockDisabled || []).includes(name);
+  if (disabled) d.setAttribute('aria-disabled', 'true');
+  d.onclick = () => { if (disabled) return; current = name; btn.textContent = name; btn.setAttribute('aria-label', name + ', Model Selector'); closeMenus(); };
   return d;
 }
 btn.onclick = () => {
@@ -141,6 +145,21 @@ document.getElementById('send').onclick = async () => {
   stop.onclick = () => { stopRequested = true; MOCK.stopClicks++; };
   document.getElementById('stopHost').appendChild(stop);
 
+  document.querySelectorAll('[data-testid=lastChatMessage]').forEach(n => n.remove());
+  if (window.mockNextNotice) {   // notice card, like the real page: no markdown-reply, no Stop, no Copy
+    const notice = window.mockNextNotice; window.mockNextNotice = null;
+    await sleep(MOCK.thinkMs);
+    stop.remove();
+    const last = document.createElement('div'); last.setAttribute('data-testid', 'lastChatMessage');
+    const art = document.createElement('div'); art.setAttribute('role', 'article'); art.className = 'fai-CopilotMessage';
+    const content = document.createElement('div'); content.className = 'fai-CopilotMessage__content';
+    content.textContent = notice;
+    const fb = document.createElement('button'); fb.textContent = 'Share feedback';
+    const retry = document.createElement('button'); retry.textContent = 'Try again';
+    art.appendChild(content); art.appendChild(fb); art.appendChild(retry);
+    last.appendChild(art); document.getElementById('list').appendChild(last);
+    return;
+  }
   let reply = await MOCK.brain(text, MOCK.history);
   await sleep(MOCK.thinkMs);
   if (reply === null) return;   // simulate "never answers"

@@ -232,7 +232,7 @@ def _copy_workspace(src: Path, dst: Path, exclude) -> None:
 
 def run_job(job_file: str) -> int:
     from .agent import Agent
-    from .backends.base import BackendError
+    from .backends.base import BackendError, ModelLimitError
     from .main import load_config, make_backend, agent_options, DEFAULT_CONFIG
     from .tools import Workspace
 
@@ -295,22 +295,40 @@ def run_job(job_file: str) -> int:
         agent.new_chat()
         result["model"] = backend.current_model
         result["model_warning"] = getattr(backend, "model_warning", None)
+        streak = 0   # consecutive requests that ended in a backend error
         for req in job["requests"]:
             t = time.time()
             ui.status(f"YÊU CẦU: {req[:300]}")
+            limit = None
             try:
                 answer = agent.ask(req)
                 err = None
+            except ModelLimitError as ex:
+                answer, err, limit = "", f"ModelLimitError: {ex}", ex
             except BackendError as ex:
                 answer, err = "", f"BackendError: {ex}"
             s = agent.stats[-1] if agent.stats else None
             result["requests"].append({
                 "request": req, "answer": answer, "error": err, "secs": round(time.time() - t, 1),
                 "turns": len(s.turns) if s else 0, "copilot_secs": round(s.copilot_secs, 1) if s else 0,
-                "format_errors": s.format_errors if s else 0, "finished": bool(s and s.finished)})
+                "format_errors": s.format_errors if s else 0, "finished": bool(s and s.finished),
+                "model": getattr(backend, "current_model", "")})
+            if limit is not None:        # every model of the chain is used up: nothing more can be done
+                result["error"] = str(limit)
+                save()
+                break
+            streak = streak + 1 if err else 0
+            if streak >= 2:
+                result["error"] = "dừng: 2 yêu cầu liên tiếp lỗi backend"
+                save()
+                break
             save()
             if err:
-                break
+                try:
+                    agent.new_chat()     # fresh chat for the next request
+                except Exception as ex:  # noqa: BLE001
+                    result["error"] = f"{type(ex).__name__}: {ex}"
+                    break
     except Exception as ex:  # noqa: BLE001 - record everything for the post-mortem
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()

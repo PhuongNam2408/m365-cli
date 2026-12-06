@@ -78,6 +78,7 @@ def make_backend(cfg: dict, args):
         channel=cfg.get("browser_channel", "msedge"),
         window=cfg.get("window", "normal"),
         account=cfg.get("account", ""),
+        fallback_models=cfg.get("model_fallbacks", []),
     )
 
 

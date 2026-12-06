@@ -26,7 +26,7 @@ except ImportError:
     HAVE_PW = False
 
 from copilot_cli.agent import Agent
-from copilot_cli.backends.base import BackendError
+from copilot_cli.backends.base import BackendError, ModelLimitError
 from copilot_cli.tools import Workspace
 
 MOCK_DIR = Path(__file__).parent / "mock_copilot"
@@ -65,15 +65,15 @@ class EdgeMockTests(unittest.TestCase):
             b.close()
         self.tmp.cleanup()
 
-    def backend(self, mock: str = "{}", model: str = "", timeout: int = 30):
+    def backend(self, mock: str = "{}", model: str = "", timeout: int = 30, fallback_models=None, pre: str = ""):
         """mock: JS object literal merged into window.MOCK (may contain a brain function)."""
         from copilot_cli.backends.edge import EdgeBackend
         b = EdgeBackend(url=self.url, profile_dir=str(Path(self.tmp.name) / f"profile{len(self.backends)}"),
                         headless=True, selectors_path=str(ROOT / "selectors.json"),
-                        reply_timeout=timeout, model=model, channel=CHANNEL)
+                        reply_timeout=timeout, model=model, channel=CHANNEL, fallback_models=fallback_models)
         self.backends.append(b)
         b.start()
-        b.ctx.add_init_script(f"window.MOCK_OVERRIDE = {mock};")
+        b.ctx.add_init_script(f"window.MOCK_OVERRIDE = {mock};" + pre)
         b.new_chat()
         return b
 
@@ -99,6 +99,50 @@ class EdgeMockTests(unittest.TestCase):
         b = self.backend(model="Sonnet 5.5")
         b.new_chat()   # page reload resets the picker to Auto, like the real site
         self.assertEqual(b.current_model, "Sonnet 5.5")
+
+    def test_disabled_model_falls_back_in_new_chat(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["Sonnet 5.5"], pre='window.mockDisabled = ["Opus 5.5"];')
+        self.assertEqual(b.current_model, "Sonnet 5.5")
+        self.assertIn("disabled", b.model_warning)
+        self.assertIn("Opus 5.5", b.model_warning)
+        self.assertIn("Sonnet 5.5", b.model_warning)
+        self.assertEqual(self.mock(b, "document.querySelectorAll('[role=menu]').length"), 0)
+
+    def test_disabled_model_without_fallback_uses_default(self):
+        b = self.backend(model="Opus 5.5", pre='window.mockDisabled = ["Opus 5.5"];')
+        self.assertEqual(b.current_model, "")
+        self.assertIn("mặc định", b.model_warning)
+
+    def test_use_next_model_walks_chain(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
+        self.assertEqual(b.use_next_model(), "Sonnet 5.5")
+        b.new_chat()
+        self.assertEqual(b.current_model, "Sonnet 5.5")
+        self.assertEqual(b.use_next_model(), "GPT-6")
+        self.assertIsNone(b.use_next_model())
+
+    # ------------------------------------------------------------------ notice cards
+    def test_notice_card_is_returned_quickly(self):
+        b = self.backend(timeout=60, pre='window.mockNextNotice = "Hôm nay hết hạn mức tin nhắn, thử lại sau.";')
+        t = time.time()
+        self.assertEqual(b.send("hi"), "Hôm nay hết hạn mức tin nhắn, thử lại sau.")
+        self.assertLess(time.time() - t, 15)
+        self.assertEqual(b.send("tiếp"), "ECHO:\ntiếp")   # chat continues after the notice
+
+    def test_limit_notice_raises_model_limit_error(self):
+        b = self.backend(timeout=60, pre='window.mockNextNotice = "You\'ve used your available priority access '
+                                         'to the Opus model for today. You can choose another available model '
+                                         'or wait until tomorrow to use the Opus model again.";')
+        t = time.time()
+        with self.assertRaises(ModelLimitError) as cm:
+            b.send("hi")
+        self.assertLess(time.time() - t, 15)
+        self.assertIn("Model đã hết lượt", str(cm.exception))
+
+    def test_reply_streaming_longer_than_timeout_is_not_cut(self):
+        text = "x" * 60
+        b = self.backend("{chunkChars: 4, chunkMs: 250, brain: () => 'x'.repeat(60)}", timeout=3)
+        self.assertEqual(b.send("hi"), text)   # takes ~4 s > reply_timeout, but keeps growing
 
     # ------------------------------------------------------------------ send / receive
     def test_multiline_roundtrip(self):

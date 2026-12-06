@@ -18,6 +18,19 @@
     "[data-testid='markdown-reply']",
     "[data-testid='chat-response-message']"
   ],
+  "notice": [
+    "[data-testid=lastChatMessage] [role=article]"
+  ],
+  "notice_content": [
+    ".fai-CopilotMessage__content"
+  ],
+  "limit_patterns": [
+    "used your available priority access",
+    "priority access to the",
+    "wait until tomorrow to use",
+    "đã dùng hết lượt",
+    "quyền truy cập ưu tiên"
+  ],
   "copy_button": [
     "[data-testid='CopyButtonTestId']"
   ],

@@ -8,6 +8,10 @@ class BackendError(Exception):
     pass
 
 
+class ModelLimitError(BackendError):
+    """The selected model has run out of its quota (Copilot answers with a notice card)."""
+
+
 @dataclass
 class Progress:
     stage: str        # "waiting" (no reply yet) | "writing" (reply growing) | "copying"
@@ -19,7 +23,7 @@ class Backend:
     #: rough limit of characters per message; the agent truncates above it
     max_message_chars: int = 15000
     #: name of the active model, if the backend knows it
-    current_model = None
+    current_model = ""
 
     def start(self) -> None:
         """Open connections / browser. Called once."""
@@ -35,6 +39,10 @@ class Backend:
 
     def set_model(self, name: str) -> str:
         raise BackendError("Backend này không hỗ trợ đổi model.")
+
+    def use_next_model(self):
+        """Switch to the next fallback model for the next new_chat(); None when there is none."""
+        return None
 
     def stop(self) -> None:
         """Interrupt the reply being generated, if any."""

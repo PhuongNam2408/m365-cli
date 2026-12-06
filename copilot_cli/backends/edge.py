@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import page_js as js
-from .base import Backend, BackendError, Progress
+from .base import Backend, BackendError, ModelLimitError, Progress
 
 # keep the page running at full speed even when the window is minimised or covered
 BROWSER_ARGS = [
@@ -28,11 +28,15 @@ BROWSER_ARGS = [
 ]
 
 
+class _ModelDisabled(BackendError):
+    """The model's menu item exists but is disabled (quota used up)."""
+
+
 class EdgeBackend(Backend):
     def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
                  reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
                  model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
-                 account: str = ""):
+                 account: str = "", fallback_models: list | None = None):
         self.url = url
         self.profile_dir = profile_dir
         self.headless = headless
@@ -42,10 +46,13 @@ class EdgeBackend(Backend):
         self.stable_secs = stable_secs
         self.poll = poll_secs
         self.model = model
+        self.fallback_models = [m for m in (fallback_models or []) if m]
+        self._chain = [model] + self.fallback_models
+        self._chain_pos = 0
         self.account = account
         self.channel = channel
         self.window = window
-        self.current_model = None
+        self.current_model = ""
         self._pw = None
         self.ctx = None
         self.page = None
@@ -198,18 +205,40 @@ class EdgeBackend(Backend):
                 steps = "; ".join(getattr(self, "login_log", []) or []) or "không có bước nào"
                 raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: copilot.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
-        self.current_model = None
+        self.current_model = ""
         self.model_warning = None
         if self.model:
-            try:
-                self.set_model(self.model)
-            except BackendError as ex:
-                # keep working with Copilot's default model rather than failing the whole session
-                self.model_warning = str(ex)
+            wanted = self.model
+            while True:
+                try:
+                    self.set_model(self.model)
+                    if self.model != wanted:
+                        self.model_warning = f"Model {wanted} không dùng được (disabled); dùng {self.current_model}"
+                    break
+                except _ModelDisabled:
+                    nxt = self.use_next_model()
+                    if not nxt:   # chain exhausted (or it reaches the page default)
+                        self.model_warning = f"Model {wanted} không dùng được (disabled); dùng mặc định"
+                        break
+                except BackendError as ex:
+                    # keep working with Copilot's default model rather than failing the whole session
+                    self.model_warning = str(ex)
+                    break
+
+    def use_next_model(self):
+        """Make the next name of [model] + fallback_models the model of the next new_chat().
+        Returns it, or None when the chain is exhausted."""
+        if self._chain_pos + 1 >= len(self._chain):
+            return None
+        self._chain_pos += 1
+        self.model = self._chain[self._chain_pos]
+        return self.model
 
     def set_model(self, name: str) -> str:
         """Select a model by its menu name (e.g. 'Opus 5.5'). Returns the model now active."""
         res = self.page.evaluate(js.SELECT_MODEL_JS, name)
+        if res and res.get("error") == "disabled":
+            raise _ModelDisabled(f"Model '{name}' đang bị khóa (disabled).")
         if not res or not res.get("ok"):
             self.debug_dump("set_model")
             detail = ""
@@ -219,6 +248,8 @@ class EdgeBackend(Backend):
                 detail = f" ({res['error']}; nút menu thấy được: {res.get('buttons')}; lang={res.get('lang')})"
             raise BackendError(f"Không chọn được model '{name}'.{detail}")
         self.model = name
+        if name in self._chain:
+            self._chain_pos = self._chain.index(name)
         self.current_model = res.get("model")
         return self.current_model
 
@@ -262,6 +293,7 @@ class EdgeBackend(Backend):
         st0 = self._state()
         before_id = st0["reply"]["id"] if st0["reply"] else None
         before_copies = st0["copies"]
+        before_notice = st0.get("notice")
 
         n = self.page.evaluate(js.PASTE_JS, [sel, text])
         if n is None or n < min(len(text.strip()), 10) // 2:
@@ -275,18 +307,32 @@ class EdgeBackend(Backend):
             self.page.locator(btn).first.click()
         else:
             self.page.locator(sel).first.press("Enter")
-        return self._wait_reply(before_id, progress, before_copies)
+        reply = self._wait_reply(before_id, progress, before_copies, before_notice)
+        self._check_limit(reply)
+        return reply
+
+    def _check_limit(self, reply: str) -> None:
+        """A short reply that says the model's quota is used up -> ModelLimitError."""
+        if len(reply) > 600 or "[[TOOL" in reply:
+            return
+        low = reply.lower()
+        if any(p.lower() in low for p in self.sel.get("limit_patterns", []) if p):
+            raise ModelLimitError("Model đã hết lượt: " + reply.strip()[:200])
 
     def _state(self):
         try:
             return self.page.evaluate(js.STATE_JS, [self.sel["response"], self.sel["stop_button"],
-                                                    self.sel.get("copy_button", [])])
+                                                    self.sel.get("copy_button", []),
+                                                    self.sel.get("notice", []),
+                                                    self.sel.get("notice_content", [])])
         except Exception:  # noqa: BLE001 - page re-rendering
-            return {"reply": None, "stop": False, "copies": 0}
+            return {"reply": None, "stop": False, "copies": 0, "notice": None}
 
-    def _wait_reply(self, before_id, progress=None, before_copies: int = 0) -> str:
+    def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None) -> str:
         t0 = time.time()
         deadline = t0 + self.reply_timeout
+        hard_cap = t0 + 3 * self.reply_timeout
+        notice_since = None
         tick = lambda stage, chars: progress and progress(Progress(stage, time.time() - t0, chars))
         # 1) wait for a new reply element
         while True:
@@ -297,6 +343,14 @@ class EdgeBackend(Backend):
                     raise KeyboardInterrupt
             if st["reply"] and st["reply"]["id"] != before_id:
                 break
+            # a notice card instead of a reply (no markdown, no Stop button): take it once it is steady
+            n = st.get("notice")
+            if n and n != before_notice and not st["stop"]:
+                notice_since = notice_since or time.time()
+                if time.time() - notice_since >= 2.0:
+                    return n
+            else:
+                notice_since = None
             if time.time() > deadline:
                 self.debug_dump("no_reply")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
@@ -305,6 +359,8 @@ class EdgeBackend(Backend):
         # 2) wait until it is finished: Stop button gone and either a new Copy button appeared
         #    (the page adds it when the reply is complete) or the text stayed unchanged for a while
         text, since, saw_stop = st["reply"]["text"], time.time(), st["stop"]
+        # the deadline is an inactivity deadline: it moves while the text keeps growing (up to the hard cap)
+        deadline = min(max(deadline, since + self.reply_timeout), hard_cap)
         while True:
             if self._stop_requested:
                 self._click_stop()
@@ -312,7 +368,10 @@ class EdgeBackend(Backend):
                     raise KeyboardInterrupt
             if time.time() > deadline:
                 if text.strip():
+                    if deadline >= hard_cap:
+                        self.debug_dump("hard_cap")
                     break
+                self.debug_dump("no_text")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ).")
             time.sleep(self.poll)
             st = self._state()
@@ -321,6 +380,7 @@ class EdgeBackend(Backend):
             tick("writing", len(cur["text"]))
             if cur["text"] != text:
                 text, since = cur["text"], time.time()
+                deadline = min(max(deadline, since + self.reply_timeout), hard_cap)
                 continue
             if st["stop"] or not text.strip():
                 continue
