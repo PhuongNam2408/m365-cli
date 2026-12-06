@@ -40,7 +40,10 @@ ALLOWED = {
 DENY_PATTERNS = [r"\$\(", r"`", r"(?i)\binvoke-expression\b", r"(?i)\biex\b", r"(?i)remove-item",
                  r"(?i)\brm\b", r"(?i)\bdel\b", r"(?i)\brmdir\b", r"(?i)\bformat\b\s+[a-z]:",
                  r"(?i)invoke-webrequest", r"(?i)\bcurl\b", r"(?i)\bwget\b", r"(?i)start-process",
-                 r"(?i)\bshutdown\b", r"(?i)\breg\b\s", r"(?i)set-executionpolicy", r"(?i)\s-e\s+(rm|remove)"]
+                 r"(?i)\bshutdown\b", r"(?i)\breg\b\s", r"(?i)set-executionpolicy", r"(?i)\s-e\s+(rm|remove)",
+                 r"\{",                      # script blocks / calculated properties can run arbitrary code
+                 r"\)\s*\.\s*[A-Za-z_]\w*\s*\(",   # method call on a parenthesised result: ).Delete(
+                 r"\]::"]                    # static .NET call: [IO.File]::Delete
 
 
 def check_command(command: str, workspace: Path) -> str | None:

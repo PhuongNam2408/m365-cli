@@ -39,7 +39,11 @@ class CommandGuard(unittest.TestCase):
         self.allowed("(Get-Content a.txt | Measure-Object -Line).Lines")
         self.allowed("@(Get-ChildItem src)")
         self.allowed("((Get-Content a.txt))")
-        self.blocked("Get-Content a | ForEach-Object { $_ }")
+        self.allowed("cmake --build build -- -j 1")
+        for cmd in ["Get-Content a | ForEach-Object { $_ }", "(Get-ChildItem x).ForEach({ $_ })",
+                    "(Get-Item a).Delete()", "Get-Content a | Select-Object @{n='x';e={1}}",
+                    "[IO.File]::Delete('a')", "(Get-Content a).Where({$_})"]:
+            self.blocked(cmd)
 
     def test_dangerous_commands_blocked(self):
         for cmd in ["Remove-Item -Recurse C:\\Users", "rm -rf /", "del /s *.c", "python -c \"import os\"",
