@@ -61,8 +61,10 @@ class IndexStats:
 # ---------------------------------------------------------------- extraction
 
 _VOID = {"br", "img", "hr", "meta", "link", "input", "col", "wbr", "area", "base", "source", "track", "embed"}
-_SKIP_TAGS = {"script", "style", "nav", "footer", "aside", "head", "noscript", "svg", "button", "select", "form", "template"}
-_SKIP_CLASSES = {"complementary", "headerlink", "sphinxsidebar", "col-md-3", "toctree-wrapper", "related", "sidebar"}
+_SKIP_TAGS = {"script", "style", "nav", "footer", "aside", "header", "head", "noscript", "svg", "button", "select", "form", "template"}
+_SKIP_CLASSES = {"complementary", "col-md-3", "toctree-wrapper", "related"}  # khớp chính xác
+_SKIP_CLASS_PARTS = ("sidebar", "headerlink", "navbar")  # khớp chuỗi con
+_SEP_TAGS = {"td", "th", "label", "option"}  # ngăn cách bằng khoảng trắng
 _BLOCK = {"p", "div", "li", "ul", "ol", "tr", "table", "dt", "dd", "dl", "section", "article", "blockquote",
           "h1", "h2", "h3", "h4", "h5", "h6", "br", "hr", "header", "figure", "figcaption", "caption", "details", "summary"}
 _HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
@@ -135,6 +137,7 @@ class _HTMLExtractor(HTMLParser):
         a = dict(attrs)
         classes = set((a.get("class") or "").split())
         skip = (tag in _SKIP_TAGS or bool(classes & _SKIP_CLASSES)
+                or any(part in c for c in classes for part in _SKIP_CLASS_PARTS)
                 or a.get("role") in ("complementary", "navigation"))
         main = tag == "main" or a.get("role") == "main"
         self.stack.append((tag, skip, main))
@@ -146,6 +149,8 @@ class _HTMLExtractor(HTMLParser):
             return
         if tag in _BLOCK:
             self._flush_line()
+        elif tag in _SEP_TAGS and self.pre is None:
+            self.line.append(" ")
         if tag == "pre":
             self.pre = []
         if tag in _HEADINGS:
@@ -175,6 +180,8 @@ class _HTMLExtractor(HTMLParser):
                     self.head_level, self.head_buf = 0, []
                 elif t in _BLOCK:
                     self._flush_line()
+                elif t in _SEP_TAGS and self.pre is None:
+                    self.line.append(" ")
             if skip:
                 self.skip_depth -= 1
             if main:
@@ -469,18 +476,24 @@ class DocIndex:
         key = hashlib.sha1(str(self.root.resolve()).encode("utf-8", "replace")).hexdigest()
         return self.cache_dir / ("%s.pkl" % key)
 
-    def _manifest(self, files: List[Path]) -> Dict[str, Tuple[int, int]]:
-        m = {}
+    def _manifest(self, files: List[Path]) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+        m: Dict[str, Tuple[int, int]] = {}
+        bad: List[str] = []
         for f in files:
-            st = f.stat()
+            try:
+                st = f.stat()
+            except OSError as e:
+                bad.append("%s (không đọc được: %s)" % (self._rel(f), e.strerror or e.__class__.__name__))
+                continue
             m[self._rel(f)] = (st.st_mtime_ns, st.st_size)
-        return m
+        return m, bad
 
     # -- build
     def build(self, progress: Optional[Callable[[int, int, str], None]] = None) -> IndexStats:
         t0 = time.time()
         files = self._list_files()
-        manifest = self._manifest(files)
+        manifest, bad = self._manifest(files)
+        files_ok = [f for f in files if self._rel(f) in manifest]
         params = (CACHE_VERSION, self.max_file_chars, self.chunk_chars)
         cp = self._cache_path()
         if cp and cp.is_file():
@@ -494,28 +507,25 @@ class DocIndex:
             except Exception:
                 pass  # cache hỏng -> dựng lại
 
-        skipped: List[str] = []
+        skipped: List[str] = list(bad)
         per_file: List[Tuple[str, List[_Chunk], int]] = []
-        for n, f in enumerate(files, 1):
+        for n, f in enumerate(files_ok, 1):
             rel = self._rel(f)
             if progress:
-                progress(n, len(files), rel)
+                progress(n, len(files_ok), rel)
             try:
                 size = manifest[rel][1]
                 ext = f.suffix.lower()
                 if ext in (".md", ".markdown", ".rst", ".txt") and size > self.max_file_chars * 4:
-                    raise DocError("quá lớn")
+                    raise DocError("quá lớn: %d byte" % size)
                 if ext in (".html", ".htm") and size > self.max_file_chars * 10:
-                    raise DocError("quá lớn")
+                    raise DocError("quá lớn: %d byte" % size)
                 sections = extract_sections(f)
                 total = sum(len(s.text) for s in sections)
                 if total > self.max_file_chars:
-                    raise DocError("quá lớn")
-            except DocError:
-                skipped.append(rel)
-                continue
-            except Exception:
-                skipped.append(rel)
+                    raise DocError("quá lớn: %d ký tự văn bản" % total)
+            except Exception as e:  # DocError hoặc lỗi bất ngờ: bỏ qua file, không dừng cả bộ
+                skipped.append("%s (%s)" % (rel, e))
                 continue
             chunks = [_Chunk(self._source(rel), s.heading, c)
                       for s in sections for c in chunk_text(s.text, self.chunk_chars)]
@@ -597,8 +607,10 @@ class DocIndex:
 
     def read(self, chunk_id: str, neighbors: int = 0) -> str:
         try:
-            i = int(str(chunk_id).split(":")[-1])
-            if not 0 <= i < len(self.chunks):
+            if not str(chunk_id).isdigit():
+                raise ValueError
+            i = int(str(chunk_id))
+            if i >= len(self.chunks):
                 raise ValueError
         except ValueError:
             raise DocError("Không có đoạn tài liệu với id '%s'." % chunk_id)

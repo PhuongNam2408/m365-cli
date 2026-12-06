@@ -54,6 +54,27 @@ class TestExtract(Base):
         self.assertIn("Intro text.", secs[0].text)
         self.assertIn("line1\n  line2\nline3", secs[1].text)
 
+    def test_html_table_cells_separate(self):
+        p = self.write("t.html", page(
+            "<h1>T</h1><table><tr><th>Name</th><th>Value</th></tr>"
+            "<tr><td>alphakey</td><td>betaval</td></tr></table>"))
+        text = extract_sections(p)[0].text
+        self.assertNotIn("NameValue", text)
+        self.assertNotIn("alphakeybetaval", text)
+        self.assertEqual(docs.tokenize(text).count("alphakey"), 1)
+        self.assertEqual(docs.tokenize(text).count("betaval"), 1)
+
+    def test_html_skips_header_navbar_sidebar(self):
+        body = ('<header>HEADER-TEXT</header><div class="navbar-top">NAVBAR-TEXT</div>'
+                '<div class="bs-sidebar">BSSIDE-TEXT</div><div class="related">REL-TEXT</div>'
+                '<h1>Real</h1><p>real content</p>')
+        p = self.write("s.html", "<html><body>%s</body></html>" % body)
+        secs = extract_sections(p)
+        text = "\n".join(s.text for s in secs)
+        self.assertIn("real content", text)
+        for junk in ("HEADER-TEXT", "NAVBAR-TEXT", "BSSIDE-TEXT", "REL-TEXT"):
+            self.assertNotIn(junk, text)
+
     def test_markdown_and_txt(self):
         md = self.write("a.md", "# Top\nhello\n\n## Part\n```\n# not heading\n```\nbody\n")
         secs = extract_sections(md)
@@ -95,22 +116,28 @@ class TestExtract(Base):
                 extract_sections(pdf)
             self.assertIn("pypdf", str(cm.exception))
             st = DocIndex(self.root).build()
-        self.assertEqual(st.skipped, ["m.pdf"])
+        self.assertEqual(len(st.skipped), 1)
+        self.assertTrue(st.skipped[0].startswith("m.pdf ("), st.skipped)
+        self.assertIn("pypdf", st.skipped[0])
         self.assertEqual(st.files, 1)
         self.assertGreater(st.chunks, 0)
 
 
 class TestIndex(Base):
     def test_chunking_limits(self):
-        paras = ["word%d " % i * 40 for i in range(20)]  # ~ 250 chars per paragraph
-        self.write("big.md", "# Big\n" + "\n\n".join(paras)[:5000])
+        paras = ["para%d " % i * 40 for i in range(20)]  # unique ~250-char paragraphs
+        paras = [p.strip() for p in paras]
+        self.write("big.md", "# Big\n" + "\n\n".join(paras))
         idx = DocIndex(self.root)
         idx.build()
-        sizes = [len(c.text) for c in idx.chunks]
-        self.assertGreater(len(sizes), 2)
-        self.assertTrue(all(s <= 1800 for s in sizes), sizes)
-        for c in idx.chunks[:-1]:  # cắt ở ranh giới đoạn, không giữa từ
-            self.assertTrue(c.text.rstrip().endswith("word%d" % int(c.text.rstrip().rsplit("word", 1)[1])))
+        self.assertGreater(len(idx.chunks), 2)
+        seen = []
+        for c in idx.chunks:
+            self.assertLessEqual(len(c.text), 1800)
+            for part in c.text.split("\n\n"):
+                self.assertIn(part, paras)  # cut only at paragraph boundaries
+                seen.append(part)
+        self.assertEqual(seen, paras)
 
     def test_chunking_splits_giant_paragraph(self):
         self.write("g.txt", "x" * 100 + (" abc" * 1000))
@@ -132,10 +159,29 @@ class TestIndex(Base):
 
     def test_skip_huge_file(self):
         self.write("small.md", "# S\nhello world")
-        self.write("huge.md", "# H\n" + "lorem ipsum dolor\n" * 200)
-        st = DocIndex(self.root, max_file_chars=500).build()
-        self.assertEqual(st.skipped, ["huge.md"])
+        # raw 2x max: passes the raw-size pre-guard, caught by the extracted-text check
+        self.write("text_huge.md", "# H\n" + "lorem ipsum dolor\n" * 60)
+        # raw > 4x max: caught by the pre-guard before extraction
+        self.write("raw_huge.md", "# R\n" + "lorem ipsum dolor\n" * 200)
+        real = docs.extract_sections
+        with mock.patch.object(docs, "extract_sections", side_effect=real) as m:
+            st = DocIndex(self.root, max_file_chars=500).build()
+        extracted = [c.args[0].name for c in m.call_args_list]
+        self.assertIn("text_huge.md", extracted)
+        self.assertNotIn("raw_huge.md", extracted)
+        self.assertEqual(len(st.skipped), 2)
+        by = {s.split(" ")[0]: s for s in st.skipped}
+        self.assertIn("ký tự văn bản", by["text_huge.md"])
+        self.assertIn("byte", by["raw_huge.md"])
         self.assertEqual(st.files, 1)
+
+    def test_broken_symlink_does_not_abort(self):
+        self.write("ok.md", "# Ok\nfine text")
+        os.symlink(str(self.tmp / "nowhere.md"), str(self.tmp / "docs" / "dead.md"))
+        st = DocIndex(self.root).build()
+        self.assertEqual(st.chunks, 1)
+        self.assertEqual(len(st.skipped), 1)
+        self.assertTrue(st.skipped[0].startswith("dead.md ("))
 
     def test_bm25_ranks_identifier(self):
         self.write("opts.md", "# Options\n\n## -remove-volatile\nThe -remove-volatile option removes the volatile qualifier.\n")
@@ -182,6 +228,10 @@ class TestIndex(Base):
             idx.read("9999")
         with self.assertRaises(DocError):
             idx.read("abc")
+        with self.assertRaises(DocError):
+            idx.read("0:1")
+        with self.assertRaises(DocError):
+            idx.read("-1")
 
     def test_cache_reused_and_invalidated(self):
         a = self.write("a.md", "# A\nalpha text")
@@ -233,8 +283,6 @@ class TestReal(unittest.TestCase):
             idx = DocIndex(str(REAL), cache)
             st = idx.build()
             self.assertLess(time.time() - t0, 60)
-            print("\nTIS build: %.1fs, %d files, %d chunks, %d chars, %d skipped"
-                  % (st.secs, st.files, st.chunks, st.chars, len(st.skipped)))
             t1 = time.time()
             hits = idx.search("volatile variables", k=10)
             self.assertLess(time.time() - t1, 0.5)
