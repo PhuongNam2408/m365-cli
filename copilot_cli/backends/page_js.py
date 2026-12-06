@@ -43,6 +43,14 @@ async ([sel, text]) => {
 }
 """
 
+# Length of the text in the input box (zero-width characters removed, trimmed).
+INPUT_LEN_JS = r"""
+(sel) => {
+  const el = document.querySelector(sel);
+  return el ? el.innerText.replace(/[\u200b\u200c]/g, '').trim().length : -1;
+}
+"""
+
 # Clear the input box.
 CLEAR_JS = r"""
 async (sel) => {
@@ -167,7 +175,7 @@ STATE_JS = r"""
   }
   let reply = null;
   for (const s of respSels) {
-    const all = document.querySelectorAll(s);
+    const all = [...document.querySelectorAll(s)].filter(e => e.innerText.trim());   // empty placeholders are no reply
     if (all.length) {
       const el = all[all.length - 1];
       reply = {id: el.getAttribute('data-message-id'), text: el.innerText};   // id: real id or null
@@ -184,7 +192,7 @@ STATE_JS = r"""
     const all = document.querySelectorAll(s);
     if (all.length) card = all[all.length - 1];
   }
-  if (card && card.classList.contains('fai-CopilotMessage') && !respSels.some(s => card.querySelector(s))) {
+  if (card && card.classList.contains('fai-CopilotMessage') && !respSels.some(s => [...card.querySelectorAll(s)].some(e => e.innerText.trim()))) {
     let content = null;
     for (const s of (noticeContentSels || [])) { content = card.querySelector(s); if (content) break; }
     notice = content ? content.innerText.trim()

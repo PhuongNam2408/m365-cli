@@ -22,6 +22,7 @@
   writes the raw reply with navigator.clipboard.write.
   Test hooks: window.MOCK = {thinkMs, chunkMs, chunkChars, collapseWhitespace, brain(text, history)};
   window.mockNextNotice = "text" makes the next reply a notice card (no markdown-reply, no Stop button, no Copy);
+  MOCK.sendIgnore = true (ignore every Send click) or N (ignore the first N clicks).
   window.mockDisabled = ["Opus 5.5"] renders those model options with aria-disabled="true" and ignores clicks.
 -->
 <div>
@@ -150,6 +151,8 @@ function renderReply(el, raw) {
   });
 }
 document.getElementById('send').onclick = async () => {
+  if (document.getElementById('stopHost').children.length) return;   // busy: the real Send button is replaced by Stop
+  if (MOCK.sendIgnore) { MOCK.sendIgnore = MOCK.sendIgnore === true ? true : MOCK.sendIgnore - 1; return; }   // hook: click ignored
   let text = editorText().replace(/\s+$/, '');
   if (!text.trim()) return;
   setEditorText('');
@@ -180,6 +183,9 @@ document.getElementById('send').onclick = async () => {
     content.textContent = notice;
     const fb = document.createElement('button'); fb.textContent = 'Share feedback';
     const retry = document.createElement('button'); retry.textContent = 'Try again';
+    if (window.mockNoticeEmptyMd) {   // the live quota card holds an EMPTY markdown-reply placeholder
+      const em = document.createElement('div'); em.setAttribute('data-testid', 'markdown-reply'); art.appendChild(em);
+    }
     art.appendChild(content); art.appendChild(fb); art.appendChild(retry);
     last.appendChild(art); document.getElementById('list').appendChild(last);
     return;

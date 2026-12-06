@@ -214,5 +214,84 @@ class RunJob(unittest.TestCase):
             self.assertIn("Lệnh bị chặn", json.loads(lines[2])["sent"])
 
 
+class CancelAndReload(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_runs = runner.RUNS
+        runner.RUNS = Path(self.tmp.name) / "runs"
+        (runner.RUNS / "cancel").mkdir(parents=True)
+
+    def tearDown(self):
+        runner.RUNS = self.old_runs
+        self.tmp.cleanup()
+
+    def test_daemon_cancels_child_via_cancel_file(self):
+        import threading
+        import time
+        cf = runner.RUNS / "cancel" / "jx"
+        threading.Timer(1.0, cf.write_text, args=("",)).start()
+        t = time.time()
+        with open(Path(self.tmp.name) / "log", "w") as log:
+            rc = runner.run_job_process([sys.executable, "-c", "import time; time.sleep(60)"], "jx", 600, log, poll=0.3)
+        self.assertEqual(rc, "cancelled")
+        self.assertLess(time.time() - t, 12)
+        self.assertFalse(cf.exists())
+
+    def test_cancel_all_keeps_file_and_timeout_still_works(self):
+        (runner.RUNS / "cancel" / "ALL").write_text("")
+        with open(Path(self.tmp.name) / "log", "w") as log:
+            rc = runner.run_job_process([sys.executable, "-c", "import time; time.sleep(60)"], "jy", 600, log, poll=0.2)
+        self.assertEqual(rc, "cancelled")
+        self.assertTrue((runner.RUNS / "cancel" / "ALL").exists())
+        (runner.RUNS / "cancel" / "ALL").unlink()
+        with open(Path(self.tmp.name) / "log", "w") as log:
+            rc = runner.run_job_process([sys.executable, "-c", "import time; time.sleep(60)"], "jy", 0.5, log, poll=0.2)
+        self.assertEqual(rc, "timeout")
+
+    def test_job_cancels_itself(self):
+        import threading
+        ev = threading.Event()
+        exits = []
+
+        class Blocking(FakeBackend):
+            def send(self, text, progress=None):
+                ev.wait(20)
+                from copilot_cli.backends.base import BackendError
+                raise BackendError("unblocked")
+        tmp = Path(self.tmp.name)
+        src = tmp / "src"
+        src.mkdir()
+        jf = tmp / "j.json"
+        jf.write_text(json.dumps({"id": "jc", "workspace": str(src), "requests": ["một", "hai"]}), encoding="utf-8")
+        cf = runner.RUNS / "cancel" / "jc"
+        old = (runner.CANCEL_POLL, runner._exit)
+        runner.CANCEL_POLL = 0.2
+        runner._exit = lambda code: (exits.append(code), ev.set())
+        import copilot_cli.main as main_mod
+        old_mb = main_mod.make_backend
+        main_mod.make_backend = lambda cfg, args: Blocking()
+        threading.Timer(1.0, cf.write_text, args=("",)).start()
+        try:
+            rc = runner.run_job(str(jf))
+        finally:
+            runner.CANCEL_POLL, runner._exit = old
+            main_mod.make_backend = old_mb
+        self.assertEqual(exits, [3])
+        self.assertEqual(rc, 3)
+        res = json.loads((runner.RUNS / "jc" / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(res["error"], "cancelled")
+        self.assertEqual(len(res["requests"]), 1)
+        self.assertEqual(res["requests"][0]["error"], runner.CANCEL_ERROR)
+        self.assertFalse(cf.exists())
+
+    def test_should_reload_decision(self):
+        f = runner.should_reload
+        self.assertFalse(f(100.0, [50.0, 99.0], None, 500.0))
+        self.assertTrue(f(100.0, [50.0, 101.0], None, 500.0))
+        self.assertFalse(f(100.0, [101.0], 480.0, 500.0))      # reloaded 20 s ago: no tight loop
+        self.assertTrue(f(100.0, [101.0], 400.0, 500.0))
+        self.assertFalse(f(100.0, [], None, 500.0))
+
+
 if __name__ == "__main__":
     unittest.main()

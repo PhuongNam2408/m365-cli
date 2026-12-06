@@ -140,7 +140,8 @@ class Guard(unittest.TestCase):
 
     def test_rg_options(self):
         for cmd in ["rg --pre cmd x .", "rg --pre=cmd x", "rg --hostname-bin h x", "rg --pre-glob '*.c' x",
-                    "echo a | rg --pre=x y"]:
+                    "echo a | rg --pre=x y", "rg x '--pre' cmd", 'rg x "--pre=cmd"', "rg x '--hostname-bin=h'",
+                    "rg x --pre'=cmd'", "rg x --p're' cmd"]:
             self.assertIsNotNone(check_command(cmd, self.ws), cmd)
         self.assertIsNone(check_command('rg -n "A|B" src', self.ws))
 

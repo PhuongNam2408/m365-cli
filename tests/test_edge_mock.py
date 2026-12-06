@@ -65,12 +65,14 @@ class EdgeMockTests(unittest.TestCase):
             b.close()
         self.tmp.cleanup()
 
-    def backend(self, mock: str = "{}", model: str = "", timeout: int = 30, fallback_models=None, pre: str = ""):
+    def backend(self, mock: str = "{}", model: str = "", timeout: int = 30, fallback_models=None, pre: str = "", verify: float = 10.0,
+                debug_dir=None):
         """mock: JS object literal merged into window.MOCK (may contain a brain function)."""
         from copilot_cli.backends.edge import EdgeBackend
         b = EdgeBackend(url=self.url, profile_dir=str(Path(self.tmp.name) / f"profile{len(self.backends)}"),
                         headless=True, selectors_path=str(ROOT / "selectors.json"),
-                        reply_timeout=timeout, model=model, channel=CHANNEL, fallback_models=fallback_models)
+                        reply_timeout=timeout, model=model, channel=CHANNEL, fallback_models=fallback_models, send_verify_secs=verify)
+        b.debug_dir = debug_dir
         self.backends.append(b)
         b.start()
         b.ctx.add_init_script(f"window.MOCK_OVERRIDE = {mock};" + pre)
@@ -121,7 +123,63 @@ class EdgeMockTests(unittest.TestCase):
         self.assertEqual(b.use_next_model(), "GPT-6")
         self.assertIsNone(b.use_next_model())
 
+    # ------------------------------------------------------------------ busy / verified send
+    BUSY_JS = ("(ms) => { const b = document.createElement('button'); b.setAttribute('aria-label', 'Stop generating');"
+               " b.textContent = 'Stop'; document.getElementById('stopHost').appendChild(b);"
+               " if (ms) setTimeout(() => b.remove(), ms); }")
+
+    def test_send_waits_while_copilot_is_busy(self):
+        b = self.backend(timeout=30)
+        b.page.evaluate(self.BUSY_JS, 3000)
+        t = time.time()
+        self.assertEqual(b.send("mới"), "ECHO:\nmới")
+        self.assertGreaterEqual(time.time() - t, 2.5)
+        self.assertEqual(self.mock(b, "MOCK.received"), ["mới"])
+
+    def test_busy_forever_raises(self):
+        b = self.backend(timeout=1)
+        b.page.evaluate(self.BUSY_JS, 0)
+        t = time.time()
+        with self.assertRaises(BackendError) as cm:
+            b.send("x")
+        self.assertIn("vẫn đang trả lời", str(cm.exception))
+        self.assertLess(time.time() - t, 8)
+        self.assertEqual(self.mock(b, "MOCK.received"), [])
+
+    def test_send_ignored_once_is_retried(self):
+        b = self.backend(mock="{sendIgnore: 1}", timeout=30, verify=1.5)
+        self.assertEqual(b.send("một tin đủ dài để kiểm tra"), "ECHO:\nmột tin đủ dài để kiểm tra")
+        self.assertEqual(self.mock(b, "MOCK.received"), ["một tin đủ dài để kiểm tra"])
+
+    def test_send_always_ignored_raises_and_dumps(self):
+        d = str(Path(self.tmp.name) / "dbg")
+        b = self.backend(mock="{sendIgnore: true}", timeout=30, verify=2, debug_dir=d)
+        t = time.time()
+        with self.assertRaises(BackendError) as cm:
+            b.send("một tin đủ dài để kiểm tra")
+        self.assertIn("Không gửi được tin nhắn", str(cm.exception))
+        self.assertLess(time.time() - t, 25)
+        self.assertTrue(list(Path(d).glob("debug_not_sent_*.png")))
+
     # ------------------------------------------------------------------ notice cards
+    def test_limit_notice_with_empty_markdown_placeholder(self):
+        b = self.backend(timeout=60, pre='window.mockNoticeEmptyMd = true; window.mockNextNotice = "You\'ve used your '
+                                         'available priority access to the Opus model for today. You can choose '
+                                         'another available model or wait until tomorrow.";')
+        t = time.time()
+        with self.assertRaises(ModelLimitError):
+            b.send("hi")
+        self.assertLess(time.time() - t, 10)
+
+    def test_repeated_identical_notice_is_recognised(self):
+        n = "Something went wrong. Try again."
+        b = self.backend(timeout=60, pre=f'window.mockNextNotice = "{n}";')
+        self.assertEqual(b.send("hi"), n)
+        b.page.evaluate(f'() => {{ window.mockNextNotice = "{n}"; }}')
+        t = time.time()
+        self.assertEqual(b.send("lại"), n)
+        self.assertLess(time.time() - t, 8)
+
     def test_notice_card_is_returned_quickly(self):
         b = self.backend(timeout=60, pre='window.mockNextNotice = "Hôm nay hết hạn mức tin nhắn, thử lại sau.";')
         t = time.time()

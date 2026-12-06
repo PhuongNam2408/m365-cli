@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -167,7 +168,7 @@ def check_command(command: str, workspace: Path) -> str | None:
                     a = a.split(":", 1)[1].strip("'\"")
                 if re.match(r"^([a-zA-Z]:|\\\\|/|\\|[~$])", a) or ".." in a:
                     return f"{name} chỉ được tạo trong workspace ({a})"
-        if name == "rg" and RG_DENIED_RE.search(_mask_quoted(seg)):
+        if name == "rg" and RG_DENIED_RE.search(seg.replace("'", "").replace('"', "")):
             return "rg không được dùng --pre/--pre-glob/--hostname-bin (chạy chương trình ngoài)"
         if name in ALLOWED:
             continue
@@ -278,6 +279,48 @@ def _copy_workspace(src: Path, dst: Path, exclude) -> None:
     shutil.copytree(src, dst, ignore=ignore)
 
 
+CANCEL_POLL = 5.0          # seconds between looks for a cancel file
+CANCEL_ERROR = "đã hủy theo yêu cầu (cancel file)"
+RELOAD_MIN_GAP = 60.0      # a daemon re-executes itself at most once per this many seconds
+_exit = os._exit           # replaced in tests
+
+
+def cancel_file(jid: str):
+    """The cancel file asking to stop job `jid` (testruns/cancel/<id> or testruns/cancel/ALL), else None."""
+    for name in (jid, "ALL"):
+        f = RUNS / "cancel" / name
+        if f.exists():
+            return f
+    return None
+
+
+def _drop_cancel(f) -> None:
+    if f is not None and f.name != "ALL":
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def should_reload(start_time: float, mtimes, last_reload, now: float) -> bool:
+    """Pure decision: re-exec the idle daemon when any source file is newer than its start,
+    but never more than once per RELOAD_MIN_GAP seconds."""
+    if last_reload is not None and now - last_reload < RELOAD_MIN_GAP:
+        return False
+    return any(m > start_time for m in mtimes)
+
+
+def _source_mtimes() -> list:
+    out = []
+    for pat in ("*.py", "backends/*.py"):
+        for f in Path(__file__).resolve().parent.glob(pat):
+            try:
+                out.append(f.stat().st_mtime)
+            except OSError:
+                pass
+    return out
+
+
 def run_job(job_file: str) -> int:
     from .agent import Agent
     from .backends.base import BackendError, ModelLimitError
@@ -300,6 +343,35 @@ def run_job(job_file: str) -> int:
         (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     backend = None
+    cancelled = threading.Event()
+    done_evt = threading.Event()
+    cur_req = [None]
+
+    def watch_cancel():
+        while not done_evt.wait(CANCEL_POLL):
+            f = cancel_file(jid)
+            if f is None:
+                continue
+            cancelled.set()
+            if cur_req[0] is not None:
+                result["requests"].append({"request": cur_req[0], "answer": "", "error": CANCEL_ERROR,
+                                           "secs": 0, "turns": 0, "copilot_secs": 0, "format_errors": 0,
+                                           "finished": False, "model": getattr(backend, "current_model", "")})
+            result["error"] = "cancelled"
+            result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save()
+            try:
+                transcript.flush()
+            except Exception:  # noqa: BLE001
+                pass
+            if backend:
+                closer = threading.Thread(target=lambda: backend.close(), daemon=True)
+                closer.start()
+                closer.join(10)
+            _drop_cancel(f)
+            _exit(3)
+            return
+    threading.Thread(target=watch_cancel, daemon=True).start()
     try:
         src = Path(job["workspace"])
         if not src.is_absolute():
@@ -364,6 +436,7 @@ def run_job(job_file: str) -> int:
             t = time.time()
             ui.status(f"YÊU CẦU: {req[:300]}")
             limit = None
+            cur_req[0] = req
             try:
                 answer = agent.ask(req)
                 err = None
@@ -371,6 +444,9 @@ def run_job(job_file: str) -> int:
                 answer, err, limit = "", f"ModelLimitError: {ex}", ex
             except BackendError as ex:
                 answer, err = "", f"BackendError: {ex}"
+            if cancelled.is_set():
+                break
+            cur_req[0] = None
             s = agent.stats[-1] if agent.stats else None
             result["requests"].append({
                 "request": req, "answer": answer, "error": err, "secs": round(time.time() - t, 1),
@@ -397,15 +473,18 @@ def run_job(job_file: str) -> int:
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()
     finally:
+        done_evt.set()
         try:
             if backend:
                 backend.close()
         except Exception:  # noqa: BLE001
             pass
+        if cancelled.is_set():
+            result["error"] = "cancelled"
         result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save()
         transcript.close()
-    return 0 if not result["error"] else 1
+    return 3 if cancelled.is_set() else (0 if not result["error"] else 1)
 
 
 # --------------------------------------------------------------------------- daemon
@@ -419,7 +498,37 @@ def _heartbeat(state: str, current=None, tools=None, extra=None):
     (RUNS / "_daemon.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0):
+    """Run the job subprocess; poll for a cancel file and the timeout. Returns its exit code,
+    "timeout" or "cancelled"."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+    t0 = time.time()
+    while True:
+        try:
+            return proc.wait(timeout=poll)
+        except subprocess.TimeoutExpired:
+            pass
+        f = cancel_file(jid)
+        reason = "cancelled" if f is not None else ("timeout" if time.time() - t0 > timeout else None)
+        if reason is None:
+            continue
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if reason == "cancelled":
+            _drop_cancel(f)
+        return reason
+
+
 def daemon(poll_secs: float = 5.0) -> int:
+    start_time = time.time()
+    try:
+        last_reload = float(os.environ.get("COPILOT_CLI_RELOADED", "")) or None
+    except ValueError:
+        last_reload = None
     for d in ("queue", "running", "done"):
         (RUNS / d).mkdir(parents=True, exist_ok=True)
     env, dirs, found = tool_env()
@@ -438,6 +547,17 @@ def daemon(poll_secs: float = 5.0) -> int:
             print("Thấy file STOP, dừng daemon.")
             return 0
         jobs = sorted((RUNS / "queue").glob("*.json"))
+        if should_reload(start_time, _source_mtimes(), last_reload, time.time()):
+            print(time.strftime("%H:%M:%S"), "mã nguồn đã đổi, daemon tự khởi động lại")
+            try:
+                (RUNS / "_console").mkdir(exist_ok=True)
+                with open(RUNS / "_console" / "_daemon.log", "a", encoding="utf-8") as lf:
+                    lf.write(time.strftime("%Y-%m-%d %H:%M:%S") + " reload: source changed\n")
+            except OSError:
+                pass
+            sys.stdout.flush()
+            os.environ["COPILOT_CLI_RELOADED"] = str(time.time())
+            os.execv(sys.executable, [sys.executable, "-m", "copilot_cli", "daemon"])
         if not jobs:
             _heartbeat("idle", tools=tools)
             time.sleep(poll_secs)
@@ -458,11 +578,8 @@ def daemon(poll_secs: float = 5.0) -> int:
         log_dir.mkdir(exist_ok=True)
         timeout = float(job.get("timeout_min", 45)) * 60
         with open(log_dir / f"{jid}.log", "w", encoding="utf-8") as log:
-            try:
-                rc = subprocess.run([sys.executable, "-m", "copilot_cli", "job", str(running)], cwd=APP_DIR,
-                                    env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),
-                                    stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                rc = "timeout"
+            rc = run_job_process([sys.executable, "-m", "copilot_cli", "job", str(running)], jid, timeout, log,
+                                 cwd=APP_DIR, env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),
+                                 poll=poll_secs)
         print(time.strftime("%H:%M:%S"), "■", jid, "rc =", rc)
         running.replace(RUNS / "done" / jf.name)

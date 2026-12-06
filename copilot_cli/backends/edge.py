@@ -36,7 +36,7 @@ class EdgeBackend(Backend):
     def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
                  reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
                  model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
-                 account: str = "", fallback_models: list | None = None):
+                 account: str = "", fallback_models: list | None = None, send_verify_secs: float = 10.0):
         self.url = url
         self.profile_dir = profile_dir
         self.headless = headless
@@ -45,6 +45,7 @@ class EdgeBackend(Backend):
         self.max_message_chars = max_message_chars
         self.stable_secs = stable_secs
         self.poll = poll_secs
+        self.send_verify_secs = send_verify_secs
         self.model = model
         self.fallback_models = [m for m in (fallback_models or []) if m]
         self._chain = list(dict.fromkeys([model] + self.fallback_models))   # no repeats, order kept
@@ -286,6 +287,7 @@ class EdgeBackend(Backend):
             raise BackendError("Không tìm thấy ô nhập của Copilot (selectors.json > input).")
         self._stop_requested = False
         self._stop_clicked = False
+        self._wait_not_busy(progress)
         st0 = self._state()
         before_id = st0["reply"]["id"] if st0["reply"] else None
         before_copies = st0["copies"]
@@ -299,12 +301,63 @@ class EdgeBackend(Backend):
             self.page.keyboard.press("Control+A")
             self.page.keyboard.press("Delete")
             self.page.keyboard.insert_text(text)
+        cleared = self._send_verified(sel, len(text.strip()), before_id, before_text, before_notice)
+        return self._wait_reply(before_id, progress, before_copies, before_notice, before_text, cleared)
+
+    def _wait_not_busy(self, progress) -> None:
+        """While Copilot is still generating, its Send button is replaced by Stop: a message sent now is lost."""
+        if not self._stop_visible():
+            return
+        t0 = time.time()
+        limit = 3 * self.reply_timeout
+        while self._stop_visible():
+            if time.time() - t0 > limit:
+                self.debug_dump("busy")
+                raise BackendError("Copilot vẫn đang trả lời tin trước, không gửi được tin mới.")
+            if progress:
+                progress(Progress("waiting", time.time() - t0, 0))
+            time.sleep(self.poll)
+
+    @staticmethod
+    def _is_new_reply(st, before_id, before_text) -> bool:
+        # The chat list is virtualized, so the newest element may be an older reply: a reply is new only
+        # if its text differs from the previous one, or it has a real message id that differs.
+        r = st["reply"]
+        if not r or not r["text"].strip():
+            return False
+        rid = r["id"]
+        return r["text"] != before_text or bool(before_id and rid and rid != before_id)
+
+    def _click_send(self, sel: str) -> None:
         btn = self._find("send_button")
         if btn:
             self.page.locator(btn).first.click()
         else:
             self.page.locator(sel).first.press("Enter")
-        return self._wait_reply(before_id, progress, before_copies, before_notice, before_text)
+
+    def _send_verified(self, sel, text_len, before_id, before_text, before_notice) -> bool:
+        """Click Send and make sure the message left the input box (or Copilot started answering).
+        Retries the click once. Returns True if the old notice card was seen to go away (or change)."""
+        limit = min(10, max(1, text_len))
+        cleared = False
+        for attempt in (1, 2):
+            self._click_send(sel)
+            end = time.time() + self.send_verify_secs
+            while True:
+                st = self._state()
+                if st.get("notice") != before_notice or st.get("notice") is None:
+                    cleared = True
+                try:
+                    n = self.page.evaluate(js.INPUT_LEN_JS, sel)
+                except Exception:  # noqa: BLE001
+                    n = -1
+                if 0 <= n < limit or st["stop"] or self._is_new_reply(st, before_id, before_text):
+                    return cleared
+                if time.time() >= end:
+                    break
+                time.sleep(self.poll)
+        self.debug_dump("not_sent")
+        raise BackendError("Không gửi được tin nhắn: ô nhập vẫn còn nội dung.")
 
     def _notice_reply(self, notice: str) -> str:
         """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
@@ -325,25 +378,19 @@ class EdgeBackend(Backend):
             return {"reply": None, "stop": False, "copies": 0, "notice": None}
 
     def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None,
-                    before_text: str = "") -> str:
+                    before_text: str = "", notice_cleared: bool = False) -> str:
         t0 = time.time()
         deadline = t0 + self.reply_timeout
         hard_cap = t0 + 3 * self.reply_timeout
         seen_notice = [None, 0.0]   # notice text being watched, since when
 
         def is_new(st) -> bool:
-            # The chat list is virtualized, so the newest element may be an older reply: a reply is new only
-            # if its text differs from the previous one, or it has a real message id that differs.
-            r = st["reply"]
-            if not r or not r["text"].strip():
-                return False
-            rid = r["id"]
-            return r["text"] != before_text or bool(before_id and rid and rid != before_id)
+            return self._is_new_reply(st, before_id, before_text)
 
         def steady_notice(st):
             """Text of a notice card (instead of a reply) that has stayed unchanged for 2 s, else None."""
             n = st.get("notice")
-            if n and n != before_notice and not st["stop"]:
+            if n and not st["stop"] and (n != before_notice or notice_cleared):
                 if seen_notice[0] != n:
                     seen_notice[:] = [n, time.time()]
                 elif time.time() - seen_notice[1] >= 2.0:
