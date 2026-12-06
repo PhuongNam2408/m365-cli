@@ -96,6 +96,29 @@ class SubagentTest(Base):
             self.assertIn(expect, parent.sent[1])
             self.assertEqual(child.closed, 1)
 
+    def test_unexpected_child_error_is_contained(self):
+        ag, parent, child = self.make([call(), "tiếp tục được"], [RuntimeError("playwright chết")])
+        self.assertEqual(ag.ask("q"), "tiếp tục được")
+        self.assertIn("[[RESULT agent ERROR]]", parent.sent[1])
+        self.assertIn("RuntimeError", parent.sent[1])
+        self.assertIn("playwright chết", parent.sent[1])
+        self.assertEqual(child.closed, 1)
+
+    def test_spawn_failures_are_contained(self):
+        for exc, expect in ((KeyboardInterrupt(), "Subagent bị dừng (Ctrl+C)"), (RuntimeError("không mở được tab"), "không mở được tab")):
+            parent = Parent([call(), "vẫn chạy"], [])
+            parent.spawn_child = lambda e=exc: (_ for _ in ()).throw(e)
+            ag = Agent(parent, Workspace(str(self.root)), retry_wait=0)
+            self.assertEqual(ag.ask("q"), "vẫn chạy")
+            self.assertIn("[[RESULT agent ERROR]]", parent.sent[1])
+            self.assertIn(expect, parent.sent[1])
+
+    def test_failing_close_does_not_raise(self):
+        ag, parent, child = self.make([call(), "ok"], ["xong"])
+        child.close = lambda: (_ for _ in ()).throw(RuntimeError("close hỏng"))
+        self.assertEqual(ag.ask("q"), "ok")
+        self.assertIn("[[RESULT agent OK]]", parent.sent[1])
+
     def test_child_stuck_at_max_steps_is_error(self):
         ag, parent, child = self.make([call(), "ok"], [tool("list_dir", path=".")] * 31)
         ag.ask("q")

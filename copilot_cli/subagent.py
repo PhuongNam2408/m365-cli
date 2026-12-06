@@ -16,12 +16,9 @@ def run_subagent(parent, description: str, prompt: str) -> tuple:
     always closed, and the child's file edits are appended to parent.undo_stack (so /undo reverts them)."""
     from .agent import Agent    # agent.py imports this module
     started = time.time()
+    backend = child = None
     try:
         backend = parent.backend.spawn_child()
-    except BackendError as ex:
-        return False, str(ex)
-    child = None
-    try:
         child = Agent(backend, parent.ws, PrefixedUI(parent.ui, f"[agent: {description}] "),
                       max_steps=SUBAGENT_MAX_STEPS, docs=parent.docs, error_patterns=parent.error_patterns,
                       max_chat_chars=parent.max_chat_chars, max_chat_turns=parent.max_chat_turns,
@@ -47,10 +44,13 @@ def run_subagent(parent, description: str, prompt: str) -> tuple:
     except KeyboardInterrupt:
         return False, ("Subagent bị dừng (Ctrl+C). Các file đã sửa trước đó vẫn còn "
                        "(người dùng có thể /undo).")
+    except Exception as ex:  # noqa: BLE001 - e.g. Playwright errors: never abort the parent
+        return False, f"Subagent lỗi ({type(ex).__name__}): {ex}"
     finally:
         if child is not None:
             parent.undo_stack.extend(child.undo_stack)
-        try:
-            backend.close()
-        except Exception:  # noqa: BLE001 - closing the tab must not hide the result
-            pass
+        if backend is not None:
+            try:
+                backend.close()
+            except BaseException:  # noqa: BLE001 - closing the tab must not hide the result
+                pass
