@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -45,11 +46,44 @@ class SessionInfo:
     turns: int = 0
     copilot_secs: float = 0.0
     last_handoff: str = ""
+    pid: int = 0                  # process that has the session open (0 = unknown / old file)
 
     def to_json(self) -> dict:
         d = asdict(self)
         d.pop("dir")
         return d
+
+
+def pid_alive(pid: int) -> bool:
+    """Is a process with this pid running? (os.kill(pid, 0) is NOT usable on Windows: signal 0 is CTRL_C_EVENT.)"""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_ACCESS_DENIED = 0x1000, 259, 5
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED   # exists, but not ours to query
+        try:
+            code = wintypes.DWORD()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def _append(path: Path, text: str) -> None:
@@ -135,10 +169,16 @@ class SessionStore:
         crashed = []
         for info in self.list_sessions(limit=10 ** 9):
             if info.status == ACTIVE:
+                if info.pid and info.pid != os.getpid() and pid_alive(info.pid):
+                    continue          # still open in another copilot-cli process
                 info.status = CRASHED
                 self.save(info)
                 crashed.append(info.id)
         return crashed
+
+    def touch(self, info: SessionInfo) -> None:
+        info.updated = _stamp(_now())
+        self.save(info)
 
     def append_turn(self, info: SessionInfo, sent: str, reply: str, secs: float) -> None:
         rec = {"time": _stamp(_now()), "sent": sent, "reply": reply, "secs": round(secs, 3)}

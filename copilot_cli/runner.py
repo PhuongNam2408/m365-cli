@@ -235,6 +235,22 @@ def tool_env() -> tuple:
     return env, dirs, found
 
 
+def env_facts_for(ws: Workspace, env: dict, found: dict) -> list:
+    """Environment facts given to Copilot in the first message (jobs and interactive sessions alike)."""
+    facts = []
+    if ws.shell == "powershell" and os.name == "nt":
+        facts.append("Shell: Windows PowerShell 5.1 (không có && và ||; nối lệnh bằng ;)")
+    zb = env.get("ZEPHYR_BASE")
+    if zb and Path(zb).is_dir():
+        facts.append(f"ZEPHYR_BASE = {zb}")
+    if ws.read_roots:
+        facts.append("Thư mục tham chiếu chỉ đọc: " + ", ".join(str(r) for r in ws.read_roots))
+    tools = [k for k, v in found.items() if v]
+    if tools:
+        facts.append("Công cụ: " + ", ".join(tools))
+    return facts
+
+
 # --------------------------------------------------------------------------- unattended UI
 class UnattendedUI:
     def __init__(self, workspace: Path, log_path: Path):
@@ -436,16 +452,7 @@ def run_job(job_file: str) -> int:
             roots.append(str(Path(zb)))
         ws = Workspace(str(ws_dir), shell=job.get("shell", cfg.get("shell", "auto")),
                        max_output=cfg.get("max_tool_output_chars", 12000), read_roots=roots)
-        facts = []
-        if ws.shell == "powershell" and os.name == "nt":
-            facts.append("Shell: Windows PowerShell 5.1 (không có && và ||; nối lệnh bằng ;)")
-        if zb and Path(zb).is_dir():
-            facts.append(f"ZEPHYR_BASE = {zb}")
-        if ws.read_roots:
-            facts.append("Thư mục tham chiếu chỉ đọc: " + ", ".join(str(r) for r in ws.read_roots))
-        tools = [k for k, v in found.items() if v]
-        if tools:
-            facts.append("Công cụ: " + ", ".join(tools))
+        facts = env_facts_for(ws, env, found)
         ui = UnattendedUI(ws.root, out / "events.log")
         agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), env_facts=facts,
                       **agent_options(cfg))

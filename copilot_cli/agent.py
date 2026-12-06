@@ -121,6 +121,7 @@ class AskStat:
     total_secs: float = 0.0
     format_errors: int = 0
     finished: bool = False
+    tool_names: list = field(default_factory=list)   # tools Copilot called, in order
 
     @property
     def copilot_secs(self) -> float:
@@ -173,12 +174,20 @@ class Agent:
         self.chat_chars = 0       # characters sent + received in the current Copilot chat
         self.chat_turns = 0       # messages sent in the current Copilot chat
         self.handoff = ""         # summary to carry into the next (new) chat
+        self._turn_hook_warned = False
 
     # ------------------------------------------------------------------
     def new_chat(self) -> None:
         self.backend.new_chat()
         self._reset_chat()
         self.handoff = ""
+
+    def resume_chat(self) -> None:
+        """The backend has reopened an earlier conversation: it already holds the context, so the next
+        message is a normal one (no system prompt, no handoff)."""
+        self._reset_chat()
+        self.handoff = ""
+        self.started = True
 
     def _reset_chat(self) -> None:
         self.started = False
@@ -290,8 +299,10 @@ class Agent:
         if self.on_turn:
             try:
                 self.on_turn(msg, reply, secs)
-            except Exception:   # logging must never break the chat
-                pass
+            except Exception as ex:   # logging must never break the chat; tell the user once
+                if not self._turn_hook_warned:
+                    self._turn_hook_warned = True
+                    self.ui.status(f"Không ghi được log phiên ({ex}); chat vẫn tiếp tục.")
         stat.turns.append(TurnStat(secs, len(msg), len(reply), 0))
         self.chat_chars += len(msg) + len(reply)
         self.chat_turns += 1
@@ -346,6 +357,7 @@ class Agent:
                     stat.finished = True
                     return parsed.text or reply
                 mangled_run = 0
+                stat.tool_names.extend(call.name for call in parsed.calls)
                 if parsed.text:
                     self.ui.prose(parsed.text)
                 if parsed.errors:

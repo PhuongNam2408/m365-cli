@@ -32,6 +32,15 @@ class Backend:
         """Start a fresh conversation."""
         raise NotImplementedError
 
+    @property
+    def chat_url(self) -> str:
+        """URL of the current conversation; "" when unknown (or the chat has no message yet)."""
+        return ""
+
+    def open_chat(self, url: str) -> bool:
+        """Reopen an earlier conversation. True only if it is shown again with its previous messages."""
+        return False
+
     def send(self, text: str, progress=None) -> str:
         """Send one user message, block until Copilot finishes, return its reply text.
         `progress`, if given, is called repeatedly with a Progress while waiting."""

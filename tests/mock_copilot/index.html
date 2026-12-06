@@ -214,8 +214,35 @@ document.getElementById('send').onclick = async () => {
     'text/plain': new Blob([reply], {type: 'text/plain'}),
     'text/html': new Blob(['<div>' + reply + '</div>'], {type: 'text/html'})})]);
   wrap.appendChild(copy);
+  saveConv();
   MOCK.doneAt = performance.now();
 };
+
+// ---------------- conversation persistence: the URL gets ?conv=<id> after the first reply, like the real chat URL ----------------
+function saveConv() {
+  let id = new URLSearchParams(location.search).get('conv');
+  if (!id) { id = 'c' + Date.now().toString(36); history.replaceState(null, '', '?conv=' + id); }
+  const all = JSON.parse(localStorage.getItem('mockConvs') || '{}');
+  all[id] = MOCK.history.map(h => Object.assign({}, h));
+  localStorage.setItem('mockConvs', JSON.stringify(all));
+}
+(function restoreConv() {
+  const id = new URLSearchParams(location.search).get('conv');
+  const stored = id && JSON.parse(localStorage.getItem('mockConvs') || '{}')[id];
+  if (!stored) return;
+  MOCK.history = stored;
+  stored.forEach(h => {
+    if (h.role === 'user') {
+      const u = document.createElement('div'); u.className = 'user'; u.setAttribute('data-testid', 'chatQuestion'); u.textContent = h.text;
+      document.getElementById('list').appendChild(u);
+    } else {
+      const wrap = document.createElement('div'); wrap.className = 'bot'; wrap.setAttribute('role', 'article');
+      const md = document.createElement('div'); md.setAttribute('data-testid', 'markdown-reply');
+      md.setAttribute('data-message-id', 'r' + (++msgCounter)); renderReply(md, h.text);
+      wrap.appendChild(md); document.getElementById('list').appendChild(wrap);
+    }
+  });
+})();
 </script>
 </body>
 </html>

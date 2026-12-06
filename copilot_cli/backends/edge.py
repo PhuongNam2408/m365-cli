@@ -13,6 +13,7 @@ Findings from testing the real page (copilot.cloud.microsoft, Dec 2026):
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -28,6 +29,16 @@ BROWSER_ARGS = [
 ]
 
 
+_CONV_QUERY_RE = re.compile(r"[?&]conv=([^&#]+)")
+_CONV_UUID_RE = re.compile(r"/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?=[/?#]|$)")
+
+
+def conversation_id(url: str) -> str:
+    """Conversation id of a chat URL: the UUID path segment of the live page, or ?conv=<id> (test mock); else ""."""
+    m = _CONV_UUID_RE.search(url or "") or _CONV_QUERY_RE.search(url or "")
+    return m.group(1) if m else ""
+
+
 class _ModelDisabled(BackendError):
     """The model's menu item exists but is disabled (quota used up)."""
 
@@ -36,7 +47,8 @@ class EdgeBackend(Backend):
     def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
                  reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
                  model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
-                 account: str = "", fallback_models: list | None = None, send_verify_secs: float = 10.0):
+                 account: str = "", fallback_models: list | None = None, send_verify_secs: float = 10.0,
+                 open_chat_wait: float = 20.0):
         self.url = url
         self.profile_dir = profile_dir
         self.headless = headless
@@ -46,6 +58,7 @@ class EdgeBackend(Backend):
         self.stable_secs = stable_secs
         self.poll = poll_secs
         self.send_verify_secs = send_verify_secs
+        self.open_chat_wait = open_chat_wait
         self.model = model
         self.fallback_models = [m for m in (fallback_models or []) if m]
         self._chain = list(dict.fromkeys([model] + self.fallback_models))   # no repeats, order kept
@@ -221,6 +234,42 @@ class EdgeBackend(Backend):
                     if not self.use_next_model():   # exhausted (or the chain reaches the page default)
                         self.model_warning = f"Model {wanted} {why()}; dùng mặc định"
                         break
+
+    @property
+    def chat_url(self) -> str:
+        if not self.page:
+            return ""
+        try:
+            url = self.page.url
+        except Exception:  # noqa: BLE001
+            return ""
+        return url if conversation_id(url) else ""
+
+    def open_chat(self, url: str) -> bool:
+        """Navigate to a stored conversation. True only if Copilot shows at least one earlier reply and the page
+        is still on that conversation (an unknown id makes the page fall back to a new chat)."""
+        cid = conversation_id(url).lower()
+        if not cid:
+            return False
+        try:
+            self.start()
+            self.page.goto(url)
+            if self._on_login_page() or not self._find("input", timeout=5):
+                self._pass_account_picker()
+            def shown() -> bool:
+                return cid in self.page.url.lower() and self._find("response") is not None
+            deadline = time.time() + self.open_chat_wait
+            while not shown():
+                if time.time() >= deadline:
+                    return False
+                time.sleep(0.3)
+            time.sleep(1.0)                    # the page may still redirect right after it renders: check again
+            ok = shown() and self._find("input", timeout=30) is not None
+        except Exception:  # noqa: BLE001 - login needed, navigation failed...: the caller starts a new chat
+            return False
+        if ok:
+            self._prev_raw = self._prev_dom = None
+        return ok
 
     def use_next_model(self):
         """Make the next name of [model] + fallback_models the model of the next new_chat().

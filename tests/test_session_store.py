@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -113,6 +114,45 @@ class StoreTest(StoreBase):
         self.assertEqual(store2.load(info.id).status, "crashed")
         self.assertEqual(store2.load(done.id).status, "closed")
         self.assertEqual(store2.mark_crashed_sessions(), [])
+
+    def test_pid_roundtrip_and_old_files_without_pid(self):
+        info = self.store.new_session()
+        self.assertEqual(info.pid, 0)
+        info.pid = 4321
+        self.store.save(info)
+        self.assertEqual(self.store.load(info.id).pid, 4321)
+        data = json.loads((info.dir / "session.json").read_text(encoding="utf-8"))
+        del data["pid"]
+        (info.dir / "session.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.store.load(info.id).pid, 0)
+
+    def test_crash_detection_skips_sessions_live_in_another_process(self):
+        import subprocess
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        a = self.store.new_session("sống ở tiến trình khác")
+        a.pid = live.pid
+        self.store.save(a)
+        b = self.store.new_session("tiến trình đã chết")
+        b.pid = dead.pid
+        self.store.save(b)
+        c = self.store.new_session("của chính tiến trình này")
+        c.pid = os.getpid()
+        self.store.save(c)
+        d = self.store.new_session("không có pid")
+        self.store.save(d)
+        crashed = SessionStore(self.root).mark_crashed_sessions()
+        self.assertEqual(sorted(crashed), sorted([b.id, c.id, d.id]))
+        self.assertEqual(self.store.load(a.id).status, "active")
+
+    def test_pid_alive(self):
+        from copilot_cli.session import pid_alive
+        self.assertTrue(pid_alive(os.getpid()))
+        self.assertFalse(pid_alive(0))
+        self.assertFalse(pid_alive(-5))
 
     def test_handoff(self):
         info = self.store.new_session()

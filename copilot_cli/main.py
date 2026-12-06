@@ -3,20 +3,28 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import signal
 import sys
 import time
 from pathlib import Path
 
+from . import paths
 from .agent import Agent
 from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
+from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, pid_alive
 from .tools import Workspace
 from .ui import TerminalUI
 
-APP_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = paths.app_dir()
 DEFAULT_CONFIG = APP_DIR / "config.json"
+MEMORY_CHARS = 4000        # MEMORY.md characters put into the first message of a chat
+RESUME_EXCHANGES = 10      # exchanges summarised from transcript.md when a session has no handoff.md
+RESUME_CHARS = 300
+STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt"}
 
 HELP = """\
 Lệnh trong phiên:
@@ -26,11 +34,16 @@ Lệnh trong phiên:
   /undo          hoàn tác thay đổi file gần nhất (gọi nhiều lần để lùi tiếp)
   /docs          xem các bộ tài liệu đã đính kèm; /docs add <thư mục> để thêm bộ mới
   /stats         thời gian và số lượt của các yêu cầu trong phiên
+  /sessions      liệt kê các phiên gần đây của thư mục này
+  /resume [số|id]  tiếp tục một phiên cũ (không có tham số: hiện danh sách để chọn)
+  /remember <nội dung>  ghi một ý vào bộ nhớ dự án (copilot_memory/MEMORY.md)
+  /memory        xem bộ nhớ dự án;  /forget <chuỗi>  xóa các dòng chứa chuỗi đó
+  /cd <thư mục>  chuyển sang dự án khác (đóng phiên này, mở phiên của thư mục mới)
   /yes           tự đồng ý mọi thay đổi file và lệnh từ giờ (cẩn thận!)
   /help          trợ giúp
-  /exit          thoát
+  /exit          thoát (ghi bản bàn giao, đóng phiên)
 Nhập nhiều dòng: kết thúc dòng bằng dấu \\ để xuống dòng tiếp.
-Ctrl+C khi Copilot đang trả lời: dừng câu trả lời, quay về dấu nhắc.
+Ctrl+C khi Copilot đang trả lời: dừng câu trả lời, quay về dấu nhắc. Ctrl+C hai lần trong 2 giây ở dấu nhắc: thoát.
 """
 
 
@@ -69,7 +82,7 @@ def make_backend(cfg: dict, args):
     from .backends.edge import EdgeBackend
     return EdgeBackend(
         url=cfg.get("copilot_url", "https://m365.cloud.microsoft/chat"),
-        profile_dir=str(Path(cfg.get("profile_dir") or APP_DIR / ".edge-profile")),
+        profile_dir=str(paths.profile_dir(cfg)),
         headless=args.headless if args.headless is not None else cfg.get("headless", False),
         selectors_path=str(APP_DIR / "selectors.json"),
         reply_timeout=cfg.get("reply_timeout_sec", 300),
@@ -143,6 +156,456 @@ class StopOnCtrlC:
         self.backend.stop()
 
 
+def merge_project_config(cfg: dict, project: dict, root: Path) -> dict:
+    """copilot_memory/config.json over the shared config. docs and read_roots are added to (relative paths
+    are relative to the project folder); every other key is replaced."""
+    out = dict(cfg)
+    for key, value in project.items():
+        if key in ("docs", "read_roots") and isinstance(value, list):
+            mine = [str(v) if Path(str(v)).is_absolute() else str(root / str(v)) for v in value]
+            out[key] = list(dict.fromkeys(list(cfg.get(key) or []) + mine))
+        else:
+            out[key] = value
+    return out
+
+
+def pick_workspace(args) -> str:
+    """The folder to work in. Started by a double-click on the .exe the current folder is the install folder:
+    ask which project to open."""
+    cwd = Path(args.cwd).resolve()
+    app = paths.app_dir().resolve()
+    if cwd == app and (app / "copilot.exe").exists():
+        try:
+            answer = read_input("Thư mục dự án (Enter = thư mục hiện tại): ").strip().strip('"')
+        except EOFError:
+            answer = ""
+        if answer:
+            p = Path(answer).expanduser()
+            p = p if p.is_absolute() else cwd / p
+            if p.is_dir():
+                return str(p.resolve())
+            print(c(f"Không có thư mục '{answer}'; dùng thư mục hiện tại.", "33"))
+    return str(cwd)
+
+
+def transcript_summary(info: SessionInfo) -> str:
+    """Summary built from transcript.md: the last exchanges, RESUME_CHARS characters of each."""
+    try:
+        text = (info.dir / "transcript.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    blocks = [b for b in re.split(r"^## Bạn \([^)]*\)\n", text, flags=re.M) if b.strip()]
+    lines = []
+    for b in blocks[-RESUME_EXCHANGES:]:
+        user, _, rest = b.partition("\n## Copilot")
+        answer = rest.partition(")\n")[2] if rest else ""
+        line = " ".join((user.strip() + " → " + answer.strip()).split())
+        lines.append("- " + line[:RESUME_CHARS])
+    return "Các trao đổi gần nhất:\n" + "\n".join(lines) if lines else ""
+
+
+def session_line(n: int, info: SessionInfo, current: bool) -> str:
+    title = info.title or "(chưa có yêu cầu)"
+    return (f"{'*' if current else ' '}{n:>2}  {info.id:<18} {STATUS_VI.get(info.status, info.status):<8} "
+            f"{info.requests:>7}  {info.updated[:16]:<16}  {title[:50]}")
+
+
+class SessionRepl:
+    """One interactive session at a time in the current folder; logs every exchange to copilot_memory/."""
+
+    def __init__(self, args, cfg: dict, root: str):
+        self.args, self.base_cfg, self.cfg = args, cfg, cfg
+        self.root = root
+        self.store = self.info = self.agent = self.ws = None
+        self.backend = self.ui = self.guard = None
+        self.last_ctrl_c = 0.0
+        self.seen_handoff = ""
+        from . import runner
+        self.env, _dirs, self.found = runner.tool_env()
+        self.env_facts_for = runner.env_facts_for
+
+    # ------------------------------------------------------------ project / agent
+    def open_project(self, root: str) -> list:
+        """Create/open the store of a folder; returns the ids of sessions that were left active (crashed)."""
+        root_path = Path(root).resolve()
+        self.store = SessionStore(root_path)
+        self.store.ensure()
+        crashed = self.store.mark_crashed_sessions()
+        self.cfg = merge_project_config(self.base_cfg, self.store.load_project_config(), root_path)
+        if self.store.config_warning:
+            print(c(self.store.config_warning, "33"))
+        self.ws = Workspace(str(root_path), shell=self.args.shell or self.cfg.get("shell", "auto"),
+                            max_output=self.cfg.get("max_tool_output_chars", 12000),
+                            read_roots=self.cfg.get("read_roots") or [])
+        return crashed
+
+    def make_agent(self) -> Agent:
+        return Agent(self.backend, self.ws, self.ui, max_steps=self.cfg.get("max_steps", 25),
+                     env_facts=self.env_facts_for(self.ws, self.env, self.found),
+                     on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(MEMORY_CHARS),
+                     remember_fn=lambda text: self.store.remember(text, "copilot"), **agent_options(self.cfg))
+
+    def attach_project_docs(self, extra=()) -> None:
+        for d in list(self.cfg.get("docs") or []) + list(extra):
+            attach_docs(self.agent, d)
+
+    # ------------------------------------------------------------ session bookkeeping
+    def on_turn(self, sent: str, reply: str, secs: float) -> None:
+        self.store.append_turn(self.info, sent, reply, secs)
+        self.info.turns += 1
+        self.info.copilot_secs += secs
+        self.store.touch(self.info)
+
+    def sync_info(self) -> None:
+        self.info.chat_url = self.backend.chat_url
+        self.info.model = self.backend.current_model or self.info.model
+        self.store.touch(self.info)
+
+    def live_elsewhere(self, info: SessionInfo) -> bool:
+        return info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid() and pid_alive(info.pid)
+
+    def start_new_session(self) -> None:
+        self.info = self.store.new_session()
+        self.info.pid = os.getpid()
+        self.info.model = self.backend.current_model or ""
+        self.store.save(self.info)
+        self.seen_handoff = self.agent.handoff
+
+    def handoff_for(self, info: SessionInfo) -> str:
+        try:
+            text = (info.dir / "handoff.md").read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        return text or transcript_summary(info)
+
+    def resume(self, info: SessionInfo) -> None:
+        """Make `info` the open session: reopen its Copilot chat, else a new chat that starts with the handoff."""
+        self.info = info
+        info.status, info.pid = ACTIVE, os.getpid()
+        reopened = False
+        if info.chat_url:
+            try:
+                reopened = bool(self.backend.open_chat(info.chat_url))
+            except BackendError:
+                reopened = False
+        self.agent.stats = []
+        if reopened:
+            self.agent.resume_chat()
+            self.ui.status("Đã mở lại cuộc chat Copilot của phiên này; ngữ cảnh còn nguyên.")
+        else:
+            self.agent.new_chat()
+            text = self.handoff_for(info)
+            if text:
+                self.agent.handoff = Agent._clean_summary("TÓM TẮT PHIÊN TRƯỚC:\n" + text)
+            self.ui.status("Không mở lại được cuộc chat cũ: mở chat mới, tin đầu mang theo bản tóm tắt phiên trước.")
+        self.seen_handoff = self.agent.handoff
+        self.sync_info()
+
+    def exit_handoff(self) -> str:
+        parts = []
+        if self.agent.handoff:
+            parts.append(self.agent.handoff)
+        if self.agent.stats:
+            parts.append(self.agent._fallback_summary())
+        return "\n\n".join(parts)
+
+    def close_session(self) -> None:
+        """Handoff (no Copilot call) and status closed."""
+        text = self.exit_handoff()
+        if text:
+            self.store.write_handoff(self.info, text)
+        self.info.status, self.info.pid = CLOSED, 0
+        self.sync_info()
+
+    # ------------------------------------------------------------ running requests
+    def run(self, text: str) -> None:
+        self.guard.busy = True
+        try:
+            answer = self.agent.ask(text)
+            self.ui.clear_status()
+            print("\n" + answer)
+            s = self.agent.stats[-1]
+            print(c(f"\n({s.total_secs:.1f}s · {len(s.turns)} lượt Copilot)", "2"))
+            self.log_exchange(text, answer, s)
+        except KeyboardInterrupt:
+            self.ui.clear_status()
+            print(c("\n(Đã dừng. Copilot có thể còn dở dang — gõ tiếp để nói nó làm gì.)", "33"))
+        except BackendError as ex:
+            self.ui.clear_status()
+            print(c(f"Lỗi Copilot: {ex}", "31"))
+        finally:
+            self.guard.busy = False
+
+    def log_exchange(self, text: str, answer: str, stat) -> None:
+        info = self.info
+        self.store.append_exchange(info, text, answer, len(stat.turns), stat.total_secs, stat.tool_names)
+        info.requests += 1
+        if not info.title:
+            info.title = " ".join(text.split())[:60]
+        if self.agent.handoff != self.seen_handoff:      # the chat was compacted on the way (long chat, model switch)
+            self.seen_handoff = self.agent.handoff
+            self.store.write_handoff(info, self.agent.handoff)
+        self.sync_info()
+
+    # ------------------------------------------------------------ banner
+    def banner(self, previous) -> None:
+        memory_lines = len(self.store.read_memory(10 ** 9).splitlines())
+        print(c(f"Skill: 0 · Bộ nhớ dự án: {memory_lines} dòng · model: {self.backend.current_model or 'mặc định'}", "2"))
+        if previous is not None:
+            print(c(f"Phiên gần nhất: {previous.title or '(chưa có yêu cầu)'} · {previous.updated[:16]} · "
+                    f"{STATUS_VI.get(previous.status, previous.status)} — gõ /resume để tiếp tục.", "2"))
+
+    # ------------------------------------------------------------ slash commands
+    def cmd_sessions(self) -> list:
+        infos = self.store.list_sessions(10)
+        if not infos:
+            print("Chưa có phiên nào.")
+            return infos
+        print("   #  id                 trạng thái  yêu cầu  cập nhật          tiêu đề")
+        for n, i in enumerate(infos, 1):
+            print(session_line(n, i, i.id == self.info.id))
+        return infos
+
+    def cmd_resume(self, arg: str) -> None:
+        infos = self.store.list_sessions(10)
+        arg = arg.strip()
+        if not arg:
+            infos = self.cmd_sessions()
+            if not infos:
+                return
+            try:
+                arg = read_input("Chọn số hoặc id (Enter = hủy): ").strip()
+            except EOFError:
+                arg = ""
+            if not arg:
+                return
+        target = None
+        if arg.isdigit() and 1 <= int(arg) <= len(infos):
+            target = infos[int(arg) - 1]
+        else:
+            try:
+                target = self.store.load(arg)
+            except (OSError, ValueError, TypeError):
+                pass
+        if target is None:
+            print(c(f"Không tìm thấy phiên '{arg}'. Gõ /sessions để xem danh sách.", "33"))
+        elif target.id == self.info.id:
+            print("Đang ở đúng phiên này rồi.")
+        elif self.live_elsewhere(target):
+            print(c(f"Phiên {target.id} đang mở ở một cửa sổ copilot-cli khác (pid {target.pid}); "
+                    "đóng cửa sổ đó trước rồi hãy tiếp tục.", "33"))
+        else:
+            self.close_session()
+            try:
+                self.resume(target)
+            except BackendError as ex:
+                print(c(f"Lỗi: {ex}", "31"))
+                return
+            print(f"Đã tiếp tục phiên {target.id}: {target.title or '(chưa có yêu cầu)'}")
+
+    def cmd_cd(self, arg: str) -> None:
+        arg = arg.strip().strip('"')
+        if not arg:
+            print(c("Cú pháp: /cd <thư mục>", "33"))
+            return
+        target = Path(arg).expanduser()
+        target = target if target.is_absolute() else self.ws.root / target
+        if not target.is_dir():
+            print(c(f"Không có thư mục '{arg}'.", "33"))
+            return
+        self.close_session()
+        self.open_project(str(target))
+        self.agent = self.make_agent()
+        print(c(f"Chuyển sang {self.ws.root} · shell {self.ws.shell}", "1;35"))
+        self.attach_project_docs()
+        try:
+            self.agent.new_chat()
+        except BackendError as ex:
+            print(c(f"Lỗi: {ex}", "31"))
+        previous = next(iter(self.store.list_sessions(1)), None)
+        self.start_new_session()
+        self.banner(previous)
+
+    def cmd_memory(self, cmd: str, arg: str) -> None:
+        arg = arg.strip()
+        if cmd == "/memory":
+            print(self.store.read_memory(10 ** 9) or "(MEMORY.md đang trống)")
+        elif cmd == "/remember":
+            try:
+                print("Đã nhớ: " + self.store.remember(arg))
+            except ValueError:
+                print(c("Cú pháp: /remember <nội dung>", "33"))
+        elif not arg:
+            print(c("Cú pháp: /forget <chuỗi có trong dòng cần xóa>", "33"))
+        else:
+            n = self.store.forget(arg)
+            print(f"Đã xóa {n} dòng chứa '{arg}'." if n else f"Không có dòng nào chứa '{arg}'.")
+
+    def cmd_compact(self) -> None:
+        if not self.agent.started:
+            print(c("Chưa có gì để tóm tắt (chat còn trống).", "33"))
+            return
+        try:
+            self.ui.status("Đang nhờ Copilot tóm tắt…")
+            summary = self.agent.compact()
+            self.ui.clear_status()
+            print(f"Đã chuyển sang chat mới. Bản tóm tắt ({len(summary)} ký tự):\n{summary}")
+            self.seen_handoff = self.agent.handoff
+            self.store.write_handoff(self.info, summary)
+            self.sync_info()
+        except BackendError as ex:
+            self.ui.clear_status()
+            print(c(f"Lỗi Copilot: {ex}", "31"))
+
+    def handle(self, text: str) -> bool:
+        """One line of input. Returns False to leave the session."""
+        cmd, _, arg = text.partition(" ")
+        if cmd in ("/exit", "/quit"):
+            return False
+        elif cmd == "/help":
+            print(HELP)
+        elif cmd == "/new":
+            self.agent.new_chat()
+            self.seen_handoff = ""
+            self.sync_info()
+            self.ui.status(f"Đã mở cuộc chat mới · model: {self.backend.current_model or 'mặc định'}")
+        elif cmd == "/compact":
+            self.cmd_compact()
+        elif cmd == "/model":
+            if not arg.strip():
+                print(f"Model hiện tại: {self.backend.current_model or 'mặc định'}")
+            else:
+                try:
+                    print(f"Đã chọn: {self.backend.set_model(arg.strip())}")
+                except BackendError as ex:
+                    print(c(str(ex), "31"))
+        elif cmd == "/docs":
+            sub, _, rest = arg.strip().partition(" ")
+            if not sub:
+                print(format_collections(self.agent.docs.collections))
+            elif sub == "add" and rest.strip():
+                attach_docs(self.agent, rest.strip().strip('"'))
+            else:
+                print(c("Cú pháp: /docs  hoặc  /docs add <thư mục>", "33"))
+        elif cmd == "/undo":
+            print(self.agent.undo())
+        elif cmd == "/stats":
+            print(format_stats(self.agent.stats))
+        elif cmd == "/yes":
+            self.ui.always = {"edit": True, "command": True}
+            print(c("Đã bật tự đồng ý cho phiên này.", "33"))
+        elif cmd == "/sessions":
+            self.cmd_sessions()
+        elif cmd == "/resume":
+            self.cmd_resume(arg)
+        elif cmd == "/cd":
+            self.cmd_cd(arg)
+        elif cmd in ("/remember", "/memory", "/forget"):
+            self.cmd_memory(cmd, arg)
+        elif cmd.startswith("/"):
+            print(c(f"Không có lệnh {cmd}. Gõ /help.", "33"))
+        else:
+            self.run(text)
+        return True
+
+    # ------------------------------------------------------------ start / loop
+    def choose_start(self, crashed: list):
+        """Session to continue at start (--resume, or the one that crashed), or None for a new session.
+        Raises ValueError (Vietnamese message) when --resume names a session that cannot be continued."""
+        infos = self.store.list_sessions(10 ** 9)
+        if self.args.resume:
+            if not infos:
+                print(c("Chưa có phiên nào để tiếp tục; mở phiên mới.", "33"))
+                return None
+            if self.args.resume == "last":
+                target = infos[0]
+            else:
+                target = next((i for i in infos if i.id == self.args.resume), None)
+                if target is None:
+                    raise ValueError(f"Không có phiên '{self.args.resume}' (gõ /sessions trong chương trình để xem).")
+            if self.live_elsewhere(target):
+                raise ValueError(f"Phiên {target.id} đang mở ở một cửa sổ copilot-cli khác (pid {target.pid}).")
+            return target
+        if self.args.new or self.args.prompt:
+            return None
+        left = next((i for i in infos if i.id in crashed), None)
+        if left is None:
+            return None
+        try:
+            ans = read_input(f"Phiên trước \"{left.title or '(chưa có yêu cầu)'}\" chưa kết thúc bình thường. "
+                             "Tiếp tục phiên đó? [Y/n] ").strip().lower()
+        except EOFError:
+            ans = "n"
+        return None if ans in ("n", "no", "k", "không") else left
+
+    def run_loop(self) -> None:
+        print(c("Gõ /help để xem lệnh.", "2"))
+        while True:
+            try:
+                text = read_input(c("\n› ", "1;32")).strip()
+            except EOFError:
+                break
+            except KeyboardInterrupt:
+                now = time.time()
+                if now - self.last_ctrl_c < 2:
+                    break
+                self.last_ctrl_c = now
+                print(c("\n(Nhấn Ctrl+C lần nữa trong 2 giây để thoát, hoặc gõ /exit.)", "33"))
+                continue
+            if text and not self.handle(text):
+                break
+
+    def start(self) -> int:
+        crashed = self.open_project(self.root)
+        backend = self.backend = make_backend(self.cfg, self.args)      # after the project config: it may set the model
+        self.ui = TerminalUI(model_name=lambda: backend.current_model, auto_yes=self.args.yes)
+        try:
+            resume_info = self.choose_start(crashed)
+        except ValueError as ex:
+            print(c(str(ex), "31"))
+            return 1
+        self.agent = self.make_agent()
+        print(c("copilot-cli", "1;35"), c(f"· {self.ws.root} · shell {self.ws.shell}", "2"))
+        self.attach_project_docs(self.args.docs)
+        previous = None if resume_info else next(iter(self.store.list_sessions(1)), None)
+        t = time.time()
+        try:
+            self.ui.status("Đang mở Copilot…")
+            backend.start()
+            if resume_info is not None:
+                self.resume(resume_info)
+            else:
+                self.agent.new_chat()
+                self.start_new_session()
+        except BackendError as ex:
+            print(c(f"Lỗi: {ex}", "31"))
+            return 1
+        self.ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
+        if getattr(backend, "model_warning", None):
+            print(c(f"Cảnh báo: {backend.model_warning} — đang dùng model mặc định của Copilot.", "33"))
+        self.banner(previous)
+        self.guard = StopOnCtrlC(backend)
+        try:
+            if self.args.prompt:
+                self.run(self.args.prompt)
+            else:
+                self.run_loop()
+        except KeyboardInterrupt:
+            print()
+        self.close_session()
+        return 0
+
+
+def run_session(args, cfg: dict) -> int:
+    """The default command: an interactive (or -p one-shot) session in a folder with copilot_memory/."""
+    repl = SessionRepl(args, cfg, pick_workspace(args))
+    try:
+        return repl.start()
+    finally:
+        if repl.backend is not None:
+            repl.backend.close()
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "daemon":
@@ -157,24 +620,27 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="copilot-cli", description=__doc__)
     ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval"],
                     help="chat (mặc định), login (đăng nhập lần đầu) hoặc eval (chạy bộ đánh giá)")
-    ap.add_argument("-C", "--cwd", default=".", help="thư mục làm việc (repo). Mặc định: thư mục hiện tại")
+    ap.add_argument("-C", "--workspace", "--cwd", dest="cwd", default=".",
+                    help="thư mục dự án (repo). Mặc định: thư mục hiện tại")
     ap.add_argument("-p", "--prompt", help="chạy một yêu cầu rồi thoát")
     ap.add_argument("-m", "--model", help="model trên Copilot, vd 'Opus 5.5', 'Auto', 'GPT-6'")
+    ap.add_argument("--resume", nargs="?", const="last", metavar="ID",
+                    help="tiếp tục phiên gần nhất (hoặc phiên có id này)")
+    ap.add_argument("--new", action="store_true", help="luôn mở phiên mới (không hỏi tiếp tục phiên bị ngắt)")
     ap.add_argument("--headless", dest="headless", action="store_true", default=None, help="ẩn trình duyệt")
     ap.add_argument("--show", dest="headless", action="store_false", help="hiện trình duyệt")
     ap.add_argument("--docs", action="append", default=[], metavar="THƯ_MỤC",
                     help="thư mục tài liệu để Copilot tra cứu (lặp lại được; thêm vào khóa docs trong config)")
     ap.add_argument("--yes", action="store_true", help="tự đồng ý mọi thay đổi (không khuyến khích)")
     ap.add_argument("--shell", help="powershell | cmd | bash")
-    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    ap.add_argument("--config", default=None, help="file cấu hình (mặc định: config.json cạnh chương trình, "
+                                                   "nếu không thì trong thư mục người dùng)")
     args = ap.parse_args(argv)
 
-    cfg = load_config(Path(args.config))
+    cfg = load_config(Path(args.config) if args.config else paths.config_path())
     if args.command == "login":
         args.headless = False
-    backend = make_backend(cfg, args)
-
-    if args.command == "login":
+        backend = make_backend(cfg, args)
         try:
             backend.login()
         except BackendError as ex:
@@ -183,111 +649,7 @@ def main(argv=None) -> int:
         finally:
             backend.close()
         return 0
-
-    ws = Workspace(args.cwd, shell=args.shell or cfg.get("shell", "auto"),
-                   max_output=cfg.get("max_tool_output_chars", 12000), read_roots=cfg.get("read_roots") or [])
-    ui = TerminalUI(model_name=lambda: backend.current_model, auto_yes=args.yes)
-    agent = Agent(backend, ws, ui, max_steps=cfg.get("max_steps", 25), **agent_options(cfg))
-
-    print(c("copilot-cli", "1;35"), c(f"· {ws.root} · shell {ws.shell}", "2"))
-    for d in list(cfg.get("docs") or []) + args.docs:
-        attach_docs(agent, d)
-    t = time.time()
-    try:
-        ui.status("Đang mở Copilot…")
-        backend.start()
-        agent.new_chat()
-    except BackendError as ex:
-        print(c(f"Lỗi: {ex}", "31"))
-        backend.close()
-        return 1
-    ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
-    if getattr(backend, "model_warning", None):
-        print(c(f"Cảnh báo: {backend.model_warning} — đang dùng model mặc định của Copilot.", "33"))
-
-    guard = StopOnCtrlC(backend)
-
-    def run(text: str) -> None:
-        guard.busy = True
-        try:
-            answer = agent.ask(text)
-            ui.clear_status()
-            print("\n" + answer)
-            s = agent.stats[-1]
-            print(c(f"\n({s.total_secs:.1f}s · {len(s.turns)} lượt Copilot)", "2"))
-        except KeyboardInterrupt:
-            ui.clear_status()
-            print(c("\n(Đã dừng. Copilot có thể còn dở dang — gõ tiếp để nói nó làm gì.)", "33"))
-        except BackendError as ex:
-            ui.clear_status()
-            print(c(f"Lỗi Copilot: {ex}", "31"))
-        finally:
-            guard.busy = False
-
-    try:
-        if args.prompt:
-            run(args.prompt)
-            return 0
-        print(c("Gõ /help để xem lệnh.", "2"))
-        while True:
-            try:
-                text = read_input(c("\n› ", "1;32")).strip()
-            except EOFError:
-                break
-            if not text:
-                continue
-            cmd, _, arg = text.partition(" ")
-            if cmd in ("/exit", "/quit"):
-                break
-            elif cmd == "/help":
-                print(HELP)
-            elif cmd == "/new":
-                agent.new_chat()
-                ui.status(f"Đã mở cuộc chat mới · model: {backend.current_model or 'mặc định'}")
-            elif cmd == "/compact":
-                if not agent.started:
-                    print(c("Chưa có gì để tóm tắt (chat còn trống).", "33"))
-                else:
-                    try:
-                        ui.status("Đang nhờ Copilot tóm tắt…")
-                        summary = agent.compact()
-                        ui.clear_status()
-                        print(f"Đã chuyển sang chat mới. Bản tóm tắt ({len(summary)} ký tự):\n{summary}")
-                    except BackendError as ex:
-                        ui.clear_status()
-                        print(c(f"Lỗi Copilot: {ex}", "31"))
-            elif cmd == "/model":
-                if not arg.strip():
-                    print(f"Model hiện tại: {backend.current_model or 'mặc định'}")
-                else:
-                    try:
-                        print(f"Đã chọn: {backend.set_model(arg.strip())}")
-                    except BackendError as ex:
-                        print(c(str(ex), "31"))
-            elif cmd == "/docs":
-                sub, _, rest = arg.strip().partition(" ")
-                if not sub:
-                    print(format_collections(agent.docs.collections))
-                elif sub == "add" and rest.strip():
-                    attach_docs(agent, rest.strip().strip('"'))
-                else:
-                    print(c("Cú pháp: /docs  hoặc  /docs add <thư mục>", "33"))
-            elif cmd == "/undo":
-                print(agent.undo())
-            elif cmd == "/stats":
-                print(format_stats(agent.stats))
-            elif cmd == "/yes":
-                ui.always = {"edit": True, "command": True}
-                print(c("Đã bật tự đồng ý cho phiên này.", "33"))
-            elif cmd.startswith("/"):
-                print(c(f"Không có lệnh {cmd}. Gõ /help.", "33"))
-            else:
-                run(text)
-    except KeyboardInterrupt:
-        print()
-    finally:
-        backend.close()
-    return 0
+    return run_session(args, cfg)
 
 
 if __name__ == "__main__":

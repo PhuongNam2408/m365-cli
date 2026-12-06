@@ -403,6 +403,32 @@ class EdgeMockTests(unittest.TestCase):
         self.assertEqual(reply, f"len={len(big.strip())}")
         self.assertLess(dt, 4)
 
+    # ------------------------------------------------------------------ chat URL reopen
+    def test_open_chat_url(self):
+        b = self.backend("{brain: (t) => 'đã nhận ' + t}")
+        b.open_chat_wait = 3
+        self.assertEqual(b.chat_url, "")                      # fresh chat: still on the start URL
+        self.assertEqual(b.send("một"), "đã nhận một")
+        url = b.chat_url
+        self.assertIn("conv=", url)
+        b.new_chat()
+        self.assertEqual(b.chat_url, "")
+        self.assertTrue(b.open_chat(url))                      # stored history is shown again
+        self.assertEqual(b.chat_url, url)
+        self.assertEqual(b.send("hai"), "đã nhận hai")         # and the conversation goes on
+        self.assertFalse(b.open_chat(url.split("conv=")[0] + "conv=khong-co-id"))   # unknown conversation
+        self.assertFalse(b.open_chat(self.url))                # no conversation id in the stored url
+        self.assertFalse(b.open_chat(""))
+
+    def test_conversation_id_forms(self):
+        from copilot_cli.backends.edge import conversation_id
+        self.assertEqual(conversation_id("http://x/index.html?conv=abc123&y=1"), "abc123")
+        self.assertEqual(
+            conversation_id("https://copilot.cloud.microsoft/chat/conversation/e5862229-b0ab-4374-a1a3-8b8563c51e9b"
+                            "?es=SSR&redirfrom=mcmToCcm"), "e5862229-b0ab-4374-a1a3-8b8563c51e9b")
+        self.assertEqual(conversation_id("https://m365.cloud.microsoft/chat"), "")
+        self.assertEqual(conversation_id(""), "")
+
     # ------------------------------------------------------------------ full agent loop
     def test_agent_fixes_file_through_mock_copilot(self):
         root = Path(self.tmp.name) / "repo"
