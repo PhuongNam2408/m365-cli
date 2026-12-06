@@ -1,0 +1,208 @@
+"""copilot_memory/: per-project sessions (transcripts, handoffs) and project memory (MEMORY.md)."""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+README_TEXT = """\
+# copilot_memory
+
+Thư mục này do copilot-cli tự tạo cho dự án.
+
+- `MEMORY.md`: bộ nhớ dự án (mỗi dòng một ý; /remember, /memory, /forget). Nên commit.
+- `config.json`: cấu hình riêng dự án (tùy chọn, vd docs, read_roots, model).
+- `plans/`, `specs/`, `skills/<tên>/SKILL.md`: plan, thiết kế và skill của dự án. Nên commit.
+- `sessions/<YYYYMMDD-HHMMSS>/`: log từng phiên (session.json, transcript.md, turns.jsonl, handoff.md).
+  Không đưa vào git (đã có trong .gitignore).
+"""
+GITIGNORE_TEXT = "sessions/\n"
+SUBDIRS = ("plans", "specs", "skills", "sessions")
+ACTIVE, CLOSED, CRASHED = "active", "closed", "crashed"
+
+
+def _now() -> _dt.datetime:
+    return _dt.datetime.now()
+
+
+def _stamp(t: _dt.datetime) -> str:
+    return t.strftime("%Y-%m-%d %H:%M:%S")
+
+
+@dataclass
+class SessionInfo:
+    id: str
+    dir: Path
+    title: str = ""
+    created: str = ""
+    updated: str = ""
+    status: str = ACTIVE          # active | closed | crashed
+    model: str = ""
+    chat_url: str = ""
+    requests: int = 0
+    turns: int = 0
+    copilot_secs: float = 0.0
+    last_handoff: str = ""
+
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d.pop("dir")
+        return d
+
+
+def _append(path: Path, text: str) -> None:
+    # newline="" keeps "\n" as is on every OS; closing the file flushes it to disk right away
+    with open(path, "a", encoding="utf-8", newline="") as f:
+        f.write(text)
+        f.flush()
+
+
+class SessionStore:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.memory_dir = self.root / "copilot_memory"
+        self.config_warning = ""
+
+    # ---------------------------------------------------------------- layout
+    @property
+    def sessions_dir(self) -> Path:
+        return self.memory_dir / "sessions"
+
+    @property
+    def memory_file(self) -> Path:
+        return self.memory_dir / "MEMORY.md"
+
+    def ensure(self) -> None:
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+        for d in SUBDIRS:
+            (self.memory_dir / d).mkdir(exist_ok=True)
+        for name, text in (("README.md", README_TEXT), (".gitignore", GITIGNORE_TEXT)):
+            p = self.memory_dir / name
+            if not p.exists():
+                p.write_text(text, encoding="utf-8", newline="")
+
+    # -------------------------------------------------------------- sessions
+    def new_session(self, title: str = "") -> SessionInfo:
+        self.ensure()
+        now = _now()
+        base = now.strftime("%Y%m%d-%H%M%S")
+        sid, n = base, 1
+        while True:
+            try:
+                (self.sessions_dir / sid).mkdir()
+                break
+            except FileExistsError:
+                n += 1
+                sid = f"{base}-{n}"
+        info = SessionInfo(id=sid, dir=self.sessions_dir / sid, title=title,
+                           created=_stamp(now), updated=_stamp(now))
+        self.save(info)
+        return info
+
+    def save(self, info: SessionInfo) -> None:
+        info.dir.mkdir(parents=True, exist_ok=True)
+        (info.dir / "session.json").write_text(
+            json.dumps(info.to_json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+
+    def load(self, session_id: str) -> SessionInfo:
+        d = self.sessions_dir / session_id
+        data = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        known = SessionInfo.__dataclass_fields__
+        data = {k: v for k, v in data.items() if k in known and k != "dir"}
+        data["id"] = session_id
+        return SessionInfo(dir=d, **data)
+
+    def list_sessions(self, limit: int = 10) -> list:
+        if not self.sessions_dir.is_dir():
+            return []
+        infos = []
+        for d in self.sessions_dir.iterdir():
+            if d.is_dir() and (d / "session.json").is_file():
+                try:
+                    infos.append(self.load(d.name))
+                except (OSError, ValueError, TypeError):
+                    continue
+
+        def key(i: SessionInfo):
+            m = re.match(r"^(\d{8}-\d{6})(?:-(\d+))?$", i.id)
+            return (m.group(1), int(m.group(2) or 1)) if m else (i.id, 0)
+        infos.sort(key=key, reverse=True)
+        return infos[:limit]
+
+    def mark_crashed_sessions(self) -> list:
+        crashed = []
+        for info in self.list_sessions(limit=10 ** 9):
+            if info.status == ACTIVE:
+                info.status = CRASHED
+                self.save(info)
+                crashed.append(info.id)
+        return crashed
+
+    def append_turn(self, info: SessionInfo, sent: str, reply: str, secs: float) -> None:
+        rec = {"time": _stamp(_now()), "sent": sent, "reply": reply, "secs": round(secs, 3)}
+        _append(info.dir / "turns.jsonl", json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def append_exchange(self, info: SessionInfo, user: str, answer: str, turns: int, secs: float,
+                        tools: list) -> None:
+        hhmm = _now().strftime("%H:%M")
+        tool_line = ("Công cụ: " + ", ".join(tools) + "\n\n") if tools else ""
+        _append(info.dir / "transcript.md",
+                f"## Bạn ({hhmm})\n\n{user}\n\n"
+                f"## Copilot ({hhmm}, {turns} lượt, {secs:.1f} s)\n\n{tool_line}{answer}\n\n")
+
+    def write_handoff(self, info: SessionInfo, text: str) -> None:
+        (info.dir / "handoff.md").write_text(text, encoding="utf-8", newline="")
+        info.last_handoff = _stamp(_now())
+        self.save(info)
+
+    # --------------------------------------------------------------- memory
+    def read_memory(self, limit_chars: int = 4000) -> str:
+        try:
+            text = self.memory_file.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        lines = [l for l in text.splitlines() if l.strip()]
+        if sum(len(l) + 1 for l in lines) - 1 <= limit_chars:
+            return "\n".join(lines)
+        for dropped in range(1, len(lines) + 1):
+            kept = lines[dropped:]
+            head = f"(… đã bỏ {dropped} dòng cũ hơn)"
+            if len(head) + sum(len(l) + 1 for l in kept) <= limit_chars:
+                return "\n".join([head] + kept)
+        return f"(… đã bỏ {len(lines)} dòng cũ hơn)"[:limit_chars]
+
+    def remember(self, text: str, source: str = "user") -> str:
+        text = " ".join(str(text).split())
+        if not text:
+            raise ValueError("Nội dung cần nhớ đang trống.")
+        self.ensure()
+        line = f"- [{_now().strftime('%Y-%m-%d')}] {text}"
+        _append(self.memory_file, line + "\n")
+        return line
+
+    def forget(self, pattern: str) -> int:
+        if not pattern or not self.memory_file.is_file():
+            return 0
+        lines = self.memory_file.read_text(encoding="utf-8").splitlines()
+        keep = [l for l in lines if pattern not in l]
+        removed = len(lines) - len(keep)
+        if removed:
+            self.memory_file.write_text("".join(l + "\n" for l in keep), encoding="utf-8", newline="")
+        return removed
+
+    # ---------------------------------------------------------------- config
+    def load_project_config(self) -> dict:
+        self.config_warning = ""
+        p = self.memory_dir / "config.json"
+        if not p.is_file():
+            return {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("không phải đối tượng JSON")
+            return data
+        except (OSError, ValueError) as ex:
+            self.config_warning = f"Bỏ qua copilot_memory/config.json (không đọc được: {ex})"
+            return {}

@@ -7,6 +7,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Optional
 
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
@@ -17,7 +18,8 @@ from .tools import ToolError, Workspace
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
-KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
+KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember")
+MAX_MEMORY_CHARS = 4000
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
@@ -147,7 +149,13 @@ class Agent:
     def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25,
                  docs: DocLibrary | None = None, error_patterns: list | None = None,
                  max_chat_chars: int = 250_000, max_chat_turns: int = 60, retry_wait: float = 5.0,
-                 env_facts: list | None = None):
+                 env_facts: list | None = None,
+                 on_turn: Optional[Callable[[str, str, float], None]] = None,
+                 memory_text: Optional[Callable[[], str]] = None,
+                 remember_fn: Optional[Callable[[str], str]] = None):
+        self.on_turn = on_turn
+        self.memory_text = memory_text
+        self.remember_fn = remember_fn
         self.env_facts = list(env_facts or [])
         self.docs = docs if docs is not None else DocLibrary()
         self._docs_pending = False   # docs attached after the chat started: announce on the next message
@@ -246,14 +254,27 @@ class Agent:
         listing = "\n".join(f"- {c.name}: {c.files} file, {c.chunks} chunk" for c in self.docs.collections)
         return DOCS_PROMPT.replace("{collections}", listing)
 
+    def _memory_prompt(self) -> str:
+        if not self.memory_text:
+            return ""
+        text = (self.memory_text() or "").strip()
+        if not text:
+            return ""
+        if len(text) > MAX_MEMORY_CHARS:   # keep the newest lines
+            text = text[-MAX_MEMORY_CHARS:]
+            text = text[text.find("\n") + 1:] if "\n" in text else text
+        text = re.sub(r"\[(?=\[)", "[ ", text)   # defuse [[TOOL]] markers stored in memory
+        return "BỘ NHỚ DỰ ÁN (copilot_memory/MEMORY.md):\n" + text + "\n\n"
+
     def _first_message(self, request: str) -> str:
         if self.handoff:
             request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
-                  "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "request": request}
+                  "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
+                  "request": request}
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -265,7 +286,13 @@ class Agent:
             reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
                 raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])
-        stat.turns.append(TurnStat(time.time() - t, len(msg), len(reply), 0))
+        secs = time.time() - t
+        if self.on_turn:
+            try:
+                self.on_turn(msg, reply, secs)
+            except Exception:   # logging must never break the chat
+                pass
+        stat.turns.append(TurnStat(secs, len(msg), len(reply), 0))
         self.chat_chars += len(msg) + len(reply)
         self.chat_turns += 1
         return reply
@@ -402,6 +429,19 @@ class Agent:
         try:
             if name not in KNOWN_TOOLS:
                 raise ToolError(f"Không có công cụ '{name}'. Các công cụ: {', '.join(KNOWN_TOOLS)}.")
+            if name == "remember":
+                self.ui.tool(name, label)
+                if self.remember_fn is None:
+                    raise ToolError("Phiên này không có bộ nhớ dự án.")
+                text = str(a.get("text", "")).strip()
+                if not text:
+                    raise ToolError("Thiếu tham số text.")
+                try:
+                    line = self.remember_fn(text)
+                except ValueError as ex:
+                    raise ToolError(str(ex))
+                self.ui.tool_result(name, True, "đã lưu")
+                return True, "Đã lưu vào MEMORY.md: " + line, False
             if name in READ_TOOLS:
                 self.ui.tool(name, label)
                 if name == "list_dir":

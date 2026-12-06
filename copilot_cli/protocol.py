@@ -194,6 +194,12 @@ command: git status
 timeout: 120
 [[END]]
 
+[[TOOL remember]]
+text: Dùng UART2 cho modem, baud 115200
+[[END]]
+(remember: lưu một ý ngắn vào bộ nhớ dự án (MEMORY.md) để các chat sau còn nhớ. Gọi khi tôi bảo "nhớ ..." \
+hoặc khi bạn phát hiện một quy ước/quyết định quan trọng của dự án; mỗi lần một ý, không lưu bí mật hay mật khẩu.)
+
 QUY TẮC:
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
@@ -208,7 +214,7 @@ các cặp áp dụng lần lượt và chỉ được ghi nếu tất cả đ�
 6. Khi đã xong việc và không cần công cụ nữa, trả lời bình thường, KHÔNG kèm khối [[TOOL]].
 7. Trả lời bằng tiếng Việt. Câu trả lời cuối cùng (khi không còn công cụ) chỉ cần 1-4 câu tóm tắt.
 
-{env}{docs}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
+{env}{docs}{memory}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
 {request}\
 """
 
