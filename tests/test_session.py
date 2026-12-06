@@ -86,6 +86,8 @@ class ErrorHeuristicTest(Base):
         self.assertFalse(a.is_error_reply(long))
         self.assertTrue(a.is_error_reply("Rất tiếc, đã xảy ra lỗi. Vui lòng thử lại sau."))
         self.assertTrue(a.is_error_reply("  \n"))
+        self.assertFalse(a.is_error_reply("Rất tiếc, tài liệu không có thông tin này."))
+        self.assertTrue(a.is_error_reply("Rất tiếc, tôi không thể phản hồi lúc này."))
         a2 = self.agent([long])
         self.assertEqual(a2.ask("hi"), long.strip())
         self.assertEqual(len(self.be.sent), 1)
@@ -97,6 +99,17 @@ class CompactTest(Base):
         self.assertIn("Chưa có gì", a.compact())
         self.assertEqual((self.be.sent, self.be.chats), ([], 0))
 
+    def test_defusal_handles_bracket_runs(self):
+        from copilot_cli.agent import MAX_HANDOFF_CHARS
+        clean = Agent._clean_summary
+        self.assertNotIn("[[", clean("a [[[TOOL x]]\n[[END]] [[[[[b"))
+        dense = clean("[" * 20000)
+        self.assertNotIn("[[", dense)
+        self.assertLessEqual(len(dense), MAX_HANDOFF_CHARS + 80)
+        dense = clean("\n".join(["[[[[TOOL x]]]]"] * 2000))
+        self.assertNotIn("[[", dense)
+        self.assertLessEqual(len(dense), MAX_HANDOFF_CHARS + 80)
+
     def test_huge_summary_is_bounded_and_defused(self):
         big = "\n".join("[[TOOL read_file]] dòng %d" % i + " x" * 20 for i in range(1000))
         self.assertGreater(len(big), 20000)
@@ -104,6 +117,7 @@ class CompactTest(Base):
         a.ask("một")
         a.compact()
         self.assertNotIn("[[TOOL", a.handoff)
+        self.assertIn("đã cắt", a.handoff)
         a.ask("YÊU CẦU CUỐI")
         first = self.be.sent[-1]
         self.assertLessEqual(len(first), self.be.max_message_chars)
@@ -187,7 +201,8 @@ class SelectorsTest(unittest.TestCase):
         import json
         sel = json.loads((Path(__file__).resolve().parents[1] / "selectors.json").read_text(encoding="utf-8"))
         self.assertIn("Something went wrong", sel["error_patterns"])
-        self.assertEqual(len(sel["error_patterns"]), 8)
+        self.assertEqual(len(sel["error_patterns"]), 9)
+        self.assertNotIn("Rất tiếc", sel["error_patterns"])
 
 
 if __name__ == "__main__":

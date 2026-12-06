@@ -28,7 +28,8 @@
     "too many requests",
     "reached the limit",
     "Đã xảy ra lỗi",
-    "Rất tiếc",
+    "Rất tiếc, đã xảy ra lỗi",
+    "Rất tiếc, tôi không thể phản hồi",
     "try again later"
   ],
   "login_hosts": [

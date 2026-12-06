@@ -21,7 +21,8 @@ KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
-                          "too many requests", "reached the limit", "Đã xảy ra lỗi", "Rất tiếc",
+                          "too many requests", "reached the limit", "Đã xảy ra lỗi",
+                          "Rất tiếc, đã xảy ra lỗi", "Rất tiếc, tôi không thể phản hồi",
                           "try again later"]
 
 
@@ -208,11 +209,12 @@ class Agent:
     @staticmethod
     def _clean_summary(summary: str) -> str:
         """Bound the summary (cut at a line boundary) and defuse [[TOOL]]/[[END]] markers."""
+        summary = re.sub(r"\[(?=\[)", "[ ", summary)   # no "[[" survives any run of brackets
         if len(summary) > MAX_HANDOFF_CHARS:
             cut = summary[:MAX_HANDOFF_CHARS]
             cut = cut[: cut.rfind("\n")] if "\n" in cut[MAX_HANDOFF_CHARS // 2:] else cut
             summary = cut + f"\n[... đã cắt {len(summary) - len(cut)} ký tự của bản tóm tắt]"
-        return summary.replace("[[", "[ [")
+        return summary
 
     def _fallback_summary(self) -> str:
         reqs = [s.request.replace("\n", " ")[:200] for s in self.stats if s.request != "(compact)"][-5:]
