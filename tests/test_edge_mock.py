@@ -201,6 +201,52 @@ class EdgeMockTests(unittest.TestCase):
         b = self.backend("{pauseMs: 5000, chunkChars: 10, brain: () => 'x'.repeat(40)}", timeout=3)
         self.assertEqual(b.send("hi"), "x" * 40)
 
+    def test_late_copy_button_prefix_sharing_replies(self):
+        # consecutive replies share a long prefix; Stop is visible while streaming; the Copy button renders late
+        pre = "Kết quả kiểm tra phiên bản firmware của thiết bị đo: "
+        b = self.backend("{chunkChars: 10, chunkMs: 100, copyDelayMs: 3000, "
+                         "brain: (t) => '" + pre + "' + t}", timeout=30)
+        self.assertEqual(b.send("bản 1"), pre + "bản 1")
+        self.assertEqual(b.send("bản 2"), pre + "bản 2")
+
+    def test_long_code_block_after_short_intro_comes_from_copy(self):
+        code = "\n".join(f"line {i}" for i in range(500))
+        raw = "Tạo file:\n```c\n" + code + "\n```"
+        b = self.backend("{brain: () => " + json.dumps(raw) + "}", timeout=30)
+        out = b.send("hi")
+        self.assertEqual(out.count("line "), 500)
+
+    def _copy_text_case(self, raw):
+        b = self.backend("{brain: () => " + json.dumps(raw) + "}", timeout=30)
+        self.assertEqual(b.send("hi"), raw)   # the Copy text (markdown), not the rendered DOM text
+
+    def test_copy_text_used_when_first_sentence_has_a_link(self):
+        self._copy_text_case("Xem [tài liệu](http://example.com/a) để biết thêm chi tiết về cấu hình.")
+
+    def test_copy_text_used_when_reply_starts_with_ordered_list(self):
+        self._copy_text_case("1. mở file\n2. sửa dòng đầu\n3. lưu lại")
+
+    def test_id_appearing_later_on_previous_reply_is_not_new(self):
+        b = self.backend("{noIds: true, brain: (t) => t.includes('msg1') ? null : 'ECHO:\\n' + t}", timeout=2)
+        self.assertEqual(b.send("msg0"), "ECHO:\nmsg0")
+        b.page.evaluate("""() => document.getElementById('send').addEventListener('click', () => setTimeout(() => {
+            const r = document.querySelectorAll('[data-testid=markdown-reply]'); r[r.length - 1].setAttribute('data-message-id', 'late');
+        }, 500))""")
+        with self.assertRaises(BackendError):
+            b.send("msg1")
+
+    def test_stale_state_is_dumped_as_stale(self):
+        b = self.backend("{noIds: true, removeOldest: true, "
+                         "brain: (t) => t.includes('msg2') ? null : 'ECHO:\\n' + t}", timeout=2)
+        b.debug_dir = str(Path(self.tmp.name) / "dbg")
+        b.send("msg0")
+        b.send("msg1")
+        with self.assertRaises(BackendError):
+            b.send("msg2")
+        names = [p.name for p in (Path(self.tmp.name) / "dbg").iterdir()]
+        self.assertTrue(any("stale" in n for n in names), names)
+        self.assertFalse(any("no_reply" in n for n in names), names)
+
     def test_model_chain_is_deduplicated(self):
         b = self.backend(model="Sonnet 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
         self.assertEqual(b.use_next_model(), "GPT-6")

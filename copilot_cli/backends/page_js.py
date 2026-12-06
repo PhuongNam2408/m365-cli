@@ -60,12 +60,19 @@ async (sel) => {
 }
 """
 
-# Click the newest Copy button and return what it tried to put on the clipboard.
+# Click the Copy button that belongs to the NEWEST reply and return what it tried to put on the clipboard.
+# Ownership by DOM position: a button inside the newest reply's [role=article] (else anywhere in the page)
+# that is inside or follows the newest response element. No such button yet (it renders late) -> null.
 COPY_LAST_JS = r"""
-async (sels) => {
+async ([copySels, respSels]) => {
   window.__ccliCap = null;
+  let resp = null;
+  for (const s of respSels) { const a = document.querySelectorAll(s); if (a.length) { resp = a[a.length - 1]; break; } }
+  if (!resp) return null;
+  const scope = resp.closest('[role=article]') || document;
   let btns = [];
-  for (const s of sels) { btns = [...document.querySelectorAll(s)]; if (btns.length) break; }
+  for (const s of copySels) { btns = [...scope.querySelectorAll(s)]; if (btns.length) break; }
+  btns = btns.filter(b => resp.contains(b) || (resp.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
   if (!btns.length) return null;
   btns[btns.length - 1].click();
   for (let i = 0; i < 30 && window.__ccliCap === null; i++) await new Promise(r => setTimeout(r, 100));

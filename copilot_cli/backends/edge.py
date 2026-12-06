@@ -13,7 +13,6 @@ Findings from testing the real page (copilot.cloud.microsoft, Dec 2026):
 from __future__ import annotations
 
 import json
-import re
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -61,6 +60,8 @@ class EdgeBackend(Backend):
         self._stop_clicked = False
         self.model_warning = None
         self.debug_dir = None
+        self._prev_raw = None     # raw text and DOM text returned for the previous reply
+        self._prev_dom = None
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -313,18 +314,6 @@ class EdgeBackend(Backend):
                 raise ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
         return notice
 
-    @staticmethod
-    def _alnum(s: str) -> str:
-        return re.sub(r"\W+", "", s).lower()
-
-    def _same_reply(self, raw: str, dom_text: str) -> bool:
-        """Does the Copy-button text belong to the reply whose DOM text is dom_text? (the Copy button of a
-        new reply may render late, and the newest button is then the previous reply's)"""
-        a, b = self._alnum(raw)[:40], self._alnum(dom_text)[:40]
-        if not a or not b:
-            return True
-        return a in self._alnum(dom_text) or b in self._alnum(raw)
-
     def _state(self):
         try:
             return self.page.evaluate(js.STATE_JS, [self.sel["response"], self.sel["stop_button"],
@@ -348,7 +337,8 @@ class EdgeBackend(Backend):
             r = st["reply"]
             if not r or not r["text"].strip():
                 return False
-            return r["text"] != before_text or (r["id"] is not None and r["id"] != before_id)
+            rid = r["id"]
+            return r["text"] != before_text or bool(before_id and rid and rid != before_id)
 
         def steady_notice(st):
             """Text of a notice card (instead of a reply) that has stayed unchanged for 2 s, else None."""
@@ -382,7 +372,7 @@ class EdgeBackend(Backend):
             if n:
                 return self._notice_reply(n)
             if time.time() > deadline:
-                self.debug_dump("no_reply")
+                self.debug_dump("stale" if st["reply"] and st["reply"]["text"] == before_text else "no_reply")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
             tick("waiting", 0)
             time.sleep(self.poll)
@@ -430,19 +420,24 @@ class EdgeBackend(Backend):
         if self._stop_requested:
             raise KeyboardInterrupt
         tick("copying", len(text))
-        # 3) the raw text via the Copy button (full code blocks) when it belongs to this reply, else the DOM
+        # 3) the raw text via the Copy button of THIS reply (full code blocks), else from the DOM
         raw = None
-        for _ in range(6):
+        end = time.time() + 6
+        while True:
             try:
-                raw = self.page.evaluate(js.COPY_LAST_JS, self.sel.get("copy_button", []))
+                got = self.page.evaluate(js.COPY_LAST_JS, [self.sel.get("copy_button", []), self.sel["response"]])
             except Exception:  # noqa: BLE001
-                raw = None
-            if raw and raw.strip() and self._same_reply(raw, text):
+                got = None
+            # a Copy text identical to the previous reply's is that reply's button, unless the replies really are alike
+            if got and got.strip() and not (got == self._prev_raw and text != self._prev_dom):
+                raw = got
                 break
-            raw = None
+            if time.time() >= end:
+                break
             time.sleep(0.3)
         if not raw:
             raw = self.page.evaluate(js.DOM_TEXT_JS, self.sel["response"]) or ""
         if not raw.strip():
             raise BackendError("Copilot trả lời rỗng.")
+        self._prev_raw, self._prev_dom = raw, text
         return raw.strip()
