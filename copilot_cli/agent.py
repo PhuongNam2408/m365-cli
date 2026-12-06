@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,40 +20,80 @@ KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
 
 
 CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lại với phạm vi nhỏ hơn]"
+DROP_NOTE = "[... đã bỏ {n} kết quả công cụ vì tin nhắn quá dài: {names}; hãy gọi lại ít công cụ hơn mỗi lượt]"
 RESULT_END = "[[/RESULT]]"
+RESULT_HEAD_RE = re.compile(r"^\[\[RESULT\s+(\S+)")
+
+
+def _min_len(r: str) -> int:
+    """Smallest size a result can be cut to: header line + cut note + [[/RESULT]]."""
+    tail = len(RESULT_END) + 1 if r.endswith(RESULT_END) else 0
+    head = len(r.split("\n", 1)[0])
+    return min(len(r), head + 1 + len(CUT_NOTE.format(n="9" * len(str(len(r))))) + tail)
 
 
 def _cut_result(r: str, budget: int) -> str:
-    """Cut one result at a line boundary so it fits budget, keeping its [[/RESULT]] line."""
+    """Cut one result at a line boundary to fit budget; never inside the header line, always keeps
+    [[/RESULT]]. budget must be >= _min_len(r) (otherwise the minimal form is returned)."""
     if len(r) <= budget:
         return r
     tail = "\n" + RESULT_END if r.endswith(RESULT_END) else ""
     body = r[: len(r) - len(tail)]
-    reserve = len(CUT_NOTE.format(n=len(str(len(r))) * "9")) + 1 + len(tail)
-    keep = max(0, budget - reserve)
-    kept = body[:keep]
-    nl = kept.rfind("\n")
-    if len(body) > keep and body[keep:keep + 1] == "\n":
-        pass   # the cut already falls on a line boundary
-    elif nl > 0:
-        kept = kept[:nl]
-    return f"{kept}\n{CUT_NOTE.format(n=len(body) - len(kept))}{tail}"
+    head, _, rest = body.partition("\n")
+    note_len = len(CUT_NOTE.format(n="9" * len(str(len(r)))))
+    keep = budget - (len(head) + 1 + note_len + len(tail)) - 1
+    kept = ""
+    if keep > 0:
+        kept = rest[:keep]
+        if rest[keep:keep + 1] != "\n":
+            kept = kept[: max(kept.rfind("\n"), 0)]
+    cut = len(body) - len(head) - 1 - len(kept) if rest or kept else 0
+    note = CUT_NOTE.format(n=max(cut, 0))
+    return head + "\n" + (kept + "\n" if kept else "") + note + tail
+
+
+def _share(results: list, avail: int) -> list:
+    """Water-filling with floors: short results stay whole, the rest is split evenly,
+    nobody goes below its minimum (the caller guarantees the minimums fit)."""
+    mins = [_min_len(r) for r in results]
+    order = sorted(range(len(results)), key=lambda i: len(results[i]))
+    later_min = sum(mins)
+    shares, left = {}, avail
+    for pos, i in enumerate(order):
+        later_min -= mins[i]
+        fair = left // (len(order) - pos)
+        shares[i] = min(len(results[i]), max(mins[i], min(fair, left - later_min)))
+        left -= shares[i]
+    return [_cut_result(r, shares[i]) for i, r in enumerate(results)]
+
+
+def _drop_line(dropped: list) -> str:
+    names = []
+    for r in dropped:
+        m = RESULT_HEAD_RE.match(r)
+        n = m.group(1) if m else "khác"
+        if n not in names:
+            names.append(n)
+    return DROP_NOTE.format(n=len(dropped), names=", ".join(names))
 
 
 def fit_results(results: list, limit: int) -> str:
-    """Join tool results with a blank line; when over limit, share the budget water-filling style:
-    short results stay whole, the leftover is split evenly among the long ones, each cut on a line boundary."""
+    """Join tool results with a blank line. Over limit: short results stay whole and the leftover is
+    shared among the long ones, each cut on a line boundary (header and [[/RESULT]] always kept).
+    If even the minimal forms do not fit, the trailing results are replaced by one 'đã bỏ' line.
+    The returned text is never longer than limit."""
     joined = "\n\n".join(results)
     if len(joined) <= limit or not results:
         return joined
-    avail = limit - 2 * (len(results) - 1)
-    order = sorted(range(len(results)), key=lambda i: len(results[i]))
-    shares, left = {}, avail
-    for pos, i in enumerate(order):
-        fair = left // (len(order) - pos)
-        shares[i] = min(len(results[i]), fair)
-        left -= shares[i]
-    return "\n\n".join(_cut_result(r, shares[i]) for i, r in enumerate(results))
+    mins = [_min_len(r) for r in results]
+    if sum(mins) + 2 * (len(results) - 1) <= limit:
+        return "\n\n".join(_share(results, limit - 2 * (len(results) - 1)))
+    for k in range(len(results) - 1, 0, -1):
+        drop = _drop_line(results[k:])
+        if sum(mins[:k]) + 2 * k + len(drop) <= limit:
+            kept = _share(results[:k], limit - 2 * k - len(drop))
+            return "\n\n".join(kept + [drop])
+    return _drop_line(results)[:limit]
 
 
 @dataclass

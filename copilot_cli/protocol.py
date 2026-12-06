@@ -119,6 +119,12 @@ def parse_reply(reply: str) -> ParseResult:
                 errors.append(f"[[TOOL {call.name}]]: không hiểu dòng: {line.strip()[:80]}")
         if section:
             close_section()
+        if len(pairs) > 1 and any(n is None for _, n in pairs):
+            bad = [i for i, (_, n) in enumerate(pairs, 1) if n is None]
+            errors.append(f"[[TOOL {call.name}]]: [[OLD]] thứ {', '.join(map(str, bad))} thiếu [[NEW]] đi kèm; "
+                          "khối này chưa được chạy, hãy gửi lại đủ cặp [[OLD]]/[[NEW]].")
+            pos = end.end()
+            continue
         if len(pairs) > 1:
             call.args["edits"] = [(o, n or "") for o, n in pairs]
         calls.append(call)

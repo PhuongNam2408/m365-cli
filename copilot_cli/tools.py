@@ -152,19 +152,21 @@ class Workspace:
         what = f"văn bản trích từ {kind[1:].upper()}, " if extracted else ""
         head_room = len(self.rel(p)) + len(what) + 120   # the note line, with margin
         budget = max(200, self.max_output - head_room)
-        rows, used = [], 0
+        rows, used, long_line = [], 0, None
         for i in range(s, e + 1):
             row = f"{i}| {show_indent(lines[i - 1])}"
             if used + len(row) + 1 > budget:
                 if not rows:   # a single line longer than the budget: keep its head
                     rows.append(row[:budget])
-                    e = i
+                    e = long_line = i
                 else:
                     e = i - 1
                 break
             rows.append(row)
             used += len(row) + 1
         note = f"[{self.rel(p)}: {what}dòng {s}-{e} / tổng {total} dòng]"
+        if long_line:
+            note += f" (dòng {long_line} bị cắt vì quá dài)"
         if e < total:
             note += f" — còn tiếp, đọc tiếp bằng start: {e + 1}"
         return f"{note}\n" + "\n".join(rows)

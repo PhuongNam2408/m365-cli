@@ -120,3 +120,64 @@ class MultiEditTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import random
+from copilot_cli.protocol import parse_reply as _parse
+
+
+def _check(tc, results, limit):
+    out = fit_results(results, limit)
+    tc.assertLessEqual(len(out), limit)
+    return out
+
+
+class FitResultsInvariants(unittest.TestCase):
+    def _assert_parts(self, out):
+        for part in out.split("\n\n"):
+            if part.startswith("[... đã bỏ"):
+                continue
+            self.assertTrue(part.startswith("[[RESULT "), part[:60])
+            self.assertTrue(part.endswith("[[/RESULT]]"), part[-60:])
+
+    def test_many_tiny_plus_huge(self):
+        rs = [format_result("t%d" % i, "x") for i in range(40)] + [format_result("big", "\n".join("r%d" % i for i in range(5000)))]
+        out = _check(self, rs, 3500)
+        self._assert_parts(out)
+
+    def test_many_medium(self):
+        rs = [format_result("m%d" % i, "\n".join("line %d" % j for j in range(60))[:400]) for i in range(30)]
+        out = _check(self, rs, 1500)
+        self._assert_parts(out)
+        self.assertIn("đã bỏ", out)
+
+    def test_property(self):
+        rnd = random.Random(1234)
+        for _ in range(200):
+            n = rnd.randint(1, 45)
+            rs = []
+            for i in range(n):
+                size = rnd.choice([0, 1, 20, 200, 400, 3000, 20000])
+                body = "\n".join("row %d %s" % (j, "z" * rnd.randint(0, 40)) for j in range(size // 12))
+                body = body or "x"
+                rs.append(format_result(rnd.choice(["read_file", "search", "run_command"]), body, rnd.random() < .8))
+            limit = rnd.choice([300, 1000, 1500, 3500, 6000, 15000])
+            out = _check(self, rs, limit)
+            self._assert_parts(out)
+
+
+class MinorsTest(unittest.TestCase):
+    def test_long_line_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text("x" * 5000 + "\nshort\n")
+            out = Workspace(d, max_output=1000).read_file("a.txt")
+            self.assertIn("dòng 1 bị cắt vì quá dài", out.split("\n")[0])
+            self.assertLessEqual(len(out), 1000)
+
+    def test_multi_old_without_new_is_error(self):
+        r = _parse("[[TOOL edit_file]]\npath: m.c\n[[OLD]]\naa\n[[NEW]]\nbb\n[[OLD]]\ncc\n[[END]]")
+        self.assertEqual(r.calls, [])
+        self.assertTrue(r.errors)
+        r = _parse("[[TOOL edit_file]]\npath: m.c\n[[OLD]]\naa\n[[END]]")   # single pair unchanged
+        self.assertEqual(r.calls[0].args["new"] if "new" in r.calls[0].args else "", "")
+        self.assertEqual(r.errors, [])
