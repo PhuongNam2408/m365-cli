@@ -1,0 +1,99 @@
+"""Unattended runner: command guard and job execution with a scripted backend."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from copilot_cli import runner
+from copilot_cli.runner import check_command
+
+
+class CommandGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self.tmp.name).resolve()
+        (self.ws / "t.py").write_text("print(1)")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def allowed(self, cmd):
+        self.assertIsNone(check_command(cmd, self.ws), cmd)
+
+    def blocked(self, cmd):
+        self.assertIsNotNone(check_command(cmd, self.ws), cmd)
+
+    def test_build_and_read_commands_allowed(self):
+        for cmd in ["cmake -S . -B build -G Ninja", "cmake --build build", "ninja -C build",
+                    "west build -b gd32f403z_eval app", "arm-none-eabi-size build/bin/test.elf",
+                    "gcc -o build/t tests/host/test_ntp.c && ./build/t", "python -m unittest discover",
+                    "python t.py", "Get-ChildItem src -Recurse | Select-String ntp", "git status",
+                    "findstr /s /i ntp *.c", "dir build\\bin", "echo ok > build/log.txt"]:
+            self.allowed(cmd)
+
+    def test_dangerous_commands_blocked(self):
+        for cmd in ["Remove-Item -Recurse C:\\Users", "rm -rf /", "del /s *.c", "python -c \"import os\"",
+                    "curl http://x", "Invoke-WebRequest http://x", "echo $(Remove-Item x)", "git push",
+                    "echo x > C:\\Windows\\a.txt", "echo x > ../outside.txt", "powershell -c whoami",
+                    "cmake -E rm -rf src", "python C:\\tools\\evil.py", "C:\\Windows\\System32\\cmd.exe /c dir",
+                    "Start-Process notepad", "iex 'dir'"]:
+            self.blocked(cmd)
+
+
+class FakeBackend:
+    max_message_chars = 15000
+    current_model = "Fake"
+
+    def __init__(self):
+        self.replies = ["[[TOOL write_file]]\npath: hello.txt\n[[CONTENT]]\nxin chào\n[[END]]\n"
+                        "[[TOOL run_command]]\ncommand: rm -rf /\n[[END]]", "Xong."]
+
+    def start(self): pass
+    def new_chat(self): pass
+    def close(self): pass
+
+    def send(self, text, progress=None):
+        return self.replies.pop(0)
+
+
+class RunJob(unittest.TestCase):
+    def test_job_runs_on_copy_logs_and_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src_ws"
+            (src / "Debug").mkdir(parents=True)
+            (src / "a.c").write_text("int a;\n")
+            (src / "Debug" / "big.o").write_text("x")
+            job = {"id": "t1", "workspace": str(src), "requests": ["tạo hello.txt"]}
+            jf = tmp / "t1.json"
+            jf.write_text(json.dumps(job), encoding="utf-8")
+            old_runs = runner.RUNS
+            runner.RUNS = tmp / "runs"
+            import copilot_cli.main as main_mod
+            old_mb = main_mod.make_backend
+            main_mod.make_backend = lambda cfg, args: FakeBackend()
+            try:
+                self.assertEqual(runner.run_job(str(jf)), 0)
+            finally:
+                runner.RUNS = old_runs
+                main_mod.make_backend = old_mb
+            out = tmp / "runs" / "t1"
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertIsNone(res["error"])
+            self.assertEqual(res["requests"][0]["answer"], "Xong.")
+            self.assertTrue((out / "ws" / "hello.txt").exists())      # edit applied in the copy
+            self.assertFalse((src / "hello.txt").exists())            # original untouched
+            self.assertFalse((out / "ws" / "Debug").exists())         # excluded
+            log = (out / "events.log").read_text(encoding="utf-8")
+            self.assertIn("BLOCKED", log)
+            lines = (out / "transcript.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 4)                            # 2 turns x (sent, reply)
+            self.assertIn("Lệnh bị chặn", json.loads(lines[2])["sent"])
+
+
+if __name__ == "__main__":
+    unittest.main()

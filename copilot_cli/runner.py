@@ -1,0 +1,336 @@
+"""Chạy test tự động, không cần người ngồi trước máy.
+
+    copilot.bat daemon          # theo dõi testruns/queue/*.json, chạy lần lượt từng job
+    copilot.bat job <file.json> # chạy 1 job (daemon gọi lệnh này trong tiến trình con)
+
+Mỗi job chạy trên BẢN SAO của workspace (testruns/<id>/ws), tự đồng ý thay đổi file trong bản sao,
+nhưng lệnh shell chỉ được chạy nếu nằm trong danh sách cho phép (build/test/đọc). Kết quả:
+testruns/<id>/result.json, transcript.jsonl (mọi tin nhắn gửi/nhận), events.log, console.log.
+Tạo file testruns/STOP để dừng daemon.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent.parent
+RUNS = APP_DIR / "testruns"
+DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".copilot-cli-cache"]
+
+# --------------------------------------------------------------------------- command guard
+ALLOWED = {
+    "cmake", "ninja", "make", "mingw32-make", "ctest", "west",
+    "gcc", "g++", "cc", "clang", "arm-none-eabi-gcc", "arm-none-eabi-g++", "arm-none-eabi-size",
+    "arm-none-eabi-objdump", "arm-none-eabi-objcopy", "arm-none-eabi-nm", "arm-none-eabi-readelf",
+    "arm-zephyr-eabi-gcc", "arm-zephyr-eabi-size", "arm-zephyr-eabi-objdump",
+    "dir", "ls", "cat", "type", "echo", "findstr", "grep", "where", "which", "pwd", "head", "tail", "wc",
+    "get-childitem", "gci", "get-content", "gc", "select-string", "test-path", "write-output", "write-host",
+    "cd", "set-location", "pushd", "popd", "mkdir", "md", "new-item", "measure-object", "sort-object",
+    "select-object", "format-list", "format-table", "out-string", "true", "exit",
+}
+DENY_PATTERNS = [r"\$\(", r"`", r"(?i)\binvoke-expression\b", r"(?i)\biex\b", r"(?i)remove-item",
+                 r"(?i)\brm\b", r"(?i)\bdel\b", r"(?i)\brmdir\b", r"(?i)\bformat\b\s+[a-z]:",
+                 r"(?i)invoke-webrequest", r"(?i)\bcurl\b", r"(?i)\bwget\b", r"(?i)start-process",
+                 r"(?i)\bshutdown\b", r"(?i)\breg\b\s", r"(?i)set-executionpolicy", r"(?i)\s-e\s+(rm|remove)"]
+
+
+def check_command(command: str, workspace: Path) -> str | None:
+    """Return None if the command may run unattended, else a Vietnamese reason."""
+    for pat in DENY_PATTERNS:
+        if re.search(pat, command):
+            return f"mẫu bị cấm '{pat}'"
+    for m in re.finditer(r">+\s*([^\s|;&]+)", command):
+        target = m.group(1).strip("'\"")
+        if re.match(r"^([a-zA-Z]:|\\\\|/)", target) or ".." in target:
+            return f"không được ghi ra ngoài workspace ({target})"
+    for seg in re.split(r"&&|\|\||;|\|", command):
+        seg = seg.strip().lstrip("&").strip()
+        if not seg:
+            continue
+        try:
+            parts = shlex.split(seg, posix=False)
+        except ValueError:
+            parts = seg.split()
+        first = parts[0].strip("'\"")
+        name = re.split(r"[\\/]", first)[-1].lower()
+        name = re.sub(r"\.(exe|cmd|bat|ps1)$", "", name)
+        if name in ("python", "python3", "py"):
+            rest = [p.strip("'\"") for p in parts[1:]]
+            if rest[:2] in (["-m", "unittest"], ["-m", "pytest"], ["-m", "west"]) or rest[:1] == ["--version"]:
+                continue
+            if rest and rest[0].endswith(".py") and _inside(workspace, rest[0]):
+                continue
+            return "python chỉ được chạy file .py trong workspace hoặc -m unittest/pytest/west"
+        if name == "git":
+            if len(parts) > 1 and parts[1].lower() in ("status", "diff", "log", "show"):
+                continue
+            return "git chỉ được dùng status/diff/log/show"
+        if name in ALLOWED:
+            continue
+        if re.search(r"[\\/]", first) and _inside(workspace, first):
+            continue   # a program built inside the workspace (e.g. host unit tests)
+        return f"lệnh '{name}' không nằm trong danh sách cho phép"
+    return None
+
+
+def _inside(workspace: Path, p: str) -> bool:
+    p = p.strip("'\"")
+    if os.name != "nt" and re.match(r"^([a-zA-Z]:|\\\\)", p):
+        return False   # a Windows absolute path can never be inside a POSIX workspace
+    try:
+        q = Path(p)
+        q = (workspace / q) if not q.is_absolute() else q
+        q = q.resolve()
+        return q == workspace or workspace in q.parents
+    except (OSError, ValueError):
+        return False
+
+
+# --------------------------------------------------------------------------- tool detection
+def detect_tool_dirs() -> list:
+    home = Path.home()
+    pats = [
+        str(Path(sys.executable).parent),
+        str(home / "zephyr-sdk-*" / "arm-zephyr-eabi" / "bin"),
+        str(home / "zephyrproject" / ".venv" / "Scripts"),
+        r"C:\Program Files (x86)\GNU Arm Embedded Toolchain\*\bin",
+        r"C:\Program Files\Arm GNU Toolchain*\*\bin",
+        r"C:\Program Files (x86)\Arm GNU Toolchain*\*\bin",
+        r"C:\Program Files\Arm\GNU Toolchain*\*\bin",
+        r"C:\ST\STM32CubeIDE*\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32*\tools\bin",
+        r"C:\ST\STM32CubeIDE*\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make*\tools\bin",
+        r"C:\GD32EmbeddedBuilder*\Tools\*\bin", r"C:\GD32EmbeddedBuilder*\Tools\*\*\bin",
+        r"D:\GD32EmbeddedBuilder*\Tools\*\bin", r"D:\GD32EmbeddedBuilder*\Tools\*\*\bin",
+        str(home / "AppData" / "Local" / "Programs" / "GD32EmbeddedBuilder*" / "Tools" / "*" / "bin"),
+        r"C:\Program Files\CMake\bin", r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin", r"C:\MinGW\bin",
+        r"C:\Program Files\Git\usr\bin",
+    ]
+    out = []
+    for pat in pats:
+        for d in sorted(glob.glob(pat)):
+            if os.path.isdir(d) and d not in out:
+                out.append(d)
+    return out
+
+
+def tool_env() -> tuple:
+    env = dict(os.environ)
+    dirs = detect_tool_dirs()
+    env["PATH"] = os.pathsep.join(dirs + [env.get("PATH", "")])
+    home = Path.home()
+    sdk = sorted(glob.glob(str(home / "zephyr-sdk-*")))
+    if sdk and "ZEPHYR_SDK_INSTALL_DIR" not in env:
+        env["ZEPHYR_SDK_INSTALL_DIR"] = sdk[-1]
+    if (home / "zephyrproject" / "zephyr").is_dir() and "ZEPHYR_BASE" not in env:
+        env["ZEPHYR_BASE"] = str(home / "zephyrproject" / "zephyr")
+    found = {}
+    for exe in ("arm-none-eabi-gcc", "arm-zephyr-eabi-gcc", "gcc", "cmake", "ninja", "make", "west", "git"):
+        found[exe] = shutil.which(exe, path=env["PATH"])
+    return env, dirs, found
+
+
+# --------------------------------------------------------------------------- unattended UI
+class UnattendedUI:
+    def __init__(self, workspace: Path, log_path: Path):
+        self.workspace = workspace
+        self.log = open(log_path, "a", encoding="utf-8")
+
+    def _w(self, kind, text):
+        self.log.write(f"{time.strftime('%H:%M:%S')} [{kind}] {text}\n")
+        self.log.flush()
+
+    def progress(self, p):
+        pass
+
+    def prose(self, text):
+        self._w("prose", text.replace("\n", " ")[:500])
+
+    def status(self, text):
+        self._w("status", text)
+
+    def tool(self, name, label):
+        self._w("tool", f"{name} {label}"[:300])
+
+    def tool_result(self, name, ok, summary):
+        self._w("ok" if ok else "ERR", f"{name}: {summary}".replace("\n", " | ")[:600])
+
+    def confirm(self, kind, title, detail):
+        if kind == "command":
+            why = check_command(detail, self.workspace)
+            if why:
+                self._w("BLOCKED", f"{detail} — {why}")
+                return False, (f"Lệnh bị chặn trong chế độ test tự động: {why}. "
+                               "Hãy dùng lệnh build/test/đọc thông thường (cmake, ninja, west, gcc, python -m unittest...).")
+        self._w("approve", f"{title}: {detail.splitlines()[0][:200] if detail else ''}")
+        return True, ""
+
+
+# --------------------------------------------------------------------------- one job
+def _copy_workspace(src: Path, dst: Path, exclude) -> None:
+    if not src.is_dir():
+        raise FileNotFoundError(f"workspace nguồn không tồn tại: {src}")
+    ignore = shutil.ignore_patterns(*exclude)
+    shutil.copytree(src, dst, ignore=ignore)
+
+
+def run_job(job_file: str) -> int:
+    from .agent import Agent
+    from .backends.base import BackendError
+    from .main import load_config, make_backend, DEFAULT_CONFIG
+    from .tools import Workspace
+
+    job = json.loads(Path(job_file).read_text(encoding="utf-8"))
+    jid = job["id"]
+    out = RUNS / jid
+    if out.exists():
+        out.rename(RUNS / f"{jid}.prev-{time.strftime('%Y%m%d-%H%M%S')}")
+    out.mkdir(parents=True)
+    (out / "job.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    result = {"id": jid, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "requests": [], "error": None}
+    transcript = open(out / "transcript.jsonl", "a", encoding="utf-8")
+    t0 = time.time()
+
+    def save():
+        result["total_secs"] = round(time.time() - t0, 1)
+        (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    backend = None
+    try:
+        src = Path(job["workspace"])
+        if not src.is_absolute():
+            src = APP_DIR / src
+        ws_dir = out / "ws"
+        _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
+        cfg = load_config(DEFAULT_CONFIG)
+
+        class A:  # argparse-like options for make_backend
+            headless = job.get("headless")
+            model = job.get("model")
+        backend = make_backend(cfg, A)
+        if job.get("max_message_chars"):
+            backend.max_message_chars = job["max_message_chars"]
+        orig_send = backend.send
+        turn = [0]
+
+        def logged_send(text, progress=None):
+            turn[0] += 1
+            t = time.time()
+            transcript.write(json.dumps({"turn": turn[0], "t": time.strftime("%H:%M:%S"), "sent": text},
+                                        ensure_ascii=False) + "\n")
+            transcript.flush()
+            reply = orig_send(text, progress=progress)
+            transcript.write(json.dumps({"turn": turn[0], "secs": round(time.time() - t, 1), "reply": reply},
+                                        ensure_ascii=False) + "\n")
+            transcript.flush()
+            return reply
+        backend.send = logged_send
+
+        ws = Workspace(str(ws_dir), shell=job.get("shell", cfg.get("shell", "auto")),
+                       max_output=cfg.get("max_tool_output_chars", 12000))
+        ui = UnattendedUI(ws.root, out / "events.log")
+        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40))
+        for d in job.get("docs", []):
+            p = Path(d) if Path(d).is_absolute() else APP_DIR / d
+            st = agent.attach_docs(str(p), cache_dir=str(APP_DIR / ".copilot-cli-cache"))
+            ui.status(f"docs {st.name}: {st.files} file, {st.chunks} chunk, {len(st.skipped)} bỏ qua")
+        backend.start()
+        agent.new_chat()
+        result["model"] = backend.current_model
+        for req in job["requests"]:
+            t = time.time()
+            ui.status(f"YÊU CẦU: {req[:300]}")
+            try:
+                answer = agent.ask(req)
+                err = None
+            except BackendError as ex:
+                answer, err = "", f"BackendError: {ex}"
+            s = agent.stats[-1] if agent.stats else None
+            result["requests"].append({
+                "request": req, "answer": answer, "error": err, "secs": round(time.time() - t, 1),
+                "turns": len(s.turns) if s else 0, "copilot_secs": round(s.copilot_secs, 1) if s else 0,
+                "format_errors": s.format_errors if s else 0, "finished": bool(s and s.finished)})
+            save()
+            if err:
+                break
+    except Exception as ex:  # noqa: BLE001 - record everything for the post-mortem
+        result["error"] = f"{type(ex).__name__}: {ex}"
+        result["traceback"] = traceback.format_exc()
+    finally:
+        try:
+            if backend:
+                backend.close()
+        except Exception:  # noqa: BLE001
+            pass
+        result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        save()
+        transcript.close()
+    return 0 if not result["error"] else 1
+
+
+# --------------------------------------------------------------------------- daemon
+def _heartbeat(state: str, current=None, tools=None, extra=None):
+    info = {"pid": os.getpid(), "time": time.strftime("%Y-%m-%d %H:%M:%S"), "state": state,
+            "current_job": current, "python": sys.version.split()[0]}
+    if tools is not None:
+        info["tools"] = tools
+    if extra:
+        info.update(extra)
+    (RUNS / "_daemon.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def daemon(poll_secs: float = 5.0) -> int:
+    for d in ("queue", "running", "done"):
+        (RUNS / d).mkdir(parents=True, exist_ok=True)
+    env, dirs, found = tool_env()
+    if not found.get("cmake") or not found.get("ninja"):
+        print("Đang cài cmake + ninja vào .venv (một lần)...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "cmake", "ninja"], check=False)
+        env, dirs, found = tool_env()
+    tools = {"found": found, "dirs": dirs}
+    print(f"copilot-cli daemon · theo dõi {RUNS / 'queue'} · tạo file {RUNS / 'STOP'} để dừng")
+    for k, v in found.items():
+        print(f"  {k:<20} {v or '(không có)'}")
+    _heartbeat("idle", tools=tools)
+    while True:
+        if (RUNS / "STOP").exists():
+            _heartbeat("stopped", tools=tools)
+            print("Thấy file STOP, dừng daemon.")
+            return 0
+        jobs = sorted((RUNS / "queue").glob("*.json"))
+        if not jobs:
+            _heartbeat("idle", tools=tools)
+            time.sleep(poll_secs)
+            continue
+        jf = jobs[0]
+        try:
+            job = json.loads(jf.read_text(encoding="utf-8"))
+            jid = job["id"]
+        except (OSError, ValueError, KeyError) as ex:
+            print(f"Job hỏng {jf.name}: {ex}")
+            jf.rename(RUNS / "done" / (jf.name + ".invalid"))
+            continue
+        running = RUNS / "running" / jf.name
+        jf.replace(running)
+        _heartbeat("running", current=jid, tools=tools)
+        print(time.strftime("%H:%M:%S"), "▶", jid)
+        log_dir = RUNS / "_console"
+        log_dir.mkdir(exist_ok=True)
+        timeout = float(job.get("timeout_min", 45)) * 60
+        with open(log_dir / f"{jid}.log", "w", encoding="utf-8") as log:
+            try:
+                rc = subprocess.run([sys.executable, "-m", "copilot_cli", "job", str(running)], cwd=APP_DIR,
+                                    env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                rc = "timeout"
+        print(time.strftime("%H:%M:%S"), "■", jid, "rc =", rc)
+        running.replace(RUNS / "done" / jf.name)

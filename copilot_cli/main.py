@@ -126,6 +126,12 @@ class StopOnCtrlC:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "daemon":
+        from .runner import daemon
+        return daemon()
+    if argv and argv[0] == "job":
+        from .runner import run_job
+        return run_job(argv[1])
     if argv and argv[0] == "eval":
         from .evals import main as eval_main
         return eval_main(argv[1:])
