@@ -128,11 +128,51 @@ class AgentSplitTest(unittest.TestCase):
                 self.assertIn("chỉ ghi nhận", m)
             self.assertIn("PHẦN 1/%d" % n, be.sent[0])
             self.assertIn("Bạn", be.sent[0])                      # system prompt rides with part 1
-            self.assertTrue(be.sent[-1].startswith(LAST % (n, n)))
+            self.assertTrue(be.sent[-1].startswith(f"[PHẦN {n}/{n} — đây là phần cuối. Nhắc lại yêu cầu gốc: «yêu cầu dòng 0"))
             joined = "".join(body(m) for m in be.sent[1:])
             self.assertTrue(joined.endswith(request[-50:]))
             self.assertEqual(sum(1 for s in statuses if "gọi công cụ" in s), 1)   # warned once, no execution
             self.assertEqual(len(ag.stats[-1].tool_names), 0)
+
+    def test_recap_restates_instruction_in_last_message(self):
+        with tempfile.TemporaryDirectory() as d:
+            be = SmartBackend()
+            ag = Agent(be, Workspace(d, shell="bash"), quiet_ui())
+            request = "HÃY DỊCH ĐOẠN DƯỚI SANG TIẾNG ANH\n" + "dữ liệu dán vào\n" * 3500
+            self.assertGreater(len(request), 50000)
+            ag.ask(request)
+            self.assertTrue(all(len(m) <= 6000 for m in be.sent))
+            self.assertIn("Nhắc lại yêu cầu gốc: «HÃY DỊCH ĐOẠN DƯỚI SANG TIẾNG ANH dữ liệu", be.sent[-1].split("\n", 1)[0])
+            self.assertIn(" … ", be.sent[-1].split("\n", 1)[0])       # long recap shortened
+
+    def test_recap_shows_mention_token_not_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "big.txt").write_text("nội dung lớn\n" * 5000, encoding="utf-8")
+            be = SmartBackend()
+            ag = Agent(be, Workspace(d, shell="bash"), quiet_ui())
+            original = "Tóm tắt @big.txt giúp tôi"
+            expanded, _ = expand_mentions(original, ag.ws)
+            ag.ask(expanded, recap=original)
+            head = be.sent[-1].split("\n", 1)[0]
+            self.assertIn("«Tóm tắt @big.txt giúp tôi»", head)
+            self.assertNotIn("nội dung lớn", head)
+            self.assertTrue(all(len(m) <= 6000 for m in be.sent))
+
+    def test_oversized_overhead_sent_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            be = SmartBackend()
+            be.max_message_chars = 15000
+            ag = Agent(be, Workspace(d, shell="bash"), quiet_ui())
+            ag.handoff = "bàn giao " * 1000            # ~9 000 chars of handoff + system prompt ≈ 12 000 overhead
+            request = "".join(f"dòng {i} " + "w" * 40 + "\n" for i in range(400))[:20000]
+            ag.ask(request)
+            self.assertTrue(all(len(m) <= 15000 for m in be.sent))
+            n = len(be.sent)
+            self.assertIn("PHẦN 1/%d — chỉ ghi nhận" % n, be.sent[0])
+            self.assertIn("bàn giao", be.sent[0])
+            self.assertNotIn("dòng 5 ", be.sent[0])     # the request is not in the first message
+            self.assertEqual("".join(body(m) for m in be.sent[1:]), request)
+            self.assertNotIn("[Tin nhắn đã bị cắt", "".join(be.sent))
 
     def test_short_request_unchanged(self):
         with tempfile.TemporaryDirectory() as d:

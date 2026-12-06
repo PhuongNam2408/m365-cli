@@ -340,7 +340,7 @@ class SessionRepl:
             asked, warnings = expand_mentions(text, self.ws)
             for w in warnings:
                 self.ui.status("Không đính kèm được " + w)
-            answer = self.agent.ask(asked)
+            answer = self.agent.ask(asked, recap=text)
             self.ui.clear_status()
             print("\n" + answer)
             s = self.agent.stats[-1]

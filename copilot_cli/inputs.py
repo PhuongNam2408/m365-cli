@@ -82,8 +82,18 @@ def expand_mentions(text: str, ws: Workspace, per_file: int = 20000) -> tuple[st
     return _MENTION.sub(sub, text), warnings
 
 
-def part_prefix(i: int, n: int) -> str:
+def make_recap(text: str) -> str:
+    """The request on one line; a long one is shortened to its first 400 and last 200 chars."""
+    one = " ".join(text.split())
+    if len(one) > 600:
+        one = one[:400] + " … " + one[-200:]
+    return one
+
+
+def part_prefix(i: int, n: int, recap: str = "") -> str:
     if i == n:
+        if recap:
+            return f"[PHẦN {n}/{n} — đây là phần cuối. Nhắc lại yêu cầu gốc: «{recap}» — hãy thực hiện yêu cầu]\n"
         return f"[PHẦN {n}/{n} — đây là phần cuối, hãy thực hiện yêu cầu]\n"
     return f'[PHẦN {i}/{n} — chỉ ghi nhận, CHƯA trả lời; trả lời đúng một câu "Đã nhận phần {i}/{n}"]\n'
 
@@ -106,19 +116,23 @@ def _chunks(text: str, cap: int) -> list[str]:
     return out
 
 
-def split_message(text: str, budget: int) -> list[str]:
-    """Parts of at most `budget` chars (prefix included); bodies concatenate back to `text`."""
-    if len(text) <= budget:
+def split_message(text: str, budget: int, recap: str = "", lead: int = 0) -> list[str]:
+    """Parts of at most `budget` chars (prefix included); bodies concatenate back to `text`. The last prefix
+    restates `recap` when given. `lead` = number of parts sent before these (numbering only); with lead > 0
+    even a text that fits gets a prefix."""
+    if len(text) <= budget and not lead:
         return [text]
-    n = 2
+    n = 1 if lead else 2
     while True:
-        longest = max(len(part_prefix(n - 1, n)), len(part_prefix(n, n)))
+        t = n + lead
+        longest = max(len(part_prefix(t - 1, t)), len(part_prefix(t, t, recap)))
         cap = budget - longest
         if cap < 1:
             raise ValueError("budget too small to split")
-        chunks = _chunks(text, cap)
+        chunks = _chunks(text, cap) or [""]
         if len(chunks) <= n:
             n = len(chunks)
             break
         n = len(chunks)
-    return [part_prefix(i, n) + body for i, body in enumerate(chunks, 1)]
+    t = n + lead
+    return [part_prefix(i + lead, t, recap) + body for i, body in enumerate(chunks, 1)]
