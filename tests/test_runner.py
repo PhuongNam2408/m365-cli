@@ -724,6 +724,41 @@ class JobValidation(JobFixture):
         res = self.result("bad1")
         self.assertIn("timeout_min", res["error"])
 
+    def test_unsafe_job_ids_are_rejected_and_daemon_keeps_running(self):
+        ids = ["a/b", "..", ".", "_console", "queue", "a\\b", ""]
+        for i in ids:
+            with self.assertRaises(ValueError, msg=repr(i)):
+                runner.validate_job({"id": i})
+        runner.validate_job({"id": "ok-1.2_x"})
+        for d in ("queue", "running", "done"):
+            (runner.RUNS / d).mkdir(exist_ok=True)
+        for n, i in enumerate(ids):
+            (runner.RUNS / "queue" / f"j{n}.json").write_text(json.dumps({"id": i}), encoding="utf-8")
+        real = runner._reject_job
+        seen = []
+
+        def reject(*a):
+            real(*a)
+            seen.append(a[0].name)
+            if len(seen) == len(ids):
+                (runner.RUNS / "STOP").write_text("")
+        before = {p for p in self.t.rglob("*")}
+        with mock.patch.object(runner, "tool_env", lambda: ({}, [], {"cmake": "x", "ninja": "x"})), \
+                mock.patch.object(runner, "should_reload", lambda *a: False), \
+                mock.patch.object(runner, "_reject_job", reject), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = runner.daemon(poll_secs=0.1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(seen), len(ids))
+        self.assertFalse(list((runner.RUNS / "running").glob("*")))
+        self.assertEqual(len(list((runner.RUNS / "done").glob("*.invalid"))), len(ids))
+        self.assertEqual(len(list((runner.RUNS / "done").glob("*.invalid.error.json"))), len(ids))
+        new = {p for p in self.t.rglob("*")} - before
+        for p in new:
+            self.assertTrue(runner.RUNS in p.parents, f"written outside testruns/: {p}")
+        self.assertFalse((self.t / "result.json").exists())
+        self.assertFalse((runner.RUNS / "result.json").exists())
+
     def test_session_exe_must_be_copilot_exe_inside_app_dir(self):
         app = runner.APP_DIR
         ok = app / "dist" / "copilot" / "COPILOT.EXE"

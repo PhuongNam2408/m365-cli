@@ -830,13 +830,24 @@ def resolve_session_exe(exe) -> str:
     return str(p)
 
 
+RESERVED_IDS = {"queue", "running", "done", "cancel", "hold", "stop", "all"}
+
+
+def safe_job_id(jid) -> bool:
+    """A job id becomes folder and file names under testruns/: plain name characters only, not . or ..,
+    not a folder the runner itself uses, not starting with _ (_console, _daemon.json)."""
+    return (isinstance(jid, str) and re.fullmatch(r"[\w.-]+", jid) is not None and jid not in (".", "..")
+            and not jid.startswith("_") and jid.lower() not in RESERVED_IDS)
+
+
 def validate_job(job) -> float:
     """Check a queued job before anything runs; returns the daemon timeout in seconds. Raises ValueError
     (Vietnamese message) for a malformed job."""
     if not isinstance(job, dict):
         raise ValueError("job phải là một đối tượng JSON")
-    if not isinstance(job.get("id"), str) or not job["id"]:
-        raise ValueError("job thiếu 'id' (chuỗi)")
+    if not safe_job_id(job.get("id")):
+        raise ValueError(f"'id' không hợp lệ ({job.get('id')!r}): chỉ dùng chữ, số, _ . - ; không phải . hoặc .., "
+                         "không bắt đầu bằng _, không trùng queue/running/done/cancel/hold")
     kind = job.get("kind", "agent")
     if kind not in ("agent", *KIND_RUNNERS):
         raise ValueError(f"kind không hợp lệ: {kind!r} (agent | {' | '.join(KIND_RUNNERS)})")
@@ -869,15 +880,18 @@ def validate_job(job) -> float:
 
 
 def _reject_job(jf: Path, job, why: str) -> None:
-    """Move an invalid queued job to done/ and leave a result.json (testruns/<id>/) saying why."""
+    """Move an invalid queued job to done/ and leave a result.json saying why: testruns/<id>/ when the id is a
+    safe name, else done/<file>.invalid.error.json (the id cannot be used as a folder name)."""
     print(f"Job không hợp lệ {jf.name}: {why}")
     jid = job.get("id") if isinstance(job, dict) else None
-    name = jid if isinstance(jid, str) and re.fullmatch(r"[\w.-]+", jid) else jf.stem
-    out = RUNS / name
+    data = {"id": jid if isinstance(jid, str) else None, "error": f"job không hợp lệ: {why}",
+            "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
     try:
-        out.mkdir(parents=True, exist_ok=True)
-        _write_json_atomic(out / "result.json", {"id": name, "error": f"job không hợp lệ: {why}",
-                                                 "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+        if safe_job_id(jid):
+            (RUNS / jid).mkdir(parents=True, exist_ok=True)
+            _write_json_atomic(RUNS / jid / "result.json", data)
+        else:
+            _write_json_atomic(RUNS / "done" / (jf.name + ".invalid.error.json"), data)
     except OSError:
         pass
     jf.replace(RUNS / "done" / (jf.name + ".invalid"))
