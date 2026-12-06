@@ -42,15 +42,50 @@ DENY_PATTERNS = [r"\$\(", r"`", r"(?i)\binvoke-expression\b", r"(?i)\biex\b", r"
                  r"(?i)invoke-webrequest", r"(?i)\bcurl\b", r"(?i)\bwget\b", r"(?i)start-process",
                  r"(?i)\bshutdown\b", r"(?i)\breg\b\s", r"(?i)set-executionpolicy", r"(?i)\s-e\s+(rm|remove)",
                  r"\{",                      # script blocks / calculated properties can run arbitrary code
-                 r"\)\s*\.\s*[A-Za-z_]\w*\s*\(",   # method call on a parenthesised result: ).Delete(
                  r"\]::"]                    # static .NET call: [IO.File]::Delete
+
+
+# member invocation (checked with quoted text masked): .'Delete'() .("Delete")() .Delete( chained calls
+MEMBER_PATTERNS = [r"""\.\s*['"(]""", r"\.\s*[A-Za-z_]\w*\s*\("]
+
+
+def _mask_quoted(text: str) -> str:
+    """Replace the content of '...' and "..." spans with 'x' (doubled quote = escaped), keeping the quotes."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"":
+            j = i + 1
+            while j < n:
+                if text[j] == c:
+                    if j + 1 < n and text[j + 1] == c:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(c + "x" * max(0, j - i - 1) + (c if j < n else ""))
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def check_command(command: str, workspace: Path) -> str | None:
     """Return None if the command may run unattended, else a Vietnamese reason."""
+    if "\r" in command or "\n" in command:
+        return "không được dùng xuống dòng (mỗi lệnh phải trên một dòng)"
     for pat in DENY_PATTERNS:
         if re.search(pat, command):
             return f"mẫu bị cấm '{pat}'"
+    masked = _mask_quoted(command)
+    for pat in MEMBER_PATTERNS:
+        if re.search(pat, masked):
+            return f"không được gọi phương thức/thành viên .NET (mẫu '{pat}')"
+    for mseg in re.split(r"&&|\|\||;|\|", masked):
+        mseg = re.sub(r"^(?:[\s&]|@?\()+", "", mseg)
+        if "(" in mseg:
+            return "không được dùng biểu thức con trong ngoặc ở vị trí đối số"
     for m in re.finditer(r">+\s*([^\s|;&]+)", command):
         target = m.group(1).strip("'\"")
         if re.match(r"^([a-zA-Z]:|\\\\|/)", target) or ".." in target:
@@ -78,6 +113,13 @@ def check_command(command: str, workspace: Path) -> str | None:
             if len(parts) > 1 and parts[1].lower() in ("status", "diff", "log", "show"):
                 continue
             return "git chỉ được dùng status/diff/log/show"
+        if name in ("new-item", "mkdir", "md"):
+            for a in parts[1:]:
+                a = a.strip("'\"")
+                if a.startswith("-") and ":" in a:
+                    a = a.split(":", 1)[1].strip("'\"")
+                if re.match(r"^([a-zA-Z]:|\\\\|/|\\)", a) or ".." in a:
+                    return f"{name} chỉ được tạo trong workspace ({a})"
         if name in ALLOWED:
             continue
         if re.search(r"[\\/]", first) and _inside(workspace, first):

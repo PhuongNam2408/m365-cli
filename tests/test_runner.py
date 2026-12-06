@@ -45,6 +45,23 @@ class CommandGuard(unittest.TestCase):
                     "[IO.File]::Delete('a')", "(Get-Content a).Where({$_})"]:
             self.blocked(cmd)
 
+    def test_member_invocation_and_subexpressions_blocked(self):
+        for cmd in ["(Get-ChildItem a).'Delete'()", '(Get-ChildItem a)."Delete"()',
+                    "(Get-ChildItem a).('Delete')()", "(Get-ChildItem a)[0].Delete()",
+                    "(Get-ChildItem a).Name.Trim().Length", "(Get-ChildItem a).Name.ToString()",
+                    "(Get-ChildItem a).Delete#x\n()", "Get-Content (Set-Content x 'a')",
+                    "Write-Output (Get-Item a)", "Get-Content a\nSet-Content b 'x'",
+                    "Get-Content a\rSet-Content b 'x'", "New-Item C:\\Windows\\x.txt -ItemType File",
+                    "mkdir ..\\outside"]:
+            self.blocked(cmd)
+        for cmd in ["(Get-Content a.txt | Measure-Object -Line).Lines", "@(Get-ChildItem src)",
+                    "@(Get-ChildItem src).Count", "((Get-Content x))", "cmake --build build -- -j 1",
+                    "west build -p always -b gd32f303v_xjob apps\\hello -d build\\hello -- -DBOARD_ROOT=.",
+                    "ctest --test-dir build_host --output-on-failure",
+                    "Select-String -Pattern 'foo(' -Path src\\*.c", "mkdir docs\\features",
+                    "New-Item -ItemType Directory tests\\host"]:
+            self.allowed(cmd)
+
     def test_dangerous_commands_blocked(self):
         for cmd in ["Remove-Item -Recurse C:\\Users", "rm -rf /", "del /s *.c", "python -c \"import os\"",
                     "curl http://x", "Invoke-WebRequest http://x", "echo $(Remove-Item x)", "git push",
