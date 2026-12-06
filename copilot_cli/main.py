@@ -17,11 +17,13 @@ from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
 from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, pid_alive
+from .skills import SkillLibrary, default_dirs
 from .tools import Workspace
 from .ui import TerminalUI
 
 APP_DIR = paths.app_dir()
 DEFAULT_CONFIG = APP_DIR / "config.json"
+SKILL_BODY_CHARS = 8000    # skill body inlined by /<skill>; the rest is read with the skill tool
 MEMORY_CHARS = 4000        # MEMORY.md characters put into the first message of a chat
 RESUME_EXCHANGES = 10      # exchanges summarised from transcript.md when a session has no handoff.md
 RESUME_CHARS = 300
@@ -37,6 +39,7 @@ Lệnh trong phiên:
   /stats         thời gian và số lượt của các yêu cầu trong phiên
   /sessions      liệt kê các phiên gần đây của thư mục này
   /resume [số|id]  tiếp tục một phiên cũ (không có tham số: hiện danh sách để chọn)
+  /skills        liệt kê các skill (kỹ năng) có sẵn;  /<tên skill> [yêu cầu]  chạy yêu cầu theo skill đó
   /remember <nội dung>  ghi một ý vào bộ nhớ dự án (copilot_memory/MEMORY.md)
   /memory        xem bộ nhớ dự án;  /forget <chuỗi>  xóa các dòng chứa chuỗi đó
   /cd <thư mục>  chuyển sang dự án khác (đóng phiên này, mở phiên của thư mục mới)
@@ -226,6 +229,7 @@ class SessionRepl:
         self.backend = self.ui = self.guard = None
         self.last_ctrl_c = 0.0
         self.seen_handoff = ""
+        self.skills = SkillLibrary([])
         from . import runner
         self.env, _dirs, self.found = runner.tool_env()
         self.env_facts_for = runner.env_facts_for
@@ -246,10 +250,11 @@ class SessionRepl:
         return crashed
 
     def make_agent(self) -> Agent:
+        self.skills = SkillLibrary(default_dirs(self.store.memory_dir / "skills"))
         return Agent(self.backend, self.ws, self.ui, max_steps=self.cfg.get("max_steps", 25),
                      env_facts=self.env_facts_for(self.ws, self.env, self.found),
                      on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(MEMORY_CHARS),
-                     remember_fn=lambda text: self.store.remember(text, "copilot"), **agent_options(self.cfg))
+                     remember_fn=lambda text: self.store.remember(text, "copilot"), skills=self.skills, **agent_options(self.cfg))
 
     def attach_project_docs(self, extra=()) -> None:
         for d in list(self.cfg.get("docs") or []) + list(extra):
@@ -334,12 +339,15 @@ class SessionRepl:
         self.sync_info()
 
     # ------------------------------------------------------------ running requests
-    def run(self, text: str) -> None:
+    def run(self, text: str, wrap=None) -> None:
+        """`wrap` (optional) turns the @-expanded text into the message actually sent (skill invocation)."""
         self.guard.busy = True
         try:
-            asked, warnings = expand_mentions(text, self.ws)
+            asked, warnings = expand_mentions(text if wrap is None else wrap[0], self.ws)
             for w in warnings:
                 self.ui.status("Không đính kèm được " + w)
+            if wrap is not None:
+                asked = wrap[1](asked)
             answer = self.agent.ask(asked, recap=text)
             self.ui.clear_status()
             print("\n" + answer)
@@ -369,12 +377,31 @@ class SessionRepl:
     # ------------------------------------------------------------ banner
     def banner(self, previous) -> None:
         memory_lines = len(self.store.read_memory(10 ** 9).splitlines())
-        print(c(f"Skill: 0 · Bộ nhớ dự án: {memory_lines} dòng · model: {self.backend.current_model or 'mặc định'}", "2"))
+        print(c(f"Skill: {len(self.skills)} · Bộ nhớ dự án: {memory_lines} dòng · model: {self.backend.current_model or 'mặc định'}", "2"))
         if previous is not None:
             print(c(f"Phiên gần nhất: {previous.title or '(chưa có yêu cầu)'} · {previous.updated[:16]} · "
                     f"{STATUS_VI.get(previous.status, previous.status)} — gõ /resume để tiếp tục.", "2"))
 
     # ------------------------------------------------------------ slash commands
+    def cmd_skills(self) -> None:
+        skills = self.skills.skills()
+        if not skills:
+            print("Chưa có skill nào (đặt trong copilot_memory/skills/<tên>/SKILL.md).")
+        for s in skills:
+            print(f"  {s.name:<28} {s.source:<8} {' '.join(s.description.split())[:100]}")
+        for e in self.skills.errors:
+            print(c("Bỏ qua skill lỗi: " + e, "33"))
+
+    def cmd_skill(self, skill, args: str, text: str) -> None:
+        """/<skill> [yêu cầu]: the request plus the skill body (first SKILL_BODY_CHARS; the rest via the skill tool)."""
+        try:
+            body = self.skills.read(skill.name, max_chars=SKILL_BODY_CHARS)
+        except (ValueError, OSError) as ex:
+            print(c(f"Không đọc được skill {skill.name}: {ex}", "31"))
+            return
+        self.run(text, (args, lambda asked: f"Dùng skill {skill.name} cho yêu cầu sau:\n{asked}\n\n"
+                                            f"--- SKILL {skill.name} ---\n{body}"))
+
     def cmd_sessions(self) -> list:
         infos = self.store.list_sessions(10)
         if not infos:
@@ -521,6 +548,10 @@ class SessionRepl:
             self.cmd_cd(arg)
         elif cmd in ("/remember", "/memory", "/forget"):
             self.cmd_memory(cmd, arg)
+        elif cmd == "/skills":
+            self.cmd_skills()
+        elif cmd.startswith("/") and self.skills.get(cmd[1:]) is not None:
+            self.cmd_skill(self.skills.get(cmd[1:]), arg.strip(), text)
         elif cmd.startswith("/"):
             print(c(f"Không có lệnh {cmd}. Gõ /help.", "33"))
         else:

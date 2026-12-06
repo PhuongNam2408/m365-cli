@@ -200,7 +200,7 @@ text: Dùng UART2 cho modem, baud 115200
 (remember: lưu một ý ngắn vào bộ nhớ dự án (MEMORY.md) để các chat sau còn nhớ. Gọi khi tôi bảo "nhớ ..." \
 hoặc khi bạn phát hiện một quy ước/quyết định quan trọng của dự án; mỗi lần một ý, không lưu bí mật hay mật khẩu.)
 
-QUY TẮC:
+{skills}QUY TẮC:
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
 2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
@@ -217,6 +217,22 @@ các cặp áp dụng lần lượt và chỉ được ghi nếu tất cả đ�
 {env}{docs}{memory}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
 {request}\
 """
+
+SKILLS_PROMPT = """\
+[[TOOL skill]]
+name: systematic-debugging
+file: reference.md
+start: 1
+[[END]]
+(skill: đọc hướng dẫn của một skill; file (file phụ) và start (dòng bắt đầu, khi kết quả báo "còn tiếp") không bắt buộc.)
+
+KỸ NĂNG (skill có sẵn):
+{list}
+Trước khi làm, nếu có skill phù hợp (dù chỉ 1%), gọi skill để đọc rồi làm theo; \
+skill quy trình (brainstorming, systematic-debugging) trước skill kỹ thuật.
+
+"""
+SKILLS_SECTION_CHARS = 3000
 
 FORMAT_REMINDER = (
     "Có lỗi định dạng khi đọc lệnh công cụ của bạn:\n{errors}\n"

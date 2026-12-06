@@ -12,14 +12,16 @@ from typing import Callable, Optional
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
-from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SYSTEM_PROMPT,
+from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS,
+                       SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
+from .skills import SkillError, SkillLibrary
 from .tools import ToolError, Workspace
 
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
-KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember")
+KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember", "skill")
 MAX_MEMORY_CHARS = 4000
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
@@ -154,7 +156,9 @@ class Agent:
                  env_facts: list | None = None,
                  on_turn: Optional[Callable[[str, str, float], None]] = None,
                  memory_text: Optional[Callable[[], str]] = None,
-                 remember_fn: Optional[Callable[[str], str]] = None):
+                 remember_fn: Optional[Callable[[str], str]] = None,
+                 skills: Optional[SkillLibrary] = None):
+        self.skills = skills
         self.on_turn = on_turn
         self.memory_text = memory_text
         self.remember_fn = remember_fn
@@ -282,15 +286,24 @@ class Agent:
         text = re.sub(r"\[(?=\[)", "[ ", text)   # defuse [[TOOL]] markers stored in memory
         return "BỘ NHỚ DỰ ÁN (copilot_memory/MEMORY.md):\n" + text + "\n\n"
 
+    def _skills_prompt(self) -> str:
+        """The KỸ NĂNG section (tool help + rule), whole section within SKILLS_SECTION_CHARS; empty without skills."""
+        if self.skills is None or not len(self.skills):
+            return ""
+        room = SKILLS_SECTION_CHARS - len(SKILLS_PROMPT.replace("{list}", ""))
+        listing = re.sub(r"\[(?=\[)", "[ ", self.skills.prompt_section(max(room, 0)))   # defuse tool markers
+        return SKILLS_PROMPT.replace("{list}", listing)
+
     def _first_message(self, request: str) -> str:
         if self.handoff:
             request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
+                  "skills": self._skills_prompt(),
                   "request": request}
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -478,6 +491,19 @@ class Agent:
         try:
             if name not in KNOWN_TOOLS:
                 raise ToolError(f"Không có công cụ '{name}'. Các công cụ: {', '.join(KNOWN_TOOLS)}.")
+            if name == "skill":
+                self.ui.tool(name, label)
+                if self.skills is None or not len(self.skills):
+                    raise ToolError("Chưa có skill nào.")
+                skill_name = str(a.get("name", "")).strip()
+                if not skill_name:
+                    raise ToolError("Thiếu tham số name.")
+                try:
+                    out = self.skills.read(skill_name, str(a.get("file", "")), _int(a, "start", 1))
+                except SkillError as ex:
+                    raise ToolError(str(ex))
+                self.ui.tool_result(name, True, f"{out.count(chr(10)) + 1} dòng")
+                return True, out, False
             if name == "remember":
                 self.ui.tool(name, label)
                 if self.remember_fn is None:
