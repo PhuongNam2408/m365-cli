@@ -1,0 +1,16 @@
+{
+  "docs": "C:\\Users\\Admin\\NamNP33\\tis_doc_2025_04",
+  "note": "Đáp án kiểm chứng bằng grep trên tis_doc_2025_04 (2026-12-06). must = danh sách nhóm; mỗi nhóm phải có ít nhất 1 chuỗi xuất hiện trong câu trả lời (không phân biệt hoa thường).",
+  "qa": [
+    {"q": "Trong TrustInSoft Analyzer, option nào để coi TẤT CẢ biến volatile như biến thường (không volatile) khi phân tích?", "must": [["remove-volatile"]], "source": "howtos/volatile.html"},
+    {"q": "Nối tiếp câu trước: nếu tôi chỉ muốn áp dụng điều đó cho các biến volatile CỤC BỘ thôi thì dùng option nào?", "must": [["remove-volatile-locals"]], "source": "howtos/volatile.html"},
+    {"q": "Firmware của tôi truy cập thanh ghi ngoại vi qua địa chỉ tuyệt đối (MMIO). Khi phân tích bằng TIS, option nào khai báo vùng địa chỉ được phép truy cập, và option nào mô phỏng việc phần cứng ghi giá trị từ bên ngoài?", "must": [["absolute-valid-range"], ["volatile-globals"]], "source": "howtos/mmio.html"},
+    {"q": "Alarm mem_access trong kết quả phân tích có nghĩa là gì?", "must": [["mem_access"], ["valid", "hợp lệ"]], "source": "ref/alarms.html"},
+    {"q": "Mã lỗi EAG1 của TIS nghĩa là gì?", "must": [["unimplemented", "chưa được hỗ trợ", "chưa hỗ trợ", "chưa được cài đặt", "chưa cài đặt", "chưa được triển khai", "chưa triển khai"]], "source": "errors/codes/EAG1.html"},
+    {"q": "Làm sao để xem danh sách các kiến trúc đích (machdep) mà TIS hỗ trợ?", "must": [["machdep help"]], "source": "howtos/machdep.html"},
+    {"q": "Option nào để dừng phân tích sau khi gặp n alarm?", "must": [["val-stop-at-nth-alarm"]], "source": "ref/options/options.html"},
+    {"q": "Ứng dụng của tôi đọc/ghi file trên hệ thống file. TIS có tiện ích nào để mô tả hệ thống file đó cho phân tích?", "must": [["tis-mkfs"]], "source": "howtos/files.html"},
+    {"q": "Hàm builtin nào dùng để khởi tạo một vùng nhớ với giá trị bất kỳ (unknown) khi viết driver phân tích?", "must": [["tis_make_unknown"]], "source": "methodology/analyzer/perimeter.html"},
+    {"q": "Option nào dùng để nạp file cấu hình JSON của TIS Analyzer?", "must": [["tis-config-load"]], "source": "methodology/fuzz/analyze.html"}
+  ]
+}
