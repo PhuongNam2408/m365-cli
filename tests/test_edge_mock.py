@@ -375,6 +375,24 @@ class EdgeMockTests(unittest.TestCase):
         self.assertIn("Model Opus 5.5 không dùng được", b.model_warning)
         self.assertIn("dùng Sonnet 5.5", b.model_warning)
 
+    def test_spawn_child_tab(self):
+        b = self.backend("{brain: (t) => 'PARENT:' + t}", model="Opus 5.5", fallback_models=["Sonnet 5.5"])
+        self.assertEqual(b.send("một"), "PARENT:một")
+        child = b.spawn_child()
+        self.assertIsNot(child.page, b.page)
+        self.assertIs(child.ctx, b.ctx)
+        self.assertEqual(len(b.ctx.pages), 2)
+        self.assertEqual(child.current_model, "Opus 5.5")
+        self.assertEqual(child.send("hai"), "PARENT:hai")          # its own reply, its own chat
+        self.assertEqual(child.page.evaluate("() => MOCK.received.length"), 1)
+        self.assertEqual(b.page.evaluate("() => MOCK.received.length"), 1)
+        self.assertEqual(b.page.evaluate("() => document.querySelectorAll('[data-testid=markdown-reply]').length"), 1)
+        self.assertEqual(child.use_next_model(), "Sonnet 5.5")   # the child's switch...
+        self.assertEqual(b._chain_pos, 0)                          # ...leaves the parent's position alone
+        child.close()
+        self.assertEqual(len(b.ctx.pages), 1)                      # only the child's tab is closed
+        self.assertEqual(b.send("ba"), "PARENT:ba")                # parent still works
+
     # ------------------------------------------------------------------ send / receive
     def test_multiline_roundtrip(self):
         b = self.backend("{collapseWhitespace: false}")

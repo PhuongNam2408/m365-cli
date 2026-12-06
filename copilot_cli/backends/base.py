@@ -53,6 +53,11 @@ class Backend:
         """Switch to the next fallback model for the next new_chat(); None when there is none."""
         return None
 
+    def spawn_child(self) -> "Backend":
+        """A second, independent conversation (a child tab) for a subagent, already on a new chat.
+        Closing the child must not affect this backend."""
+        raise BackendError("Backend này không hỗ trợ subagent.")
+
     def stop(self) -> None:
         """Interrupt the reply being generated, if any."""
 

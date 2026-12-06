@@ -48,11 +48,11 @@ class EdgeBackend(Backend):
                  reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
                  model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
                  account: str = "", fallback_models: list | None = None, send_verify_secs: float = 10.0,
-                 open_chat_wait: float = 20.0):
+                 open_chat_wait: float = 20.0, _sel: dict | None = None):
         self.url = url
         self.profile_dir = profile_dir
         self.headless = headless
-        self.sel = json.loads(Path(selectors_path).read_text(encoding="utf-8"))
+        self.sel = _sel if _sel is not None else json.loads(Path(selectors_path).read_text(encoding="utf-8"))
         self.reply_timeout = reply_timeout
         self.max_message_chars = max_message_chars
         self.stable_secs = stable_secs
@@ -76,6 +76,9 @@ class EdgeBackend(Backend):
         self.debug_dir = None
         self._prev_raw = None     # raw text and DOM text returned for the previous reply
         self._prev_dom = None
+        self._parent = None
+        self._children = []       # open child tabs (stop() reaches them too)
+        self._owns_browser = True   # False for a child tab: close() closes only its page
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -107,7 +110,43 @@ class EdgeBackend(Backend):
         self.ctx.add_init_script(js.CLIPBOARD_HOOK)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
 
+    def spawn_child(self) -> "EdgeBackend":
+        """A new tab in the same browser context (same login), opened on a new chat with the parent's
+        current model. The child has its own model-chain position; closing it closes only its tab."""
+        self.start()
+        child = EdgeBackend(self.url, self.profile_dir, self.headless, "", self.reply_timeout,
+                            self.max_message_chars, self.stable_secs, self.model, self.channel,
+                            self.window, self.poll, self.account, self.fallback_models, self.send_verify_secs,
+                            self.open_chat_wait, _sel=self.sel)
+        child._chain = list(self._chain)
+        child._chain_pos = self._chain_pos
+        child.debug_dir = self.debug_dir
+        child._owns_browser = False
+        child.ctx = self.ctx
+        child.page = self.ctx.new_page()
+        child._parent = self
+        self._children.append(child)
+        try:
+            child.new_chat()
+        except BaseException:
+            child.close()
+            raise
+        return child
+
     def close(self) -> None:
+        if not self._owns_browser:        # a child tab: close only its own page
+            parent, page = self._parent, self.page
+            self.ctx = self.page = None
+            if parent is not None and self in parent._children:
+                parent._children.remove(self)
+            try:
+                if page:
+                    page.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        for child in list(self._children):
+            child.close()
         try:
             if self.ctx:
                 self.ctx.close()
@@ -326,6 +365,8 @@ class EdgeBackend(Backend):
         """Ask Copilot to stop generating. Safe to call from a signal handler: it only sets a
         flag; the wait loop clicks Copilot's Stop button at its next poll."""
         self._stop_requested = True
+        for child in list(self._children):
+            child.stop()
 
     def _click_stop(self) -> None:
         if self._stop_clicked:

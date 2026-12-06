@@ -456,7 +456,7 @@ def run_job(job_file: str) -> int:
                        max_output=cfg.get("max_tool_output_chars", 12000), read_roots=roots)
         facts = env_facts_for(ws, env, found)
         ui = UnattendedUI(ws.root, out / "events.log")
-        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), env_facts=facts,
+        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), env_facts=facts, allow_agent=False,
                       **agent_options(cfg))
         for d in job.get("docs", []):
             p = Path(d) if Path(d).is_absolute() else APP_DIR / d

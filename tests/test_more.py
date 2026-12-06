@@ -238,7 +238,7 @@ class AgentFeatures(unittest.TestCase):
         (self.root / "huge.txt").write_text("y" * 50000)
         b = ScriptedBackend(["[[TOOL read_file]]\npath: huge.txt\n[[END]]", "ok"])
         b.max_message_chars = 3000
-        Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui()).ask("đọc")
+        Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui(), allow_agent=False).ask("đọc")
         self.assertLessEqual(len(b.sent[1]), 3000)
         self.assertIn("đã cắt", b.sent[1])
 

@@ -127,3 +127,27 @@ class TerminalUI:
                 except EOFError:
                     why = ""
                 return False, why
+
+
+class PrefixedUI:
+    """UI of a subagent: status, tool and tool_result lines and confirmation titles carry `prefix`; every
+    other method (progress, prose, tasks, clear_status, future ones...) goes to the wrapped UI unchanged."""
+
+    def __init__(self, ui, prefix: str):
+        self._ui = ui
+        self._prefix = prefix
+
+    def __getattr__(self, name):
+        return getattr(self._ui, name)
+
+    def status(self, text):
+        return self._ui.status(self._prefix + text)
+
+    def tool(self, name, label):
+        return self._ui.tool(name, self._prefix + label)
+
+    def tool_result(self, name, ok, summary):
+        return self._ui.tool_result(name, ok, self._prefix + summary)
+
+    def confirm(self, kind, title, detail):
+        return self._ui.confirm(kind, self._prefix + title, detail)

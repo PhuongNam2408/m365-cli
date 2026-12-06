@@ -200,7 +200,7 @@ text: Dùng UART2 cho modem, baud 115200
 (remember: lưu một ý ngắn vào bộ nhớ dự án (MEMORY.md) để các chat sau còn nhớ. Gọi khi tôi bảo "nhớ ..." \
 hoặc khi bạn phát hiện một quy ước/quyết định quan trọng của dự án; mỗi lần một ý, không lưu bí mật hay mật khẩu.)
 
-{skills}{tasks}QUY TẮC:
+{agent}{skills}{tasks}QUY TẮC:
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
 2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
@@ -250,6 +250,19 @@ id: 1
 start (đang làm), done (xong), block (bị chặn), update (đổi title/note), list, clear (xóa hết; id: done chỉ xóa việc đã xong); \
 start/done/block/update cần id. Với việc nhiều bước, hãy lập danh sách rồi cập nhật khi làm; mỗi lúc chỉ một việc đang làm.)
 Plan và spec (thiết kế) lưu trong copilot_memory/plans và copilot_memory/specs (file .md).
+
+"""
+
+AGENT_PROMPT = """\
+[[TOOL agent]]
+description: tìm nơi khởi tạo modem
+[[CONTENT]]
+Tìm trong src/ nơi modem được khởi tạo và cho biết tên hàm cùng file.
+[[END]]
+(agent: giao một việc độc lập cho subagent (một tab Copilot riêng, có đủ công cụ như bạn, tối đa 30 lượt); \
+description là tiêu đề ngắn, [[CONTENT]] là yêu cầu ĐẦY ĐỦ và tự đủ ý (subagent không thấy cuộc trò chuyện này). \
+Bạn nhận lại câu trả lời cuối của subagent. Chỉ dùng cho việc tách rời, tốn nhiều lượt (khảo sát, tìm kiếm rộng); \
+mỗi lần gọi mất thêm thời gian.)
 
 """
 

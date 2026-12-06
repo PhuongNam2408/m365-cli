@@ -59,7 +59,7 @@ class BudgetTest(unittest.TestCase):
         (self.root / "f.txt").write_text("".join(f"l{i}\n" for i in range(3000)))
         b = ScriptedBackend(["[[TOOL read_file]]\npath: f.txt\nend: 3000\n[[END]]", "ok"])
         b.max_message_chars = 3000
-        Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui()).ask("đọc")
+        Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui(), allow_agent=False).ask("đọc")
         self.assertLessEqual(len(b.sent[1]), 3000)
         self.assertTrue(b.sent[1].rstrip().endswith("[[/RESULT]]"))
 

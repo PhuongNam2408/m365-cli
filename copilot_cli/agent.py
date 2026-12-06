@@ -12,9 +12,10 @@ from typing import Callable, Optional
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
-from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
+from .protocol import (AGENT_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
                        SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
+from .subagent import run_subagent
 from .skills import SkillError, SkillLibrary
 from .tasks import TaskList
 from .tools import ToolError, Workspace
@@ -22,7 +23,7 @@ from .tools import ToolError, Workspace
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
 MAX_DOC_HITS = 10
 MAX_DOC_NEIGHBORS = 3
-KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember", "skill", "todo")
+KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember", "skill", "todo", "agent")
 MAX_MEMORY_CHARS = 4000
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
@@ -160,7 +161,8 @@ class Agent:
                  memory_text: Optional[Callable[[], str]] = None,
                  remember_fn: Optional[Callable[[str], str]] = None,
                  skills: Optional[SkillLibrary] = None,
-                 tasks: Optional[TaskList] = None):
+                 tasks: Optional[TaskList] = None, allow_agent: bool = True):
+        self.allow_agent = allow_agent
         self.skills = skills
         self.tasks = tasks
         self.on_turn = on_turn
@@ -344,10 +346,10 @@ class Agent:
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
-                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(),
+                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(), "agent": AGENT_PROMPT if self.allow_agent else "",
                   "request": request}
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|agent|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -549,6 +551,19 @@ class Agent:
                     raise ToolError(str(ex))
                 self.ui.tool_result(name, True, f"{out.count(chr(10)) + 1} dòng")
                 return True, out, False
+            if name == "agent":
+                self.ui.tool(name, str(a.get("description", "")))
+                if not self.allow_agent:
+                    raise ToolError("Subagent không được gọi agent lồng nhau.")
+                description = " ".join(str(a.get("description", "")).split())
+                prompt = str(a.get("content", "")).strip()
+                if not description:
+                    raise ToolError("Thiếu tham số description.")
+                if not prompt:
+                    raise ToolError("Thiếu yêu cầu cho subagent trong [[CONTENT]].")
+                ok, out = run_subagent(self, description, prompt)
+                self.ui.tool_result(name, ok, out.split("\n", 1)[0] if ok else out)
+                return ok, out, False
             if name == "todo":
                 self.ui.tool(name, label)
                 out = self.ws.truncate(self._todo(a))
