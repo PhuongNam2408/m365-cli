@@ -78,6 +78,29 @@ def _mask_quoted(text: str) -> str:
     return "".join(out)
 
 
+def _quotes_balanced(text: str) -> bool:
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"":
+            j = i + 1
+            while j < n:
+                if text[j] == c:
+                    if j + 1 < n and text[j + 1] == c:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                return False
+            i = j
+        i += 1
+    return True
+
+
+RG_DENIED_RE = re.compile(r"(?i)(?:^|\s)--(?:pre|pre-glob|hostname-bin)(?:[=\s]|$)")
+
+
 def _split_segments(command: str) -> list:
     """Split on &&, ||, ; and | outside '...' and "..." (the quoted text is masked to find the operators)."""
     masked = _mask_quoted(command)
@@ -96,7 +119,11 @@ def check_command(command: str, workspace: Path) -> str | None:
     for pat in DENY_PATTERNS:
         if re.search(pat, command):
             return f"mẫu bị cấm '{pat}'"
+    if re.search("[\u2018-\u201f]", command):
+        return "không được dùng dấu nháy Unicode (‘ ’ “ ”); chỉ dùng dấu nháy ASCII ' và \""
     masked = _mask_quoted(command)
+    if not _quotes_balanced(command):
+        return "dấu nháy ' hoặc \" không được đóng đủ"
     if re.search(r"(?<![&>])&(?!&)", masked):   # call operator / background operator (2>&1 and && stay)
         return "không được dùng toán tử & đơn (gọi lệnh gián tiếp)"
     for pat in MEMBER_PATTERNS:
@@ -140,6 +167,8 @@ def check_command(command: str, workspace: Path) -> str | None:
                     a = a.split(":", 1)[1].strip("'\"")
                 if re.match(r"^([a-zA-Z]:|\\\\|/|\\|[~$])", a) or ".." in a:
                     return f"{name} chỉ được tạo trong workspace ({a})"
+        if name == "rg" and RG_DENIED_RE.search(_mask_quoted(seg)):
+            return "rg không được dùng --pre/--pre-glob/--hostname-bin (chạy chương trình ngoài)"
         if name in ALLOWED:
             continue
         if re.search(r"[\\/]", first) and _inside(workspace, first):

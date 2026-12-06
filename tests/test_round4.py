@@ -42,6 +42,9 @@ class LooksMangled(unittest.TestCase):
     def test_inline_code_mention_ok(self):
         self.assertFalse(looks_mangled("Hãy dùng `[[TOOL read_file]]` để đọc, kết thúc bằng `[[END]]`."))
 
+    def test_prose_mention_without_end(self):
+        self.assertFalse(looks_mangled("Tôi dùng [[TOOL read_file]] để đọc file."))
+
     def test_mid_line_marker(self):
         self.assertTrue(looks_mangled("Sure [[TOOL read_file]]\npath: a\n[[END]]"))
         self.assertTrue(looks_mangled("path: a\nxong [[END]]"))
@@ -129,6 +132,22 @@ class Guard(unittest.TestCase):
         for cmd in ['Select-String -Pattern "a|b" | Remove-Item x', "cmake && rm x", "echo a | curl x",
                     "echo 'a;b' ; evil"]:
             self.assertIsNotNone(check_command(cmd, self.ws), cmd)
+
+    def test_smart_quotes_blocked(self):
+        for cmd in ["echo \u2018\"\u2018 ; stop-process -name x ; echo \u2018\"\u2018",
+                    "echo \u201c\"\u201d ; stop-process -name x", "echo \u201ea"]:
+            self.assertIsNotNone(check_command(cmd, self.ws), cmd)
+
+    def test_rg_options(self):
+        for cmd in ["rg --pre cmd x .", "rg --pre=cmd x", "rg --hostname-bin h x", "rg --pre-glob '*.c' x",
+                    "echo a | rg --pre=x y"]:
+            self.assertIsNotNone(check_command(cmd, self.ws), cmd)
+        self.assertIsNone(check_command('rg -n "A|B" src', self.ws))
+
+    def test_unbalanced_quotes(self):
+        for cmd in ['echo "a ; stop-process x', "echo 'a"]:
+            self.assertIsNotNone(check_command(cmd, self.ws), cmd)
+        self.assertIsNone(check_command('echo "it""s"', self.ws))
 
     def test_hint(self):
         ui = UnattendedUI(self.ws, self.ws / "ev.log")

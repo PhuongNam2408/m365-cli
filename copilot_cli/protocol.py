@@ -238,10 +238,11 @@ def looks_mangled(reply: str) -> bool:
     if ESCAPED_MARKER_RE.search(reply):
         return True
     text = INLINE_CODE_RE.sub("", reply.replace("\r\n", "\n"))
+    has_end = "[[END]]" in text
     for line in text.split("\n"):
         if "[[TOOL" in line and "[[END]]" in line:
             return True
-        for m in MARKER_RE.finditer(line):
+        for m in MARKER_RE.finditer(line if has_end else ""):
             if line[:m.start()].strip(" \t"):
                 return True
     return False
