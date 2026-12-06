@@ -1,5 +1,6 @@
 """Doc tools in the agent, read_file on documents, and the --docs flag / /docs command."""
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -76,8 +77,22 @@ class DocToolsTest(unittest.TestCase):
         lib.add(str(d))
         ag = Agent(ScriptedBackend([]), self.ws, quiet_ui(), docs=lib)
         out = ag._doc_search({"query": "volatile"})
-        self.assertLessEqual(out.count(" a.md # ") + out.count("] a.md"), 2)
-        self.assertIn("b.md", out)
+        self.assertEqual(len(re.findall(r"\] many/a\.md # ", out)), 2)
+        self.assertEqual(len(re.findall(r"\] many/b\.md # ", out)), 1)
+
+    def test_non_numeric_k_and_neighbors_are_vietnamese_errors(self):
+        ag, be = self.agent(["[[TOOL doc_search]]\nquery: volatile\nk: abc\n[[END]]\n\n"
+                             "[[TOOL doc_read]]\nid: 0:0\nneighbors: x\n[[END]]", "ok"])
+        ag.ask("x")
+        self.assertIn("k phải là số nguyên", be.sent[1])
+        self.assertIn("neighbors phải là số nguyên", be.sent[1])
+
+    def test_first_message_keeps_placeholders_and_braces_verbatim(self):
+        req = "giải thích {docs} và {request} trong int f() { return 0; }"
+        ag, be = self.agent(["a"])
+        ag.ask(req)
+        self.assertTrue(be.sent[0].endswith(req))
+        self.assertEqual(be.sent[0].count("{request}"), 1)
 
     def test_doc_tools_without_docs_error(self):
         ag, be = self.agent([SEARCH, "[[TOOL doc_read]]\nid: 0:0\n[[END]]", "ok"], with_docs=False)
@@ -112,7 +127,7 @@ class DocToolsTest(unittest.TestCase):
         ag.ask("hai")
         ag.ask("ba")
         self.assertIn("doc_search", be.sent[1])
-        self.assertTrue(be.sent[1].rstrip().endswith("hai"))
+        self.assertTrue(be.sent[1].endswith("YÊU CẦU CỦA TÔI:\nhai"))
         self.assertNotIn("doc_search", be.sent[2])
         self.assertEqual(be.sent[2], "ba")
 

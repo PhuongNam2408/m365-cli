@@ -40,6 +40,13 @@ class AskStat:
         return sum(t.copilot_secs for t in self.turns)
 
 
+def _int(a: dict, key: str, default: int) -> int:
+    try:
+        return int(a.get(key) or default)
+    except (TypeError, ValueError):
+        raise ToolError(f"{key} phải là số nguyên (nhận được '{a.get(key)}').")
+
+
 class NullUI:
     """Silent UI used by tests and evals. The real one lives in ui.py."""
 
@@ -105,7 +112,7 @@ class Agent:
         if not self.started:
             msg = self._first_message(request)
         elif self._docs_pending:
-            msg = self._docs_prompt() + "\n" + request
+            msg = self._docs_prompt() + "YÊU CẦU CỦA TÔI:\n" + request
         else:
             msg = request
         self._docs_pending = False
@@ -181,7 +188,7 @@ class Agent:
         query = str(a.get("query", "")).strip()
         if not query:
             raise ToolError("Thiếu tham số query.")
-        k = max(1, min(int(a.get("k") or 6), MAX_DOC_HITS))
+        k = max(1, min(_int(a, "k", 6), MAX_DOC_HITS))
         per_source, out = {}, []
         for h in self.docs.search(query, k * 3, a.get("path", "")):
             if per_source.get(h.source, 0) >= 2:
@@ -194,7 +201,7 @@ class Agent:
 
     def _doc_read(self, a: dict) -> str:
         self._need_docs()
-        neighbors = max(0, min(int(a.get("neighbors") or 0), MAX_DOC_NEIGHBORS))
+        neighbors = max(0, min(_int(a, "neighbors", 0), MAX_DOC_NEIGHBORS))
         try:
             return self.ws.truncate(self.docs.read(str(a.get("id", "")).strip(), neighbors))
         except DocError as ex:
