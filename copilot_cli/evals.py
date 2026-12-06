@@ -339,7 +339,8 @@ def main(argv=None) -> int:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 orig = materialize(task, root)
-                agent = Agent(backend, Workspace(str(root), shell=cfg.get("shell", "auto")), EvalUI(),
+                agent = Agent(backend, Workspace(str(root), shell=cfg.get("shell", "auto"),
+                                                 read_roots=cfg.get("read_roots") or []), EvalUI(),
                               max_steps=cfg.get("max_steps", 25))
                 t = time.time()
                 try:

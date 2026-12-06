@@ -78,8 +78,10 @@ def show_indent(line: str) -> str:
 
 
 class Workspace:
-    def __init__(self, root: str, shell: str = "auto", max_output: int = 12000):
+    def __init__(self, root: str, shell: str = "auto", max_output: int = 12000,
+                 read_roots: list | None = None):
         self.root = Path(root).resolve()
+        self.read_roots = [Path(r).resolve() for r in (read_roots or []) if r]
         self.max_output = max_output
         if shell == "auto":
             shell = "powershell" if os.name == "nt" else "bash"
@@ -97,7 +99,22 @@ class Workspace:
             raise ToolError(f"Đường dẫn '{rel}' nằm ngoài thư mục làm việc, bị chặn.")
         return p
 
+    def resolve_read(self, rel: str) -> Path:
+        """Like resolve, but an absolute path inside a read-only reference root is accepted too."""
+        try:
+            return self.resolve(rel)
+        except ToolError:
+            if rel and self.read_roots and Path(rel).is_absolute():
+                p = Path(rel).resolve()
+                if any(p == r or r in p.parents for r in self.read_roots):
+                    return p
+                raise ToolError(f"Đường dẫn '{rel}' nằm ngoài thư mục làm việc và các thư mục tham chiếu "
+                                f"({', '.join(str(r) for r in self.read_roots)}), bị chặn.")
+            raise
+
     def rel(self, p: Path) -> str:
+        if p != self.root and self.root not in p.parents:
+            return p.as_posix()   # inside a read-only reference root: show the absolute path
         return p.relative_to(self.root).as_posix() or "."
 
     def truncate(self, s: str, limit: int | None = None) -> str:
@@ -110,7 +127,7 @@ class Workspace:
 
     # ---------- read-only tools ----------
     def list_dir(self, path: str = ".", depth: str | int = 2) -> str:
-        base = self.resolve(path or ".")
+        base = self.resolve_read(path or ".")
         if not base.is_dir():
             raise ToolError(f"'{path}' không phải thư mục.")
         depth = max(1, min(int(depth or 2), 6))
@@ -132,7 +149,7 @@ class Workspace:
         return "\n".join(lines) or "(thư mục trống)"
 
     def read_file(self, path: str, start: str | int = 1, end: str | int | None = None) -> str:
-        p = self.resolve(path)
+        p = self.resolve_read(path)
         if not p.is_file():
             raise ToolError(f"Không tìm thấy file '{path}'.")
         kind = p.suffix.lower()
@@ -196,7 +213,7 @@ class Workspace:
         except re.error as ex:
             raise ToolError(f"Biểu thức chính quy không hợp lệ: {ex}")
         ctx = max(0, min(int(context or 0), 10))
-        base = self.resolve(path or ".")
+        base = self.resolve_read(path or ".")
         files = [base] if base.is_file() else None
         out, hits = [], 0
         walker = ((str(base.parent), [], [base.name]),) if files else os.walk(base)

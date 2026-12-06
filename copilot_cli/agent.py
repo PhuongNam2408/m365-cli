@@ -10,8 +10,8 @@ from pathlib import Path
 
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
-from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT,
-                       format_result, parse_reply)
+from .protocol import (DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SYSTEM_PROMPT,
+                       format_result, looks_mangled, parse_reply)
 from .tools import ToolError, Workspace
 
 READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
@@ -146,7 +146,9 @@ class NullUI:
 class Agent:
     def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25,
                  docs: DocLibrary | None = None, error_patterns: list | None = None,
-                 max_chat_chars: int = 250_000, max_chat_turns: int = 60, retry_wait: float = 5.0):
+                 max_chat_chars: int = 250_000, max_chat_turns: int = 60, retry_wait: float = 5.0,
+                 env_facts: list | None = None):
+        self.env_facts = list(env_facts or [])
         self.docs = docs if docs is not None else DocLibrary()
         self._docs_pending = False   # docs attached after the chat started: announce on the next message
         self.backend = backend
@@ -247,12 +249,11 @@ class Agent:
     def _first_message(self, request: str) -> str:
         if self.handoff:
             request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
+        env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
-                  "shell": self.ws.shell, "docs": self._docs_prompt(), "request": request}
-        text = SYSTEM_PROMPT
-        for k in ("cwd", "os_name", "shell", "docs"):   # not str.format: the prompt contains C braces
-            text = text.replace("{" + k + "}", values[k])
-        return text.replace("{request}", request)   # last: the request may itself contain "{docs}"
+                  "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "request": request}
+        # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -285,7 +286,7 @@ class Agent:
             msg = request
         self._docs_pending = False
         self.started = True
-        format_retries = 0
+        format_retries = mangled_run = 0
         steps = switches = 0
         try:
             while steps < self.max_steps:
@@ -310,8 +311,14 @@ class Agent:
                         stat.format_errors += 1
                         msg = FORMAT_REMINDER.format(errors="\n".join(parsed.errors))
                         continue
+                    if not parsed.errors and looks_mangled(reply) and mangled_run < 2:
+                        mangled_run += 1
+                        stat.format_errors += 1
+                        msg = MANGLED_REMINDER
+                        continue
                     stat.finished = True
                     return parsed.text or reply
+                mangled_run = 0
                 if parsed.text:
                     self.ui.prose(parsed.text)
                 if parsed.errors:

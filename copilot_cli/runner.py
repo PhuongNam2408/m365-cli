@@ -36,7 +36,14 @@ ALLOWED = {
     "get-childitem", "gci", "get-content", "gc", "select-string", "test-path", "write-output", "write-host",
     "cd", "set-location", "pushd", "popd", "mkdir", "md", "new-item", "measure-object", "sort-object",
     "select-object", "format-list", "format-table", "out-string", "true", "exit",
+    "rg", "out-null", "get-command", "gcm", "get-item", "gi", "resolve-path", "split-path", "join-path",
+    "get-location", "gl", "get-date", "ft", "fl",
 }
+
+GUARD_HINT = ("Gợi ý: chế độ tự động chỉ cho phép lệnh đơn giản: không dùng { }, $( ), ` , gọi phương thức .NET "
+              "(.Method(), [Type]::), toán tử &; nối lệnh bằng ; . Shell là Windows PowerShell 5.1 nên không có "
+              "&& và ||. Để đọc file ngoài thư mục làm việc (ví dụ mã nguồn Zephyr) hãy dùng "
+              "read_file/list_dir/search với đường dẫn tuyệt đối trong các thư mục tham chiếu được liệt kê.")
 DENY_PATTERNS = [r"\$\(", r"`", r"(?i)\binvoke-expression\b", r"(?i)\biex\b", r"(?i)remove-item",
                  r"(?i)\brm\b", r"(?i)\bdel\b", r"(?i)\brmdir\b", r"(?i)\bformat\b\s+[a-z]:",
                  r"(?i)invoke-webrequest", r"(?i)\bcurl\b", r"(?i)\bwget\b", r"(?i)start-process",
@@ -71,6 +78,17 @@ def _mask_quoted(text: str) -> str:
     return "".join(out)
 
 
+def _split_segments(command: str) -> list:
+    """Split on &&, ||, ; and | outside '...' and "..." (the quoted text is masked to find the operators)."""
+    masked = _mask_quoted(command)
+    out, last = [], 0
+    for m in re.finditer(r"&&|\|\||;|\|", masked):
+        out.append(command[last:m.start()])
+        last = m.end()
+    out.append(command[last:])
+    return out
+
+
 def check_command(command: str, workspace: Path) -> str | None:
     """Return None if the command may run unattended, else a Vietnamese reason."""
     if re.search("[\r\n\x0b\x0c\x85\u2028\u2029]", command):
@@ -84,7 +102,7 @@ def check_command(command: str, workspace: Path) -> str | None:
     for pat in MEMBER_PATTERNS:
         if re.search(pat, masked):
             return f"không được gọi phương thức/thành viên .NET (mẫu '{pat}')"
-    for mseg in re.split(r"&&|\|\||;|\|", masked):
+    for mseg in _split_segments(masked):
         mseg = re.sub(r"^(?:\s|@?\()+", "", mseg)
         if "(" in mseg:
             return "không được dùng biểu thức con trong ngoặc ở vị trí đối số"
@@ -92,7 +110,7 @@ def check_command(command: str, workspace: Path) -> str | None:
         target = m.group(1).strip("'\"")
         if re.match(r"^([a-zA-Z]:|\\\\|/|[~$])", target) or ".." in target:
             return f"không được ghi ra ngoài workspace ({target})"
-    for seg in re.split(r"&&|\|\||;|\|", command):
+    for seg in _split_segments(command):
         seg = seg.strip()
         if not seg:
             continue
@@ -217,7 +235,8 @@ class UnattendedUI:
             if why:
                 self._w("BLOCKED", f"{detail} — {why}")
                 return False, (f"Lệnh bị chặn trong chế độ test tự động: {why}. "
-                               "Hãy dùng lệnh build/test/đọc thông thường (cmake, ninja, west, gcc, python -m unittest...).")
+                               "Hãy dùng lệnh build/test/đọc thông thường (cmake, ninja, west, gcc, python -m unittest...). "
+                               + GUARD_HINT)
         self._w("approve", f"{title}: {detail.splitlines()[0][:200] if detail else ''}")
         return True, ""
 
@@ -283,10 +302,26 @@ def run_job(job_file: str) -> int:
             return reply
         backend.send = logged_send
 
+        env, _dirs, found = tool_env()
+        roots = [str(Path(r) if Path(r).is_absolute() else APP_DIR / r) for r in job.get("read_roots") or []]
+        zb = env.get("ZEPHYR_BASE")
+        if zb and Path(zb).is_dir() and str(Path(zb)) not in roots:
+            roots.append(str(Path(zb)))
         ws = Workspace(str(ws_dir), shell=job.get("shell", cfg.get("shell", "auto")),
-                       max_output=cfg.get("max_tool_output_chars", 12000))
+                       max_output=cfg.get("max_tool_output_chars", 12000), read_roots=roots)
+        facts = []
+        if ws.shell == "powershell" and os.name == "nt":
+            facts.append("Shell: Windows PowerShell 5.1 (không có && và ||; nối lệnh bằng ;)")
+        if zb and Path(zb).is_dir():
+            facts.append(f"ZEPHYR_BASE = {zb}")
+        if ws.read_roots:
+            facts.append("Thư mục tham chiếu chỉ đọc: " + ", ".join(str(r) for r in ws.read_roots))
+        tools = [k for k, v in found.items() if v]
+        if tools:
+            facts.append("Công cụ: " + ", ".join(tools))
         ui = UnattendedUI(ws.root, out / "events.log")
-        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), **agent_options(cfg))
+        agent = Agent(backend, ws, ui, max_steps=job.get("max_steps", 40), env_facts=facts,
+                      **agent_options(cfg))
         for d in job.get("docs", []):
             p = Path(d) if Path(d).is_absolute() else APP_DIR / d
             st = agent.attach_docs(str(p), cache_dir=str(APP_DIR / ".copilot-cli-cache"))

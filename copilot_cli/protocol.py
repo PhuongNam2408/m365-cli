@@ -149,9 +149,10 @@ Bạn KHÔNG tự truy cập được máy tôi, nhưng một chương trình tr
 và gửi kết quả lại. Thư mục làm việc: {cwd} (hệ điều hành: {os_name}, shell: {shell}).
 
 CÁCH GỌI CÔNG CỤ: viết đúng các khối sau, mỗi khối đặt trong một code block riêng, \
-dòng đầu là [[TOOL tên]], dòng cuối là [[END]]. Nếu nội dung bên trong có dòng bắt đầu bằng ``` \
-(ví dụ file Markdown có khối code), hãy mở và đóng khối công cụ bằng ```` (4 dấu backtick) \
-để khối ngoài không bị đóng sớm. Đường dẫn là tương đối so với thư mục làm việc.
+dòng đầu là [[TOOL tên]], dòng cuối là [[END]]. Mỗi code block phải mở bằng ``` ở ĐẦU DÒNG \
+(không có chữ nào trước ```) và đóng bằng ``` ở đầu dòng. Không dùng ````. Nếu nội dung file có dòng ``` \
+(ví dụ file Markdown có khối code), hãy dùng ~~~ thay cho ``` bên trong nội dung. \
+Đường dẫn là tương đối so với thư mục làm việc.
 
 [[TOOL list_dir]]
 path: .
@@ -207,7 +208,7 @@ các cặp áp dụng lần lượt và chỉ được ghi nếu tất cả đ�
 6. Khi đã xong việc và không cần công cụ nữa, trả lời bình thường, KHÔNG kèm khối [[TOOL]].
 7. Trả lời bằng tiếng Việt. Câu trả lời cuối cùng (khi không còn công cụ) chỉ cần 1-4 câu tóm tắt.
 
-{docs}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
+{env}{docs}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
 {request}\
 """
 
@@ -215,8 +216,35 @@ FORMAT_REMINDER = (
     "Có lỗi định dạng khi đọc lệnh công cụ của bạn:\n{errors}\n"
     "Hãy gửi lại đúng định dạng: dòng [[TOOL tên]], các dòng 'khóa: giá trị', "
     "các mục [[CONTENT]]/[[OLD]]/[[NEW]] nếu cần, và kết thúc bằng dòng [[END]]. "
-    "Nếu nội dung có dòng ```, hãy bọc cả khối công cụ bằng ```` (4 dấu backtick)."
+    "Mỗi khối mở và đóng bằng ``` ở đầu dòng; trong nội dung dùng ~~~ thay cho ```."
 )
+
+MANGLED_REMINDER = (
+    "Câu trả lời vừa rồi bị khung chat hiển thị sai: các khối công cụ bị dính thành một dòng nên tôi "
+    "không đọc được và CHƯA thực hiện gì. Hãy gửi lại đúng các khối đó: mỗi khối nằm trong một code block "
+    "mở bằng ``` ở ĐẦU DÒNG (không có chữ nào đứng trước ```), đóng bằng ``` ở đầu dòng; không dùng ```` ; "
+    "nếu nội dung file có dòng ``` (ví dụ Markdown có khối code) thì trong nội dung dùng ~~~ thay cho ```. "
+    "Nếu cần ghi nhiều file lớn, chia ra nhiều lượt, mỗi lượt tối đa khoảng 2-3 file."
+)
+
+ESCAPED_MARKER_RE = re.compile(r"\\\[TOOL|\\\[\\\[(?:CONTENT|END|OLD|NEW)")
+INLINE_CODE_RE = re.compile(r"(?<!`)`[^`\n]+`(?!`)")
+MARKER_RE = re.compile(r"\[\[TOOL |\[\[END\]\]")
+
+
+def looks_mangled(reply: str) -> bool:
+    """True when a reply that held no parsable tool call looks like a tool call the chat UI garbled:
+    markdown-escaped markers, markers in the middle of a line, or TOOL and END on the same line."""
+    if ESCAPED_MARKER_RE.search(reply):
+        return True
+    text = INLINE_CODE_RE.sub("", reply.replace("\r\n", "\n"))
+    for line in text.split("\n"):
+        if "[[TOOL" in line and "[[END]]" in line:
+            return True
+        for m in MARKER_RE.finditer(line):
+            if line[:m.start()].strip(" \t"):
+                return True
+    return False
 
 
 DOCS_PROMPT = """\

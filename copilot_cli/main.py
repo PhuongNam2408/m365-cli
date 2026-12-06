@@ -185,7 +185,7 @@ def main(argv=None) -> int:
         return 0
 
     ws = Workspace(args.cwd, shell=args.shell or cfg.get("shell", "auto"),
-                   max_output=cfg.get("max_tool_output_chars", 12000))
+                   max_output=cfg.get("max_tool_output_chars", 12000), read_roots=cfg.get("read_roots") or [])
     ui = TerminalUI(model_name=lambda: backend.current_model, auto_yes=args.yes)
     agent = Agent(backend, ws, ui, max_steps=cfg.get("max_steps", 25), **agent_options(cfg))
 

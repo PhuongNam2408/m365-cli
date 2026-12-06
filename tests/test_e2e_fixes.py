@@ -84,9 +84,6 @@ class FenceHandling(unittest.TestCase):
         content = r.calls[0].args["content"]
         self.assertEqual(content, "# T\n" + FENCE + "c\nx\n" + FENCE)
 
-    def test_prompts_mention_four_backticks(self):
-        self.assertIn(FENCE4, SYSTEM_PROMPT)
-        self.assertIn(FENCE4, FORMAT_REMINDER)
 
 
 if __name__ == "__main__":
