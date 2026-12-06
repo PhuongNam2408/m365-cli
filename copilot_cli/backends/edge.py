@@ -313,6 +313,12 @@ class EdgeBackend(Backend):
             self.page.screenshot(path=str(Path(self.debug_dir) / f"debug_{tag}_{stamp}.png"))
             (Path(self.debug_dir) / f"debug_{tag}_{stamp}.txt").write_text(
                 f"url: {self.page.url}\n", encoding="utf-8")
+            try:
+                dom = self.page.evaluate(js.DOM_SUMMARY_JS, self.sel.get("limit_patterns", []))
+            except Exception as e:  # noqa: BLE001
+                dom = {"error": str(e)}
+            (Path(self.debug_dir) / f"debug_{tag}_{stamp}.json").write_text(
+                json.dumps({"state": self._state(), "dom": dom}, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:  # noqa: BLE001 - diagnostics must never break the run
             pass
 

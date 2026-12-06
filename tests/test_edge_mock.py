@@ -204,6 +204,57 @@ class EdgeMockTests(unittest.TestCase):
         self.assertLess(time.time() - t, 15)
         self.assertIn("Model đã hết lượt", str(cm.exception))
 
+    # ------------------------------------------------------------------ notice cards, new (inner) layout
+    GPT_LIMIT = ("You've used today's GPT 6.2 Sol access. You are now using Auto. "
+                 "GPT 6.2 Sol will be available again tomorrow.")
+    OPUS_LIMIT = ("You've used your available priority access to the Opus model for today. You can choose "
+                  "another available model or wait until tomorrow to use the Opus model again.")
+
+    def _inner_notice(self, text):
+        return f"window.mockInnerLayout = true; window.mockNextNotice = {json.dumps(text)};"
+
+    def test_notice_inner_layout_gpt_limit(self):
+        b = self.backend(timeout=300, pre=self._inner_notice(self.GPT_LIMIT))
+        t = time.time()
+        with self.assertRaises(ModelLimitError):
+            b.send("hi")
+        self.assertLess(time.time() - t, 15)
+
+    def test_notice_inner_layout_opus_limit(self):
+        b = self.backend(timeout=300, pre=self._inner_notice(self.OPUS_LIMIT))
+        t = time.time()
+        with self.assertRaises(ModelLimitError):
+            b.send("hi")
+        self.assertLess(time.time() - t, 15)
+
+    def test_notice_inner_layout_unknown_text_is_reply(self):
+        n = "Something went wrong. Please try again."
+        b = self.backend(timeout=300, pre=self._inner_notice(n))
+        t = time.time()
+        self.assertEqual(b.send("hi"), n)
+        self.assertLess(time.time() - t, 15)
+
+    def test_inner_layout_loading_then_markdown(self):
+        b = self.backend(timeout=60, pre="window.mockInnerLayout = true; window.mockInnerLoading = true;")
+        self.assertEqual(b.send("hi"), "ECHO:\nhi")
+
+    def test_debug_dump_writes_dom_summary(self):
+        d = str(Path(self.tmp.name) / "dbg")
+        b = self.backend(timeout=60, debug_dir=d, pre=self._inner_notice(self.GPT_LIMIT))
+        with self.assertRaises(ModelLimitError):
+            b.send("hi")
+        b.debug_dump("x")
+        self.assertTrue(list(Path(d).glob("debug_x_*.png")))
+        self.assertTrue(list(Path(d).glob("debug_x_*.txt")))
+        files = list(Path(d).glob("debug_x_*.json"))
+        self.assertEqual(len(files), 1)
+        data = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertIn("state", data)
+        chain = data["dom"]["chains"][0]
+        self.assertIn("GPT 6.2 Sol", chain["text"])
+        self.assertTrue(any("data-testid=lastChatMessage" in c for c in chain["chain"]))
+        self.assertTrue(data["dom"]["testids"])
+
     def test_reply_streaming_longer_than_timeout_is_not_cut(self):
         text = "x" * 60
         b = self.backend("{chunkChars: 4, chunkMs: 250, brain: () => 'x'.repeat(60)}", timeout=3)

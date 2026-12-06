@@ -22,6 +22,10 @@
   writes the raw reply with navigator.clipboard.write.
   Test hooks: window.MOCK = {thinkMs, chunkMs, chunkChars, collapseWhitespace, brain(text, history)};
   window.mockNextNotice = "text" makes the next reply a notice card (no markdown-reply, no Stop button, no Copy);
+  window.mockInnerLayout = true renders notices (and mockInnerLoading replies) in the 2026-12-06 evening layout: the
+  article is OUTSIDE lastChatMessage, which sits inside loading-message and holds the text; there is no markdown-reply.
+  window.mockInnerLoading = true: a normal reply in that layout; the slot shows "Generating response…" while Stop is
+  visible, then the markdown-reply appears.
   MOCK.sendIgnore = true (ignore every Send click) or N (ignore the first N clicks).
   window.mockDisabled = ["Opus 5.5"] renders those model options with aria-disabled="true" and ignores clicks.
 -->
@@ -172,6 +176,48 @@ document.getElementById('send').onclick = async () => {
   if (MOCK.removeOldest) {   // virtualized list: old reply elements are dropped as new messages come
     const bots = document.querySelectorAll('#list .bot');
     if (bots.length >= 2) bots[0].remove();
+  }
+  function innerCard(slotText) {   // new layout: article > content > ... > loading-message > ... > lastChatMessage > text
+    const outer = document.createElement('div'); outer.setAttribute('data-testid', 'copilot-message-div');
+    const reply = document.createElement('div'); reply.setAttribute('data-testid', 'copilot-message-reply-div');
+    const art = document.createElement('div'); art.setAttribute('role', 'article'); art.className = 'fai-CopilotMessage';
+    const label = document.createElement('span'); label.textContent = 'Copilot said:';
+    const content = document.createElement('div'); content.className = 'fai-CopilotMessage__content';
+    const load = document.createElement('div'); load.setAttribute('data-testid', 'loading-message');
+    const last = document.createElement('div'); last.setAttribute('data-testid', 'lastChatMessage');
+    const txt = document.createElement('div'); txt.setAttribute('data-stable-ignore', 'true'); txt.textContent = slotText;
+    last.appendChild(txt); load.appendChild(document.createElement('div')).appendChild(last);
+    content.appendChild(document.createElement('div')).appendChild(load);
+    art.appendChild(label); art.appendChild(content); reply.appendChild(art); outer.appendChild(reply);
+    document.getElementById('list').appendChild(outer);
+    return {outer, content, load, txt};
+  }
+  if (window.mockNextNotice && window.mockInnerLayout) {
+    const notice = window.mockNextNotice; window.mockNextNotice = null;
+    await sleep(MOCK.thinkMs);
+    stop.remove();
+    innerCard(notice);
+    return;
+  }
+  if (window.mockInnerLoading) {
+    window.mockInnerLoading = false;
+    const reply = await MOCK.brain(text, MOCK.history);
+    await sleep(MOCK.thinkMs);
+    const c = innerCard('Generating response…');
+    await sleep(1200);
+    stop.remove();
+    await sleep(300);
+    c.load.remove();
+    const md = document.createElement('div'); md.setAttribute('data-testid', 'markdown-reply');
+    md.setAttribute('data-message-id', 'm' + (++msgCounter));
+    c.content.appendChild(md); renderReply(md, reply);
+    MOCK.history.push({role: 'bot', text: reply});
+    const copy = document.createElement('button'); copy.setAttribute('data-testid', 'CopyButtonTestId'); copy.textContent = 'Copy';
+    copy.onclick = () => navigator.clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([reply], {type: 'text/plain'}),
+      'text/html': new Blob(['<div>' + reply + '</div>'], {type: 'text/html'})})]);
+    c.content.appendChild(copy);
+    return;
   }
   if (window.mockNextNotice) {   // notice card, like the real page: no markdown-reply, no Stop, no Copy
     const notice = window.mockNextNotice; window.mockNextNotice = null;

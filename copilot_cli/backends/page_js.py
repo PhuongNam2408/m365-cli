@@ -190,7 +190,7 @@ STATE_JS = r"""
   let card = null;
   for (const s of (noticeSels || [])) {
     const all = document.querySelectorAll(s);
-    if (all.length) card = all[all.length - 1];
+    if (all.length) { card = all[all.length - 1]; break; }   // first selector that matches wins (order = preference)
   }
   if (card && card.classList.contains('fai-CopilotMessage') && !respSels.some(s => [...card.querySelectorAll(s)].some(e => e.innerText.trim()))) {
     let content = null;
@@ -199,6 +199,33 @@ STATE_JS = r"""
                      : card.innerText.replace(/^\s*Copilot said:\s*\n?/i, '').trim();
   }
   return {reply, stop, copies, notice};
+}
+"""
+
+# Diagnostic DOM summary for debug dumps: where the quota-notice text sits (ancestor chains), the last
+# articles and the data-testid vocabulary of the page. Only called on failure paths.
+DOM_SUMMARY_JS = r"""
+(patterns) => {
+  const pats = (patterns || []).filter(Boolean).map(p => p.toLowerCase());
+  const describe = e => {
+    let d = e.tagName.toLowerCase();
+    if (e.id) d += '#' + e.id;
+    const cls = [...e.classList].slice(0, 6);
+    if (cls.length) d += '.' + cls.join('.');
+    for (const a of ['data-testid', 'role']) if (e.getAttribute(a)) d += '[' + a + '=' + e.getAttribute(a) + ']';
+    return d;
+  };
+  const hasPat = e => { const t = (e.innerText || '').toLowerCase(); return pats.some(p => t.includes(p)); };
+  const hits = [...document.querySelectorAll('body *')].filter(e => hasPat(e) && ![...e.children].some(hasPat));
+  const chains = hits.slice(-6).map(e => {
+    const chain = [];
+    for (let n = e; n && n.nodeType === 1 && chain.length < 16; n = n.parentElement) chain.push(describe(n));
+    return {text: (e.innerText || '').trim().slice(0, 300), chain};
+  });
+  const articles = [...document.querySelectorAll('[role=article]')].slice(-4)
+    .map(e => ({el: describe(e), text: (e.innerText || '').trim().slice(0, 400)}));
+  const testids = [...new Set([...document.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid')))].slice(0, 300);
+  return {url: location.href, chains, articles, testids};
 }
 """
 

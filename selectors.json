@@ -22,7 +22,8 @@
     "[data-testid=scroll-bottom-sentinel]"
   ],
   "notice": [
-    "[data-testid=lastChatMessage] [role=article]"
+    "[data-testid=lastChatMessage] [role=article]",
+    "[role=article].fai-CopilotMessage"
   ],
   "notice_content": [
     ".fai-CopilotMessage__content"
