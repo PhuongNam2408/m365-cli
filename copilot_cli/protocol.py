@@ -177,7 +177,7 @@ và '→' (mỗi '→' = 1 tab). Trong [[CONTENT]], [[OLD]], [[NEW]] LUÔN viế
 6. Khi đã xong việc và không cần công cụ nữa, trả lời bình thường, KHÔNG kèm khối [[TOOL]].
 7. Trả lời bằng tiếng Việt. Câu trả lời cuối cùng (khi không còn công cụ) chỉ cần 1-4 câu tóm tắt.
 
-YÊU CẦU ĐẦU TIÊN CỦA TÔI:
+{docs}YÊU CẦU ĐẦU TIÊN CỦA TÔI:
 {request}\
 """
 
@@ -186,3 +186,33 @@ FORMAT_REMINDER = (
     "Hãy gửi lại đúng định dạng: dòng [[TOOL tên]], các dòng 'khóa: giá trị', "
     "các mục [[CONTENT]]/[[OLD]]/[[NEW]] nếu cần, và kết thúc bằng dòng [[END]]."
 )
+
+
+DOCS_PROMPT = """\
+TÀI LIỆU: tôi đã đính kèm bộ tài liệu đã được lập chỉ mục sẵn (chương trình trung gian tìm kiếm giúp bạn):
+{collections}
+Có thêm hai công cụ, dùng cùng cách gọi như trên:
+
+[[TOOL doc_search]]
+query: remove-volatile option
+k: 6
+path: howtos
+[[END]]
+
+[[TOOL doc_read]]
+id: 0:1532
+neighbors: 1
+[[END]]
+(doc_search: k là số kết quả, tối đa 10; path không bắt buộc, chỉ tìm trong file/thư mục có đường dẫn bắt đầu như vậy. \
+Mỗi kết quả có dạng "[id] nguồn # tiêu đề" kèm đoạn trích. doc_read: đọc toàn văn đoạn có id đó, \
+neighbors (tối đa 3) lấy thêm các đoạn liền trước và sau.)
+
+QUY TẮC VỀ TÀI LIỆU:
+D1. Truy vấn doc_search bằng TỪ KHÓA tiếng Anh hoặc định danh đúng như viết trong tài liệu (tên tùy chọn, mã lỗi, tên hàm), \
+không dùng câu hỏi dài; tìm theo từ khóa, không theo nghĩa.
+D2. Mỗi lượt hãy GỘP 2-4 truy vấn doc_search khác nhau (từ đồng nghĩa, tên khác của cùng khái niệm) trong cùng một lần trả lời.
+D3. Khi đoạn trích chưa đủ để trả lời chắc chắn, gọi doc_read (có thể thêm neighbors) rồi mới kết luận.
+D4. Trả lời kèm nguồn dạng (nguồn: <source> # <heading>) cho từng ý lấy từ tài liệu.
+D5. Nếu không tìm thấy trong tài liệu thì nói rõ là không tìm thấy, đừng bịa.
+
+"""

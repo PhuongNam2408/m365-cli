@@ -8,10 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backends.base import Backend
-from .protocol import FORMAT_REMINDER, SYSTEM_PROMPT, format_result, parse_reply
+from .docs import DocError, DocLibrary, IndexStats
+from .protocol import DOCS_PROMPT, FORMAT_REMINDER, SYSTEM_PROMPT, format_result, parse_reply
 from .tools import ToolError, Workspace
 
-READ_TOOLS = ("list_dir", "read_file", "search")
+READ_TOOLS = ("list_dir", "read_file", "search", "doc_search", "doc_read")
+MAX_DOC_HITS = 10
+MAX_DOC_NEIGHBORS = 3
 KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command")
 
 
@@ -49,7 +52,10 @@ class NullUI:
 
 
 class Agent:
-    def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25):
+    def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25,
+                 docs: DocLibrary | None = None):
+        self.docs = docs if docs is not None else DocLibrary()
+        self._docs_pending = False   # docs attached after the chat started: announce on the next message
         self.backend = backend
         self.ws = workspace
         self.ui = ui or NullUI()
@@ -62,14 +68,27 @@ class Agent:
     def new_chat(self) -> None:
         self.backend.new_chat()
         self.started = False
+        self._docs_pending = False
+
+    def attach_docs(self, root: str, cache_dir=None, progress=None) -> IndexStats:
+        stats = self.docs.add(root, cache_dir, progress)
+        if self.started:
+            self._docs_pending = True
+        return stats
+
+    def _docs_prompt(self) -> str:
+        if not self.docs:
+            return ""
+        listing = "\n".join(f"- {c.name}: {c.files} file, {c.chunks} chunk" for c in self.docs.collections)
+        return DOCS_PROMPT.replace("{collections}", listing)
 
     def _first_message(self, request: str) -> str:
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
-                  "shell": self.ws.shell, "request": request}
+                  "shell": self.ws.shell, "docs": self._docs_prompt(), "request": request}
         text = SYSTEM_PROMPT
-        for k, v in values.items():   # not str.format: the prompt contains C braces
-            text = text.replace("{" + k + "}", v)
-        return text
+        for k in ("cwd", "os_name", "shell", "docs"):   # not str.format: the prompt contains C braces
+            text = text.replace("{" + k + "}", values[k])
+        return text.replace("{request}", request)   # last: the request may itself contain "{docs}"
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
@@ -83,7 +102,13 @@ class Agent:
         stat = AskStat(request)
         self.stats.append(stat)
         t_start = time.time()
-        msg = request if self.started else self._first_message(request)
+        if not self.started:
+            msg = self._first_message(request)
+        elif self._docs_pending:
+            msg = self._docs_prompt() + "\n" + request
+        else:
+            msg = request
+        self._docs_pending = False
         self.started = True
         format_retries = 0
         try:
@@ -147,6 +172,34 @@ class Agent:
         self.undo_stack.append((p, p.read_bytes() if p.exists() else None))
         return self.ws.apply_write(p, tf)
 
+    def _need_docs(self) -> None:
+        if not self.docs:
+            raise ToolError("Chưa đính kèm tài liệu nào (dùng --docs <thư mục> hoặc /docs add <thư mục>).")
+
+    def _doc_search(self, a: dict) -> str:
+        self._need_docs()
+        query = str(a.get("query", "")).strip()
+        if not query:
+            raise ToolError("Thiếu tham số query.")
+        k = max(1, min(int(a.get("k") or 6), MAX_DOC_HITS))
+        per_source, out = {}, []
+        for h in self.docs.search(query, k * 3, a.get("path", "")):
+            if per_source.get(h.source, 0) >= 2:
+                continue
+            per_source[h.source] = per_source.get(h.source, 0) + 1
+            out.append(f"[{h.id}] {h.source} # {h.heading}\n{h.snippet}")
+            if len(out) >= k:
+                break
+        return self.ws.truncate("\n\n".join(out)) if out else "(không có kết quả)"
+
+    def _doc_read(self, a: dict) -> str:
+        self._need_docs()
+        neighbors = max(0, min(int(a.get("neighbors") or 0), MAX_DOC_NEIGHBORS))
+        try:
+            return self.ws.truncate(self.docs.read(str(a.get("id", "")).strip(), neighbors))
+        except DocError as ex:
+            raise ToolError(str(ex))
+
     def _run(self, call):
         """Returns (ok, body, stop_remaining)."""
         name, a = call.name, call.args
@@ -158,13 +211,20 @@ class Agent:
                 self.ui.tool(name, label)
                 if name == "list_dir":
                     out = self.ws.list_dir(a.get("path", "."), a.get("depth", 2))
+                elif name in ("doc_search", "doc_read"):
+                    out = self._doc_search(a) if name == "doc_search" else self._doc_read(a)
                 elif name == "read_file":
                     out = self.ws.read_file(a.get("path", ""), a.get("start", 1), a.get("end"))
                 else:
                     out = self.ws.search(a.get("pattern", ""), a.get("glob", ""), a.get("path", "."),
                                          a.get("context", 0))
-                self.ui.tool_result(name, True, out.split("\n", 1)[0] if name == "read_file"
-                                    else f"{out.count(chr(10)) + 1} dòng")
+                if name == "doc_search":
+                    summary = "không có kết quả" if out.startswith("(") else f"{out.count(chr(10) + chr(10)) + 1} kết quả"
+                elif name == "read_file":
+                    summary = out.split("\n", 1)[0]
+                else:
+                    summary = f"{out.count(chr(10)) + 1} dòng"
+                self.ui.tool_result(name, True, summary)
                 return True, out, False
 
             if name in ("write_file", "edit_file"):

@@ -54,6 +54,7 @@ Trong lúc chờ, dòng trạng thái hiện model, giai đoạn (đang suy ngh�
 | `-m "Opus 5.5"` | chọn model (Auto, Quick response, Think deeper, Sonnet 5.5, Opus 5.5, GPT-6, GPT-6.2 Sol…) |
 | `--headless` / `--show` | ẩn / hiện cửa sổ Edge |
 | `--shell cmd` | đổi shell chạy lệnh (mặc định PowerShell) |
+| `--docs <thư mục>` | đính kèm bộ tài liệu (HTML/MD/RST/TXT/PDF/DOCX) để Copilot tra cứu; lặp lại được |
 | `--yes` | tự đồng ý mọi thay đổi (không khuyến khích) |
 
 Lệnh trong phiên:
@@ -63,6 +64,7 @@ Lệnh trong phiên:
 | `/model [tên]` | xem / đổi model ngay trong phiên |
 | `/new` | cuộc chat mới (Copilot quên ngữ cảnh cũ) |
 | `/undo` | hoàn tác thay đổi file gần nhất (gọi nhiều lần để lùi tiếp; file mới tạo sẽ bị xóa) |
+| `/docs`, `/docs add <thư mục>` | xem các bộ tài liệu / đính kèm thêm bộ mới giữa phiên (in tiến độ, số file, chunk, file bỏ qua, thời gian) |
 | `/stats` | thời gian, số lượt, lỗi định dạng của từng yêu cầu |
 | `/yes` | tự đồng ý từ giờ |
 | `/help`, `/exit` | |
@@ -72,6 +74,20 @@ Lệnh trong phiên:
 - Trước mỗi lần **sửa/ghi file** (hiện diff) hoặc **chạy lệnh**, tool hỏi `y / n / a`
   (`a` = đồng ý luôn loại này trong phiên; `n` cho phép nhập chỉ dẫn gửi lại Copilot).
   Đọc / liệt kê / tìm kiếm thì không hỏi. Mọi đường dẫn ngoài thư mục làm việc đều bị chặn.
+
+## Tài liệu (`--docs`)
+
+```text
+copilot.bat --docs D:\docs\tis_doc
+› Tùy chọn remove-volatile làm gì?
+● Tra tài liệu remove-volatile option — 5 kết quả
+● Đọc tài liệu 0:1087 — ...
+```
+
+Thư mục được lập chỉ mục BM25 cục bộ (lần đầu vài giây, lần sau nạp từ cache `.copilot-cli-cache`). Copilot có thêm hai công cụ:
+`doc_search` (từ khóa, `k` ≤ 10, `path` tùy chọn; tối đa 2 kết quả mỗi file) và `doc_read` (`id`, `neighbors` ≤ 3),
+rồi trả lời kèm `(nguồn: file # mục)`. Đính kèm giữa phiên bằng `/docs add`: hướng dẫn được thêm vào tin nhắn kế tiếp.
+Có thể đặt sẵn trong `config.json`: `"docs": ["D:\\docs\\tis_doc"]`. `read_file` cũng đọc được .html/.pdf/.docx (trả văn bản đã trích).
 
 ## Cách hoạt động
 
@@ -102,6 +118,7 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 | `max_message_chars` | 15000 | tin nhắn dài hơn bị cắt |
 | `max_tool_output_chars` | 12000 | output mỗi công cụ bị cắt |
 | `reply_timeout_sec` | 300 | |
+| `docs` | `[]` | danh sách thư mục tài liệu tự đính kèm khi khởi động |
 
 ## Test
 

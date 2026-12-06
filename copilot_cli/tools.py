@@ -16,6 +16,7 @@ from .protocol import decode_indent
 ENCODINGS = ("utf-8", "cp932", "cp1258", "latin-1")
 SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs"}
 MAX_SEARCH_FILE_BYTES = 2_000_000
+DOC_SUFFIXES = (".html", ".htm", ".pdf", ".docx")
 
 
 class ToolError(Exception):
@@ -132,20 +133,39 @@ class Workspace:
         p = self.resolve(path)
         if not p.is_file():
             raise ToolError(f"Không tìm thấy file '{path}'.")
-        text = read_text(p).text
-        lines = text.split("\n")
-        if text.endswith("\n"):
-            lines.pop()
+        kind = p.suffix.lower()
+        extracted = kind in DOC_SUFFIXES
+        if extracted:
+            lines = self._extracted_lines(p)
+        else:
+            text = read_text(p).text
+            lines = text.split("\n")
+            if text.endswith("\n"):
+                lines.pop()
         total = len(lines)
         if total == 0:
             return f"[{self.rel(p)}: file rỗng]"
         s = max(1, int(start or 1))
         e = min(total, int(end) if end else s + 399)
         body = "\n".join(f"{i}| {show_indent(lines[i - 1])}" for i in range(s, e + 1))
-        note = f"[{self.rel(p)}: dòng {s}-{e} / tổng {total} dòng]"
+        what = f"văn bản trích từ {kind[1:].upper()}, " if extracted else ""
+        note = f"[{self.rel(p)}: {what}dòng {s}-{e} / tổng {total} dòng]"
         if e < total:
             note += f" — còn tiếp, đọc tiếp bằng start: {e + 1}"
         return self.truncate(f"{note}\n{body}")
+
+    def _extracted_lines(self, p: Path) -> list:
+        from .docs import DocError, extract_sections
+        try:
+            sections = extract_sections(p)
+        except DocError as ex:
+            raise ToolError(str(ex))
+        lines = []
+        for sec in sections:
+            if sec.heading:
+                lines.append("## " + sec.heading)
+            lines.extend(sec.text.split("\n"))
+        return lines
 
     def search(self, pattern: str, glob: str = "", path: str = ".", context: str | int = 0) -> str:
         """grep-like: 'file:line: text' for hits, 'file-line- text' for context lines.

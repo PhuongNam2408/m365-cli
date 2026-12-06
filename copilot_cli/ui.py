@@ -11,6 +11,7 @@ SPIN = "|/-\\"
 TOOL_LABEL = {
     "list_dir": "Liệt kê", "read_file": "Đọc", "search": "Tìm",
     "write_file": "Ghi", "edit_file": "Sửa", "run_command": "Chạy",
+    "doc_search": "Tra tài liệu", "doc_read": "Đọc tài liệu",
 }
 
 

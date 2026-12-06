@@ -11,6 +11,7 @@ from pathlib import Path
 from .agent import Agent
 from .backends.base import BackendError
 from .confirm import c
+from .docs import DocError
 from .tools import Workspace
 from .ui import TerminalUI
 
@@ -22,6 +23,7 @@ Lệnh trong phiên:
   /model [tên]   xem / đổi model (vd: /model Opus 5.5, /model Auto, /model GPT-6)
   /new           bắt đầu cuộc chat Copilot mới
   /undo          hoàn tác thay đổi file gần nhất (gọi nhiều lần để lùi tiếp)
+  /docs          xem các bộ tài liệu đã đính kèm; /docs add <thư mục> để thêm bộ mới
   /stats         thời gian và số lượt của các yêu cầu trong phiên
   /yes           tự đồng ý mọi thay đổi file và lệnh từ giờ (cẩn thận!)
   /help          trợ giúp
@@ -59,6 +61,37 @@ def make_backend(cfg: dict, args):
         channel=cfg.get("browser_channel", "msedge"),
         window=cfg.get("window", "normal"),
     )
+
+
+def format_collections(cols) -> str:
+    if not cols:
+        return "Chưa có tài liệu nào. Dùng /docs add <thư mục> hoặc --docs <thư mục>."
+    rows = ["  #  tên                          file   chunk   bỏ qua   thời gian"]
+    for i, s in enumerate(cols):
+        rows.append(f"{i:>3}  {s.name[:28]:<28} {s.files:>5} {s.chunks:>7} {len(s.skipped):>8}   {s.secs:>6.1f}s")
+    return "\n".join(rows)
+
+
+def attach_docs(agent, root: str) -> bool:
+    """Index a document folder and attach it; prints progress and stats. Returns success."""
+    last = [0.0]
+
+    def progress(done, total, name):
+        if time.time() - last[0] > 0.3 or done == total:
+            last[0] = time.time()
+            print(c(f"\r  đang lập chỉ mục {done}/{total} {name[:40]}".ljust(78), "2"), end="", flush=True)
+
+    try:
+        print(c(f"Đang lập chỉ mục tài liệu: {root}", "2"))
+        st = agent.attach_docs(root, cache_dir=str(APP_DIR / ".copilot-cli-cache"), progress=progress)
+    except (DocError, OSError) as ex:
+        print(c(f"\nLỗi tài liệu: {ex}", "31"))
+        return False
+    print(f"\r{' ' * 78}\r" + f"Đã đính kèm '{st.name}': {st.files} file, {st.chunks} chunk, "
+          f"{len(st.skipped)} file bỏ qua, {st.secs:.1f}s")
+    for s in st.skipped[:5]:
+        print(c(f"  bỏ qua: {s}", "2"))
+    return True
 
 
 def format_stats(stats) -> str:
@@ -104,6 +137,8 @@ def main(argv=None) -> int:
     ap.add_argument("-m", "--model", help="model trên Copilot, vd 'Opus 5.5', 'Auto', 'GPT-6'")
     ap.add_argument("--headless", dest="headless", action="store_true", default=None, help="ẩn trình duyệt")
     ap.add_argument("--show", dest="headless", action="store_false", help="hiện trình duyệt")
+    ap.add_argument("--docs", action="append", default=[], metavar="THƯ_MỤC",
+                    help="thư mục tài liệu để Copilot tra cứu (lặp lại được; thêm vào khóa docs trong config)")
     ap.add_argument("--yes", action="store_true", help="tự đồng ý mọi thay đổi (không khuyến khích)")
     ap.add_argument("--shell", help="powershell | cmd | bash")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -130,6 +165,8 @@ def main(argv=None) -> int:
     agent = Agent(backend, ws, ui, max_steps=cfg.get("max_steps", 25))
 
     print(c("copilot-cli", "1;35"), c(f"· {ws.root} · shell {ws.shell}", "2"))
+    for d in list(cfg.get("docs") or []) + args.docs:
+        attach_docs(agent, d)
     t = time.time()
     try:
         ui.status("Đang mở Copilot…")
@@ -188,6 +225,14 @@ def main(argv=None) -> int:
                         print(f"Đã chọn: {backend.set_model(arg.strip())}")
                     except BackendError as ex:
                         print(c(str(ex), "31"))
+            elif cmd == "/docs":
+                sub, _, rest = arg.strip().partition(" ")
+                if not sub:
+                    print(format_collections(agent.docs.collections))
+                elif sub == "add" and rest.strip():
+                    attach_docs(agent, rest.strip().strip('"'))
+                else:
+                    print(c("Cú pháp: /docs  hoặc  /docs add <thư mục>", "33"))
             elif cmd == "/undo":
                 print(agent.undo())
             elif cmd == "/stats":
