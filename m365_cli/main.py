@@ -739,6 +739,8 @@ def run_session(args, cfg: dict) -> int:
 
 
 def main(argv=None) -> int:
+    from .consoleio import ensure_utf8
+    ensure_utf8()
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "daemon":
         from .runner import daemon
