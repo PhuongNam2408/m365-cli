@@ -11,6 +11,9 @@ class BackendError(Exception):
 class ModelLimitError(BackendError):
     """The selected model has run out of its quota (Copilot answers with a notice card)."""
 
+    #: the notice says Copilot already moved this same chat to Auto (the chat is still usable)
+    auto_switched: bool = False
+
 
 @dataclass
 class Progress:
@@ -51,6 +54,11 @@ class Backend:
 
     def use_next_model(self):
         """Switch to the next fallback model for the next new_chat(); None when there is none."""
+        return None
+
+    def switch_model_in_chat(self):
+        """Pick the next fallback model on the CURRENT page, keeping the conversation (never opens a new chat).
+        Returns the model now active, or None when that is not possible."""
         return None
 
     def spawn_child(self) -> "Backend":

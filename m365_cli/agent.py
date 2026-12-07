@@ -396,9 +396,14 @@ class Agent:
     def _send_leading(self, leading: list, stat: AskStat) -> None:
         """Send the leading parts of a long request; their replies are ignored (tool calls are not run)."""
         warned = False
-        for i, part in enumerate(leading, 1):
-            self.ui.status(f"Yêu cầu dài, đang gửi phần {i}/{len(leading) + 1}…")
+        total = len(leading) + 1
+        i = 0
+        while leading:
+            i += 1
+            part = leading[0]
+            self.ui.status(f"Yêu cầu dài, đang gửi phần {i}/{total}…")
             reply = self._send(part, stat)
+            leading.pop(0)              # delivered: never sent again, even if a later part gets a notice
             if parse_reply(reply).calls and not warned:
                 warned = True
                 self.ui.status("Copilot gọi công cụ khi tôi còn đang gửi các phần đầu của yêu cầu; "
@@ -427,10 +432,23 @@ class Agent:
             while steps < self.max_steps:
                 try:
                     self._send_leading(leading, stat)
-                    leading = []
                     reply = self._send(msg, stat)
                 except ModelLimitError as ex:
-                    new = self.backend.use_next_model() if switches < 3 else None
+                    if switches >= 3:
+                        raise
+                    switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it
+                    same = switch() if switch else None
+                    if same:
+                        switches += 1
+                        self.ui.status(f"{ex}. Chuyển sang {same} ngay trong cuộc chat này (giữ nguyên ngữ cảnh)…")
+                        continue        # re-send what got the notice, same chat; no step used
+                    if getattr(ex, "auto_switched", False):
+                        switches += 1
+                        self.backend.current_model = "Auto"
+                        self.ui.status(f"{ex}. Copilot đã tự chuyển cuộc chat này sang Auto; "
+                                       "tiếp tục trong cuộc chat này (giữ nguyên ngữ cảnh)…")
+                        continue
+                    new = self.backend.use_next_model()
                     if new is None:
                         raise
                     switches += 1

@@ -339,6 +339,27 @@ class EdgeBackend(Backend):
         self.model = self._chain[self._chain_pos]
         return self.model
 
+    def switch_model_in_chat(self):
+        """Try the chain models after the current position with set_model on the current page (no new chat).
+        Returns the model now active; None when none could be selected or the page left the conversation."""
+        try:
+            url = self.page.url
+        except Exception:  # noqa: BLE001
+            return None
+        for pos in range(self._chain_pos + 1, len(self._chain)):
+            try:
+                active = self.set_model(self._chain[pos])
+            except BackendError:        # _ModelDisabled included: locked or not in the menu
+                continue
+            except Exception:  # noqa: BLE001 - page re-rendering
+                return None
+            try:
+                same = self.page.url == url
+            except Exception:  # noqa: BLE001
+                same = False
+            return active if same else None
+        return None
+
     def set_model(self, name: str) -> str:
         """Select a model by its menu name (e.g. 'Opus 5.5'). Returns the model now active."""
         res = self.page.evaluate(js.SELECT_MODEL_JS, name)
@@ -480,7 +501,9 @@ class EdgeBackend(Backend):
         """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
         if len(notice) <= 600 and "[[TOOL" not in notice:
             if is_limit_notice(notice, self.sel.get("limit_patterns", [])):
-                raise ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
+                err = ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
+                err.auto_switched = "now using auto" in _norm_notice(notice)
+                raise err
         return notice
 
     def _state(self):

@@ -414,6 +414,38 @@ class EdgeMockTests(unittest.TestCase):
         self.assertTrue(any("stale" in n for n in names), names)
         self.assertFalse(any("no_reply" in n for n in names), names)
 
+    def test_notice_sets_auto_switched(self):
+        b = self.backend(timeout=300, pre=self._inner_notice(self.GPT_LIMIT))
+        with self.assertRaises(ModelLimitError) as cm:
+            b.send("hi")
+        self.assertTrue(cm.exception.auto_switched)
+
+    def test_notice_without_auto_is_not_auto_switched(self):
+        b = self.backend(timeout=300, pre=self._inner_notice(self.OPUS_LIMIT))
+        with self.assertRaises(ModelLimitError) as cm:
+            b.send("hi")
+        self.assertFalse(cm.exception.auto_switched)
+
+    def test_switch_model_in_chat_keeps_conversation(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["Sonnet 5.5", "GPT-6"],
+                         pre='window.mockDisabled = ["Sonnet 5.5"];')
+        b.send("một")
+        b.send("hai")
+        url = b.page.url
+        before = self.mock(b, "MOCK.history.length")
+        self.assertEqual(b.switch_model_in_chat(), "GPT-6")
+        self.assertEqual(b.current_model, "GPT-6")
+        self.assertEqual(b.page.url, url)
+        self.assertEqual(self.mock(b, "MOCK.history.length"), before)
+        self.assertEqual(b.send("ba"), "ECHO:\nba")
+
+    def test_switch_model_in_chat_none_when_chain_exhausted(self):
+        b = self.backend(model="Opus 5.5", fallback_models=["GPT-6"])
+        b.send("một")
+        b.set_model("GPT-6")
+        self.assertIsNone(b.switch_model_in_chat())
+        self.assertEqual(b.current_model, "GPT-6")
+
     def test_model_chain_is_deduplicated(self):
         b = self.backend(model="Sonnet 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
         self.assertEqual(b.use_next_model(), "GPT-6")
