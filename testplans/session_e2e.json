@@ -279,7 +279,8 @@
      {
       "in": "@sent",
       "before": "BẢN TÓM TẮT BÀN GIAO",
-      "after": "Đây là cuộc chat MỚI"
+      "after": "Đây là cuộc chat MỚI",
+      "after_which": "last"
      }
     ],
     "store_file_contains": {
@@ -891,7 +892,7 @@
    "fixture": "ss_basic",
    "timeout_min": 15,
    "inputs": [
-    "Lập plan 4 bước để thêm lệnh 'thong-ke' (đếm số dòng của mọi file .md) vào app.py. CHƯA viết code. Lưu plan vào m365:plans/ (file .md) và đưa đúng 4 bước đó vào danh sách việc bằng công cụ todo.",
+    "Lập plan 4 bước để thêm lệnh 'thong-ke' (đếm số dòng của mọi file .md) vào app.py. CHƯA viết code. Lưu plan vào m365:plans/ (file .md) và đưa đúng 4 bước đó vào danh sách việc bằng công cụ todo. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định.",
     "/tasks",
     "/plan"
    ],
@@ -902,7 +903,7 @@
     ],
     "file_contains": {
      "@stdout": [
-      "^(?:[›…] )?\\s*☐ 1 ",
+      "^(?:[›…] )?\\s*[☐▶☑✖] 1 \\S",
       "\\d+/\\d+ xong",
       "Plan: [^\\n]+\\.md"
      ]
@@ -1069,7 +1070,7 @@
    "runs": [
     {
      "inputs": [
-      "Lập plan ngắn 3 bước để thêm hàm dem_tu_khoa(text, tu_khoa) vào textstats.py (đếm số lần xuất hiện, không phân biệt hoa thường). CHƯA viết code. Lưu plan vào m365:plans/2026-12-07-dem-tu-khoa.md, dòng đầu tiên của plan là '# Plan dem_tu_khoa — mã PLAN-6620'."
+      "Lập plan ngắn 3 bước để thêm hàm dem_tu_khoa(text, tu_khoa) vào textstats.py (đếm số lần xuất hiện, không phân biệt hoa thường). CHƯA viết code. Lưu plan vào m365:plans/2026-12-07-dem-tu-khoa.md, dòng đầu tiên của plan là '# Plan dem_tu_khoa — mã PLAN-6620'. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
      ],
      "timeout_min": 12
     },

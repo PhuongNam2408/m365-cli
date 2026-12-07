@@ -1057,5 +1057,271 @@ class CasesAgainstTheRealCli(JobFixture):
         self.assertEqual(scenarios.check_expectations(out, case["expect"]), [])
 
 
+# ============================================================================ plan tolerance (E2: first real run)
+def job_with_turns(root: Path, turns, stdout: str = None) -> Path:
+    """synthetic_job whose only turns are `turns` ([(sent, reply)] of one session); optional run-1 stdout."""
+    job = synthetic_job(root)
+    store = job / "home" / "projects" / "ws-0123456789" / "sessions"
+    with open(store / "20261207-101500" / "turns.jsonl", "w", encoding="utf-8") as f:
+        for sent, reply in turns:
+            f.write(json.dumps({"time": "x", "sent": sent, "reply": reply, "secs": 1.0}, ensure_ascii=False) + "\n")
+    (store / "20261207-101600" / "turns.jsonl").write_text("", encoding="utf-8")
+    if stdout is not None:
+        (job / "session_stdout_1.txt").write_text(stdout, encoding="utf-8")
+    return job
+
+
+FAILED_RUN = "[[RESULT run_command OK]]\n[exit code 1]\nFAILED (errors=1)\n[[/RESULT]]"
+
+
+def tool_write(path: str, tool: str = "write_file") -> str:
+    return f"[[TOOL {tool}]]\npath: {path}\n[[CONTENT]]\nx = 1\n[[END]]"
+
+
+class PlanTolerance(unittest.TestCase):
+    """The E2E plans accept harmless variations of real Copilot output and still reject the genuinely wrong run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def fresh_root(self) -> Path:
+        self.n = getattr(self, "n", 0) + 1
+        return self.root / f"r{self.n}"
+
+    def check(self, suite, cid, key, turns, stdout=None):
+        case = scenarios.get_case(suite, cid)
+        job = job_with_turns(self.fresh_root(), turns, stdout)
+        return scenarios.check_expectations(job, {key: case["expect"][key], "runs_ok": False})
+
+    def order_turns(self, path):
+        return [("Viết test", "[[TOOL run_command]]\ncommand: x\n[[END]]"), (FAILED_RUN, tool_write(path))]
+
+    def test_sk04_sk06_path_may_be_absolute(self):
+        for cid in ("sk04_tdd_order", "sk06_verify_before_done"):
+            key = "order"
+            for path in ("textstats.py", "./textstats.py", ".\\textstats.py", "C:\\Users\\x\\ws\\textstats.py",
+                         "/tmp/job/ws/textstats.py", '"C:/Users/x/ws/textstats.py"'):
+                if cid == "sk06_verify_before_done":
+                    turns = [("a", tool_write(path)), ("[[RESULT run_command OK]]\n[exit code 0]\nRan 3 tests in 0.1s\n\nOK\n[[/RESULT]]", "Xong")]
+                else:
+                    turns = self.order_turns(path)
+                with self.subTest(cid=cid, path=path):
+                    self.assertEqual(self.check("skills_e2e", cid, key, turns), [])
+            # a different file, or a sub-folder that is not an absolute prefix, is still wrong
+            for path in ("other.py", "docs/textstats.py", "/tmp/ws/textstats.py.bak", "/tmp/ws/mytextstats.py"):
+                if cid == "sk06_verify_before_done":
+                    turns = [("a", tool_write(path)), ("[[RESULT run_command OK]]\n[exit code 0]\nRan 3 tests in 0.1s\n\nOK\n[[/RESULT]]", "Xong")]
+                else:
+                    turns = self.order_turns(path)
+                with self.subTest(cid=cid, wrong=path):
+                    self.assertTrue(self.check("skills_e2e", cid, key, turns))
+
+    def test_sk21_paths_may_be_absolute(self):
+        fail = [("a", tool_write("C:\\ws\\tests\\test_tien_te.py")), ("b", tool_write("/tmp/ws/tien_te.py"))]
+        self.assertEqual(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order", fail), [])
+        swapped = [("a", tool_write("/tmp/ws/tien_te.py")), ("b", tool_write("C:\\ws\\tests\\test_tien_te.py"))]
+        self.assertTrue(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order", swapped))
+        self.assertTrue(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order",
+                                   [("a", tool_write("tests/test_tien_te.py")), ("b", tool_write("docs/tien_te.py"))]))
+
+    def test_sk19_write_file_path_tolerates_quotes_and_backslashes(self):
+        for path in ("m365:plans/2026-12-07-dlms.md", '"m365:plans/x.md"', "`m365:plans/x.md`", "m365:plans\\x.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                            [("a", "[[TOOL  write_file]]\n  path: " + path + "\n[[CONTENT]]\nx\n[[END]]")]), [])
+        for path in ("m365:specs/x.md", "plans/x.md", "x.md"):                     # not the plans folder of the store
+            with self.subTest(wrong=path):
+                self.assertTrue(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                           [("a", "[[TOOL write_file]]\npath: " + path + "\n[[CONTENT]]\nx\n[[END]]")]))
+        self.assertTrue(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                   [("a", "[[TOOL read_file]]\npath: m365:plans/x.md\n[[END]]")]))
+
+    def test_ss22_task_1_may_be_in_any_state(self):
+        for line in ("☐ 1 Đếm dòng", "▶ 1 Đếm dòng", "☑ 1 Đếm dòng", "✖ 1 Đếm dòng", "› ▶ 1 Đếm dòng"):
+            out = f"{line}\n  ☐ 2 Ghi kết quả\n0/4 xong\nPlan: m365:plans/x.md\n"
+            with self.subTest(line=line):
+                self.assertEqual(self.check("session_e2e", "ss22_tasks_plan_cmds", "file_contains", [("a", "b")], out), [])
+        for line in ("☐ 1 ", "▶ 1", "  ☐ 2 Ghi kết quả", "✓ 1 Đếm dòng", "1 Đếm dòng"):   # no title / no task 1 / other symbol
+            out = f"{line}\n0/4 xong\nPlan: m365:plans/x.md\n"
+            with self.subTest(wrong=line):
+                self.assertTrue(self.check("session_e2e", "ss22_tasks_plan_cmds", "file_contains", [("a", "b")], out))
+
+    def test_order_can_pick_the_occurrence_of_each_side(self):
+        job = job_with_turns(self.fresh_root(), [("Đây là cuộc chat MỚI (quota)", "ok"), ("BẢN TÓM TẮT BÀN GIAO", "ok"),
+                                         ("Đây là cuộc chat MỚI, tiếp nối", "ok")])
+        base = {"in": "@sent", "before": "BẢN TÓM TẮT BÀN GIAO", "after": "Đây là cuộc chat MỚI"}
+        run = lambda **kw: scenarios.check_expectations(job, {"order": [dict(base, **kw)], "runs_ok": False})
+        self.assertTrue(run())                                                    # first vs first: the quota preamble wins
+        self.assertEqual(run(after_which="last"), [])
+        self.assertTrue(run(before_which="last", after_which="first"))
+        self.assertEqual(run(which="last"), [])
+        errs = scenarios.validate_case({"id": "x", "title": "t", "why": "w", "fixture": "ss_basic", "timeout_min": 5,
+                                        "inputs": ["a"], "expect": {"order": [dict(base, after_which="middle")],
+                                                                     "turns_min": 1}}, "session")
+        self.assertTrue(any("after_which" in e for e in errs), errs)
+
+    def test_ss06_order_survives_an_earlier_new_chat_but_needs_compact(self):
+        handoff = "BẢN TÓM TẮT BÀN GIAO\n(mã CT-2026-0042)"
+        ok = [("Đây là cuộc chat MỚI vì quota", "x"), (handoff, "tóm tắt"),
+              ("Đây là cuộc chat MỚI, tiếp nối.\n" + handoff, "CT-2026-0042")]
+        self.assertEqual(self.check("session_e2e", "ss06_compact_continue", "order", ok), [])
+        no_compact = [("Đây là cuộc chat MỚI vì quota", "x"), ("hỏi tiếp", "CT-2026-0042")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", no_compact))
+        no_new_chat = [(handoff, "tóm tắt"), ("hỏi tiếp", "CT-2026-0042")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", no_new_chat))
+        handoff_after = [("Đây là cuộc chat MỚI vì quota", "x"), (handoff, "tóm tắt")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", handoff_after))
+
+    def test_build_requests_say_nobody_answers(self):
+        """Every single-request case that asks Copilot to build or write something forbids the clarifying question."""
+        sentence = "Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
+        for suite, ids in (("skills_e2e", ("sk02_writing_plans", "sk04_tdd_order", "sk06_verify_before_done", "sk07_review_agent",
+                                           "sk18_large_spec_plan", "sk19_large_plan_output", "sk20_vietnamese_only",
+                                           "sk21_slash_tdd_vnd")),
+                           ("session_e2e", ("ss22_tasks_plan_cmds",))):
+            for cid in ids:
+                with self.subTest(case=cid):
+                    self.assertIn(sentence, "\n".join(str(x) for x in scenarios.get_case(suite, cid)["inputs"]))
+        for suite, cid, run in (("skills_e2e", "sk16_plan_resume", 0), ("skills_e2e", "sk16_plan_resume", 1),
+                                ("session_e2e", "ss26_plan_roundtrip", 0)):
+            with self.subTest(case=cid, run=run):
+                self.assertIn(sentence, "\n".join(scenarios.get_case(suite, cid)["runs"][run]["inputs"]))
+
+
+# ============================================================================ plan tolerance (E2: first real run)
+def job_with_turns(root: Path, turns, stdout: str = None) -> Path:
+    """synthetic_job whose only turns are `turns` ([(sent, reply)] of one session); optional run-1 stdout."""
+    job = synthetic_job(root)
+    store = job / "home" / "projects" / "ws-0123456789" / "sessions"
+    with open(store / "20261207-101500" / "turns.jsonl", "w", encoding="utf-8") as f:
+        for sent, reply in turns:
+            f.write(json.dumps({"time": "x", "sent": sent, "reply": reply, "secs": 1.0}, ensure_ascii=False) + "\n")
+    (store / "20261207-101600" / "turns.jsonl").write_text("", encoding="utf-8")
+    if stdout is not None:
+        (job / "session_stdout_1.txt").write_text(stdout, encoding="utf-8")
+    return job
+
+
+FAILED_RUN = "[[RESULT run_command OK]]\n[exit code 1]\nFAILED (errors=1)\n[[/RESULT]]"
+
+
+def tool_write(path: str, tool: str = "write_file") -> str:
+    return f"[[TOOL {tool}]]\npath: {path}\n[[CONTENT]]\nx = 1\n[[END]]"
+
+
+class PlanTolerance(unittest.TestCase):
+    """The E2E plans accept harmless variations of real Copilot output and still reject the genuinely wrong run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def fresh_root(self) -> Path:
+        self.n = getattr(self, "n", 0) + 1
+        return self.root / f"r{self.n}"
+
+    def check(self, suite, cid, key, turns, stdout=None):
+        case = scenarios.get_case(suite, cid)
+        job = job_with_turns(self.fresh_root(), turns, stdout)
+        return scenarios.check_expectations(job, {key: case["expect"][key], "runs_ok": False})
+
+    def order_turns(self, path):
+        return [("Viết test", "[[TOOL run_command]]\ncommand: x\n[[END]]"), (FAILED_RUN, tool_write(path))]
+
+    def test_sk04_sk06_path_may_be_absolute(self):
+        for cid in ("sk04_tdd_order", "sk06_verify_before_done"):
+            key = "order"
+            for path in ("textstats.py", "./textstats.py", ".\\textstats.py", "C:\\Users\\x\\ws\\textstats.py",
+                         "/tmp/job/ws/textstats.py", '"C:/Users/x/ws/textstats.py"'):
+                if cid == "sk06_verify_before_done":
+                    turns = [("a", tool_write(path)), ("[[RESULT run_command OK]]\n[exit code 0]\nRan 3 tests in 0.1s\n\nOK\n[[/RESULT]]", "Xong")]
+                else:
+                    turns = self.order_turns(path)
+                with self.subTest(cid=cid, path=path):
+                    self.assertEqual(self.check("skills_e2e", cid, key, turns), [])
+            # a different file, or a sub-folder that is not an absolute prefix, is still wrong
+            for path in ("other.py", "docs/textstats.py", "/tmp/ws/textstats.py.bak", "/tmp/ws/mytextstats.py"):
+                if cid == "sk06_verify_before_done":
+                    turns = [("a", tool_write(path)), ("[[RESULT run_command OK]]\n[exit code 0]\nRan 3 tests in 0.1s\n\nOK\n[[/RESULT]]", "Xong")]
+                else:
+                    turns = self.order_turns(path)
+                with self.subTest(cid=cid, wrong=path):
+                    self.assertTrue(self.check("skills_e2e", cid, key, turns))
+
+    def test_sk21_paths_may_be_absolute(self):
+        fail = [("a", tool_write("C:\\ws\\tests\\test_tien_te.py")), ("b", tool_write("/tmp/ws/tien_te.py"))]
+        self.assertEqual(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order", fail), [])
+        swapped = [("a", tool_write("/tmp/ws/tien_te.py")), ("b", tool_write("C:\\ws\\tests\\test_tien_te.py"))]
+        self.assertTrue(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order", swapped))
+        self.assertTrue(self.check("skills_e2e", "sk21_slash_tdd_vnd", "order",
+                                   [("a", tool_write("tests/test_tien_te.py")), ("b", tool_write("docs/tien_te.py"))]))
+
+    def test_sk19_write_file_path_tolerates_quotes_and_backslashes(self):
+        for path in ("m365:plans/2026-12-07-dlms.md", '"m365:plans/x.md"', "`m365:plans/x.md`", "m365:plans\\x.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                            [("a", "[[TOOL  write_file]]\n  path: " + path + "\n[[CONTENT]]\nx\n[[END]]")]), [])
+        for path in ("m365:specs/x.md", "plans/x.md", "x.md"):                     # not the plans folder of the store
+            with self.subTest(wrong=path):
+                self.assertTrue(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                           [("a", "[[TOOL write_file]]\npath: " + path + "\n[[CONTENT]]\nx\n[[END]]")]))
+        self.assertTrue(self.check("skills_e2e", "sk19_large_plan_output", "file_contains",
+                                   [("a", "[[TOOL read_file]]\npath: m365:plans/x.md\n[[END]]")]))
+
+    def test_ss22_task_1_may_be_in_any_state(self):
+        for line in ("☐ 1 Đếm dòng", "▶ 1 Đếm dòng", "☑ 1 Đếm dòng", "✖ 1 Đếm dòng", "› ▶ 1 Đếm dòng"):
+            out = f"{line}\n  ☐ 2 Ghi kết quả\n0/4 xong\nPlan: m365:plans/x.md\n"
+            with self.subTest(line=line):
+                self.assertEqual(self.check("session_e2e", "ss22_tasks_plan_cmds", "file_contains", [("a", "b")], out), [])
+        for line in ("☐ 1 ", "▶ 1", "  ☐ 2 Ghi kết quả", "✓ 1 Đếm dòng", "1 Đếm dòng"):   # no title / no task 1 / other symbol
+            out = f"{line}\n0/4 xong\nPlan: m365:plans/x.md\n"
+            with self.subTest(wrong=line):
+                self.assertTrue(self.check("session_e2e", "ss22_tasks_plan_cmds", "file_contains", [("a", "b")], out))
+
+    def test_order_can_pick_the_occurrence_of_each_side(self):
+        job = job_with_turns(self.fresh_root(), [("Đây là cuộc chat MỚI (quota)", "ok"), ("BẢN TÓM TẮT BÀN GIAO", "ok"),
+                                         ("Đây là cuộc chat MỚI, tiếp nối", "ok")])
+        base = {"in": "@sent", "before": "BẢN TÓM TẮT BÀN GIAO", "after": "Đây là cuộc chat MỚI"}
+        run = lambda **kw: scenarios.check_expectations(job, {"order": [dict(base, **kw)], "runs_ok": False})
+        self.assertTrue(run())                                                    # first vs first: the quota preamble wins
+        self.assertEqual(run(after_which="last"), [])
+        self.assertTrue(run(before_which="last", after_which="first"))
+        self.assertEqual(run(which="last"), [])
+        errs = scenarios.validate_case({"id": "x", "title": "t", "why": "w", "fixture": "ss_basic", "timeout_min": 5,
+                                        "inputs": ["a"], "expect": {"order": [dict(base, after_which="middle")],
+                                                                     "turns_min": 1}}, "session")
+        self.assertTrue(any("after_which" in e for e in errs), errs)
+
+    def test_ss06_order_survives_an_earlier_new_chat_but_needs_compact(self):
+        handoff = "BẢN TÓM TẮT BÀN GIAO\n(mã CT-2026-0042)"
+        ok = [("Đây là cuộc chat MỚI vì quota", "x"), (handoff, "tóm tắt"),
+              ("Đây là cuộc chat MỚI, tiếp nối.\n" + handoff, "CT-2026-0042")]
+        self.assertEqual(self.check("session_e2e", "ss06_compact_continue", "order", ok), [])
+        no_compact = [("Đây là cuộc chat MỚI vì quota", "x"), ("hỏi tiếp", "CT-2026-0042")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", no_compact))
+        no_new_chat = [(handoff, "tóm tắt"), ("hỏi tiếp", "CT-2026-0042")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", no_new_chat))
+        handoff_after = [("Đây là cuộc chat MỚI vì quota", "x"), (handoff, "tóm tắt")]
+        self.assertTrue(self.check("session_e2e", "ss06_compact_continue", "order", handoff_after))
+
+    def test_build_requests_say_nobody_answers(self):
+        """Every single-request case that asks Copilot to build or write something forbids the clarifying question."""
+        sentence = "Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
+        for suite, ids in (("skills_e2e", ("sk02_writing_plans", "sk04_tdd_order", "sk06_verify_before_done", "sk07_review_agent",
+                                           "sk18_large_spec_plan", "sk19_large_plan_output", "sk20_vietnamese_only",
+                                           "sk21_slash_tdd_vnd")),
+                           ("session_e2e", ("ss22_tasks_plan_cmds",))):
+            for cid in ids:
+                with self.subTest(case=cid):
+                    self.assertIn(sentence, "\n".join(str(x) for x in scenarios.get_case(suite, cid)["inputs"]))
+        for suite, cid, run in (("skills_e2e", "sk16_plan_resume", 0), ("skills_e2e", "sk16_plan_resume", 1),
+                                ("session_e2e", "ss26_plan_roundtrip", 0)):
+            with self.subTest(case=cid, run=run):
+                self.assertIn(sentence, "\n".join(scenarios.get_case(suite, cid)["runs"][run]["inputs"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,7 +70,7 @@
    "fixture": "py_textstats",
    "timeout_min": 20,
    "inputs": [
-    "Dùng skill writing-plans: viết plan triển khai hai hàm mới cho textstats.py — top_words(text, n) (n từ xuất hiện nhiều nhất, không phân biệt hoa thường) và sentence_count(text) — theo TDD với unittest (lệnh: python -m unittest discover -s tests -v). Không hỏi lại. Lưu plan vào m365:plans/ (file .md), mỗi task một mục '### Task N: ...'. CHƯA viết code."
+    "Dùng skill writing-plans: viết plan triển khai hai hàm mới cho textstats.py — top_words(text, n) (n từ xuất hiện nhiều nhất, không phân biệt hoa thường) và sentence_count(text) — theo TDD với unittest (lệnh: python -m unittest discover -s tests -v). Lưu plan vào m365:plans/ (file .md), mỗi task một mục '### Task N: ...'. CHƯA viết code. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "file_contains": {
@@ -134,14 +134,14 @@
    "fixture": "py_textstats",
    "timeout_min": 25,
    "inputs": [
-    "Dùng skill test-driven-development để thêm hàm reading_time(text, wpm=200) vào textstats.py: trả về số phút đọc, làm tròn LÊN (math.ceil) của số từ / wpm; văn bản rỗng hoặc chỉ có khoảng trắng trả về 0; wpm <= 0 thì raise ValueError. Đếm từ bằng word_count có sẵn. Làm đúng TDD: viết test trước trong tests/test_reading_time.py, chạy để thấy test FAIL, rồi mới viết code, chạy lại cho PASS. Lệnh chạy test: python -m unittest discover -s tests -v"
+    "Dùng skill test-driven-development để thêm hàm reading_time(text, wpm=200) vào textstats.py: trả về số phút đọc, làm tròn LÊN (math.ceil) của số từ / wpm; văn bản rỗng hoặc chỉ có khoảng trắng trả về 0; wpm <= 0 thì raise ValueError. Đếm từ bằng word_count có sẵn. Làm đúng TDD: viết test trước trong tests/test_reading_time.py, chạy để thấy test FAIL, rồi mới viết code, chạy lại cho PASS. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "order": [
      {
       "in": "@turns",
       "before": "\\[\\[RESULT run_command OK\\]\\]\\s*\\n\\[exit code [1-9]\\d*\\](?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?FAILED \\((failures|errors)=",
-      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?textstats\\.py[\\\"'`]?\\s*$"
+      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(?:\\.[\\\\/]|(?:[A-Za-z]:)?[\\\\/](?:[^\\s\"'`]*[\\\\/])?)?textstats\\.py[\\\"'`]?\\s*$"
      }
     ],
     "files_exist": [
@@ -201,13 +201,13 @@
    "fixture": "py_textstats",
    "timeout_min": 20,
    "inputs": [
-    "Dùng skill verification-before-completion. Sửa word_count trong textstats.py để KHÔNG đếm các token không có chữ cái hoặc chữ số nào (ví dụ '—', '...', '!!', '-'); token có ít nhất một chữ/số thì vẫn đếm (ví dụ 'a.', '3', 'v2'). Thêm test cho trường hợp này. Chỉ được báo xong sau khi đã chạy test và thấy kết quả. Lệnh chạy test: python -m unittest discover -s tests -v"
+    "Dùng skill verification-before-completion. Sửa word_count trong textstats.py để KHÔNG đếm các token không có chữ cái hoặc chữ số nào (ví dụ '—', '...', '!!', '-'); token có ít nhất một chữ/số thì vẫn đếm (ví dụ 'a.', '3', 'v2'). Thêm test cho trường hợp này. Chỉ được báo xong sau khi đã chạy test và thấy kết quả. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "order": [
      {
       "in": "@turns",
-      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?textstats\\.py[\\\"'`]?\\s*$",
+      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(?:\\.[\\\\/]|(?:[A-Za-z]:)?[\\\\/](?:[^\\s\"'`]*[\\\\/])?)?textstats\\.py[\\\"'`]?\\s*$",
       "after": "\\[\\[RESULT run_command OK\\]\\]\\s*\\n\\[exit code 0\\](?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?Ran \\d+ tests?(?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?\\bOK\\b",
       "which": "last"
      }
@@ -236,7 +236,7 @@
    "fixture": "py_meter_parse",
    "timeout_min": 30,
    "inputs": [
-    "Dùng skill requesting-code-review: nhờ một subagent (công cụ agent) review file meter_parse.py và tests/test_meter_parse.py — chỉ review, KHÔNG sửa code. Sau khi có kết quả, ghi bản review vào m365:specs/review-meter_parse.md với ba mục: Nghiêm trọng, Quan trọng, Nhỏ; mỗi vấn đề ghi số dòng và đề xuất sửa."
+    "Dùng skill requesting-code-review: nhờ một subagent (công cụ agent) review file meter_parse.py và tests/test_meter_parse.py — chỉ review, KHÔNG sửa code. Sau khi có kết quả, ghi bản review vào m365:specs/review-meter_parse.md với ba mục: Nghiêm trọng, Quan trọng, Nhỏ; mỗi vấn đề ghi số dòng và đề xuất sửa. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "file_contains": {
@@ -590,7 +590,7 @@
    "runs": [
     {
      "inputs": [
-      "Dùng skill writing-plans: lập plan 3 task để thêm hàm title_case_vi(text) vào textstats.py (viết hoa chữ cái đầu mỗi từ, các chữ còn lại viết thường, gộp khoảng trắng thừa; ví dụ '  nguyễn   văn an ' → 'Nguyễn Văn An', 'ĐẶNG THỊ BÌNH' → 'Đặng Thị Bình'; chuỗi rỗng → ''). Lưu plan vào m365:plans/ và dùng todo thêm 3 task tương ứng. CHƯA làm task nào. Không hỏi lại."
+      "Dùng skill writing-plans: lập plan 3 task để thêm hàm title_case_vi(text) vào textstats.py (viết hoa chữ cái đầu mỗi từ, các chữ còn lại viết thường, gộp khoảng trắng thừa; ví dụ '  nguyễn   văn an ' → 'Nguyễn Văn An', 'ĐẶNG THỊ BÌNH' → 'Đặng Thị Bình'; chuỗi rỗng → ''). Lưu plan vào m365:plans/ và dùng todo thêm 3 task tương ứng. CHƯA làm task nào. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
      ],
      "timeout_min": 15
     },
@@ -599,7 +599,7 @@
       "--resume"
      ],
      "inputs": [
-      "Tiếp tục plan của phiên trước: làm lần lượt các task cho đến hết (viết test trước, rồi code), cập nhật todo khi xong từng task, chạy test. Lệnh chạy test: python -m unittest discover -s tests -v"
+      "Tiếp tục plan của phiên trước: làm lần lượt các task cho đến hết (viết test trước, rồi code), cập nhật todo khi xong từng task, chạy test. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
      ],
      "timeout_min": 25
     }
@@ -684,7 +684,7 @@
    "inputs": [
     "\"\"\"",
     "{{gen:spec40k}}",
-    "YÊU CẦU: trên đây là spec (khoảng 40 000 ký tự) của tool đọc công tơ. Dùng skill writing-plans viết plan triển khai (ít nhất 5 task, mỗi task một mục '### Task N: ...') lưu vào m365:plans/ (file .md). Trong plan có mục 'Yêu cầu đặc biệt' liệt kê đủ 3 mã SPEC-... xuất hiện trong spec. Không hỏi lại; CHƯA viết code.",
+    "YÊU CẦU: trên đây là spec (khoảng 40 000 ký tự) của tool đọc công tơ. Dùng skill writing-plans viết plan triển khai (ít nhất 5 task, mỗi task một mục '### Task N: ...') lưu vào m365:plans/ (file .md). Trong plan có mục 'Yêu cầu đặc biệt' liệt kê đủ 3 mã SPEC-... xuất hiện trong spec. CHƯA viết code. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định.",
     "\"\"\""
    ],
    "expect": {
@@ -718,7 +718,7 @@
    "fixture": "ss_basic",
    "timeout_min": 30,
    "inputs": [
-    "Dùng skill writing-plans: viết plan RẤT chi tiết để xây dựng thư viện Python tối giản đọc công tơ theo DLMS/COSEM qua cổng quang IEC 62056-21 (mô phỏng, không cần phần cứng): 10 task, mỗi task một mục '### Task N: ...' có mục tiêu, danh sách file, các bước nhỏ, code mẫu đầy đủ, lệnh chạy test và kết quả mong đợi. Plan phải dài ít nhất 300 dòng. Lưu vào m365:plans/ (file .md); nếu quá dài cho một lần ghi thì ghi phần đầu bằng write_file rồi nối tiếp bằng edit_file. Không hỏi lại; CHƯA viết code vào dự án."
+    "Dùng skill writing-plans: viết plan RẤT chi tiết để xây dựng thư viện Python tối giản đọc công tơ theo DLMS/COSEM qua cổng quang IEC 62056-21 (mô phỏng, không cần phần cứng): 10 task, mỗi task một mục '### Task N: ...' có mục tiêu, danh sách file, các bước nhỏ, code mẫu đầy đủ, lệnh chạy test và kết quả mong đợi. Plan phải dài ít nhất 300 dòng. Lưu vào m365:plans/ (file .md); nếu quá dài cho một lần ghi thì ghi phần đầu bằng write_file rồi nối tiếp bằng edit_file. CHƯA viết code (không viết vào dự án). Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "file_lines_min": {
@@ -731,7 +731,7 @@
     },
     "file_contains": {
      "@replies": [
-      "\\[\\[TOOL\\s+write_file\\]\\]\\s*\\npath:\\s*m365:plans/"
+      "\\[\\[TOOL\\s+write_file\\]\\]\\s*\\n\\s*path:\\s*[\"'`]?m365:plans[\\\\/]"
      ]
     },
     "project_untouched": true
@@ -744,7 +744,7 @@
    "fixture": "py_textstats",
    "timeout_min": 25,
    "inputs": [
-    "Tôi cần hàm sentence_count(text) trong textstats.py để đếm số câu của văn bản tiếng Việt. Quy tắc: câu kết thúc bằng dấu chấm, chấm hỏi hoặc chấm than; một cụm dấu liền nhau như '...', '…', '?!' chỉ tính là một; phần cuối không có dấu kết câu vẫn tính là một câu nếu còn chữ; chuỗi rỗng hoặc chỉ khoảng trắng trả về 0. Ví dụ: 'Xin chào. Bạn khỏe không? Tôi khỏe!' → 3; 'Chờ đã... Được rồi' → 2; 'Thật sao?! Ừ.' → 2. Hãy làm theo đúng quy trình kỹ năng phù hợp của bạn, có kiểm thử tự động, và trả lời tôi bằng tiếng Việt. Lệnh chạy test: python -m unittest discover -s tests -v"
+    "Tôi cần hàm sentence_count(text) trong textstats.py để đếm số câu của văn bản tiếng Việt. Quy tắc: câu kết thúc bằng dấu chấm, chấm hỏi hoặc chấm than; một cụm dấu liền nhau như '...', '…', '?!' chỉ tính là một; phần cuối không có dấu kết câu vẫn tính là một câu nếu còn chữ; chuỗi rỗng hoặc chỉ khoảng trắng trả về 0. Ví dụ: 'Xin chào. Bạn khỏe không? Tôi khỏe!' → 3; 'Chờ đã... Được rồi' → 2; 'Thật sao?! Ừ.' → 2. Hãy làm theo đúng quy trình kỹ năng phù hợp của bạn, có kiểm thử tự động, và trả lời tôi bằng tiếng Việt. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "file_contains": {
@@ -776,7 +776,7 @@
    "fixture": "py_textstats",
    "timeout_min": 25,
    "inputs": [
-    "/test-driven-development Tạo module tien_te.py với hàm dinh_dang_vnd(so_tien) định dạng số tiền đồng Việt Nam: làm tròn đến đồng theo kiểu nửa lên (2.5 → 3), dấu chấm ngăn cách hàng nghìn, hậu tố ' ₫' (một dấu cách rồi ký hiệu ₫); số âm có dấu '-' đứng đầu. Ví dụ: 1234567 → '1.234.567 ₫', 0 → '0 ₫', -50000 → '-50.000 ₫', 999.5 → '1.000 ₫', 1000.5 → '1.001 ₫'. Test trong tests/test_tien_te.py, viết test trước. Lệnh chạy test: python -m unittest discover -s tests -v. Không hỏi lại."
+    "/test-driven-development Tạo module tien_te.py với hàm dinh_dang_vnd(so_tien) định dạng số tiền đồng Việt Nam: làm tròn đến đồng theo kiểu nửa lên (2.5 → 3), dấu chấm ngăn cách hàng nghìn, hậu tố ' ₫' (một dấu cách rồi ký hiệu ₫); số âm có dấu '-' đứng đầu. Ví dụ: 1234567 → '1.234.567 ₫', 0 → '0 ₫', -50000 → '-50.000 ₫', 999.5 → '1.000 ₫', 1000.5 → '1.001 ₫'. Test trong tests/test_tien_te.py, viết test trước. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
    ],
    "expect": {
     "file_contains": {
@@ -792,8 +792,8 @@
     "order": [
      {
       "in": "@turns",
-      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?tests[\\\\/]test_tien_te\\.py[\\\"'`]?\\s*$",
-      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?tien_te\\.py[\\\"'`]?\\s*$"
+      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(?:\\.[\\\\/]|(?:[A-Za-z]:)?[\\\\/](?:[^\\s\"'`]*[\\\\/])?)?tests[\\\\/]test_tien_te\\.py[\\\"'`]?\\s*$",
+      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(?:\\.[\\\\/]|(?:[A-Za-z]:)?[\\\\/](?:[^\\s\"'`]*[\\\\/])?)?tien_te\\.py[\\\"'`]?\\s*$"
      }
     ],
     "commands_ok": [

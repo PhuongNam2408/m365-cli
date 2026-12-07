@@ -739,12 +739,13 @@ def _check_order(view, entries):
     out = []
     for e in entries:
         src, which = e.get("in", "@turns"), e.get("which", "first")
+        picks = (e.get("before_which", which), e.get("after_which", which))          # per-side override of `which`
         text = view.source(src)
         if text is None:
             out.append(f"order[{src}]: không có nguồn")
             continue
         pos = []
-        for rx in (e["before"], e["after"]):
+        for rx, pick in zip((e["before"], e["after"]), picks):
             pat, err = _regex(rx, view)
             if err:
                 out.append(f"order[{src}]: {err}")
@@ -753,11 +754,12 @@ def _check_order(view, entries):
             if not found:
                 out.append(f"order[{src}]: không có /{rx}/")
                 break
-            pos.append(found[0] if which == "first" else found[-1])
+            pos.append(found[0] if pick == "first" else found[-1])
         else:
             if pos[0] >= pos[1]:
-                out.append(f"order[{src}]: /{e['before']}/ ({'đầu' if which == 'first' else 'cuối'}) phải đứng trước "
-                           f"/{e['after']}/")
+                nth = lambda pick: "đầu" if pick == "first" else "cuối"
+                out.append(f"order[{src}]: /{e['before']}/ ({nth(picks[0])}) phải đứng trước "
+                           f"/{e['after']}/ ({nth(picks[1])})")
     return out
 
 
@@ -1074,8 +1076,9 @@ def _validate_expect(expect, where: str, top: bool) -> list:
                 if not isinstance(n, int):
                     errs.append(f"{where}.{key}[{src}]: số lần phải là số nguyên")
     for i, o in enumerate(expect.get("order") or []):
-        if not isinstance(o, dict) or "before" not in o or "after" not in o or o.get("which", "first") not in ("first", "last"):
-            errs.append(f"{where}.order[{i}]: cần {{in, before, after, which: first|last}}")
+        if (not isinstance(o, dict) or "before" not in o or "after" not in o
+                or any(o.get(k, "first") not in ("first", "last") for k in ("which", "before_which", "after_which"))):
+            errs.append(f"{where}.order[{i}]: cần {{in, before, after, which|before_which|after_which: first|last}}")
             continue
         src_ok(o.get("in", "@turns"), "order")
         rx_ok(o["before"], "order")

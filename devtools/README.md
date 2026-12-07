@@ -91,7 +91,7 @@ Mặc định (không cần ghi): result.json không có `error`, mọi lượt 
 | `memory_contains` / `memory_absent` | regex trên MEMORY.md của kho |
 | `stdout_contains` / `stdout_absent` | regex trên `@stdout` |
 | `count_min` / `count_max` | `{nguồn: {regex: n}}`: số lần khớp ≥ n / ≤ n |
-| `order` | `[{"in": nguồn, "before": A, "after": B, "which": "first"\|"last"}]`: lần khớp đầu (cuối) của A đứng trước của B |
+| `order` | `[{"in": nguồn, "before": A, "after": B, "which": "first"\|"last"}]`: lần khớp đầu (cuối) của A đứng trước của B; `before_which` / `after_which` chọn lần khớp riêng cho A / B (mặc định theo `which`), vd. A đầu tiên phải đứng trước B CUỐI CÙNG |
 | `file_count_min`, `file_lines_min` | `{glob: n}`: số file khớp ≥ n; file dài nhất có ≥ n dòng |
 | `design_docs` | `[{"path": glob, "required": [[từ khóa…]], "min_headings": n}]` (check_design_doc trên file lớn nhất) |
 | `tasks_min`, `tasks_all_completed`, `tasks_status` | tasks.json của kho (`{"1": "completed", …}`) |
