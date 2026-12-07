@@ -58,6 +58,9 @@ Trong lúc chờ, dòng trạng thái hiện model, giai đoạn (đang suy ngh�
 | `--shell cmd` | đổi shell chạy lệnh (mặc định PowerShell) |
 | `--docs <thư mục>` | đính kèm bộ tài liệu (HTML/MD/RST/TXT/PDF/DOCX) để Copilot tra cứu; lặp lại được |
 | `--yes` | tự đồng ý mọi thay đổi (không khuyến khích) |
+| `--resume [ID]` | tiếp tục phiên gần nhất (hoặc phiên có id này): mở lại đúng cuộc chat Copilot cũ nếu còn, nếu không thì chat mới mang theo bản tóm tắt phiên trước |
+| `--new` | luôn mở phiên mới (không hỏi có tiếp tục phiên bị ngắt không) |
+| `--config <file>` | dùng file cấu hình khác (mặc định: `config.json` cạnh chương trình, nếu không có thì `~/.m365\config.json`) |
 
 Lệnh trong phiên:
 
@@ -72,6 +75,11 @@ Lệnh trong phiên:
 | `/help`, `/exit` | |
 
 - Kết thúc dòng bằng `\` để nhập nhiều dòng.
+- Dán đoạn dài: gõ một dòng chỉ có `"""`, dán nội dung (bao nhiêu dòng cũng được), rồi gõ thêm một dòng `"""` để gửi cả khối.
+- `@src/main.c` trong tin nhắn: đính kèm nội dung file đó (tối đa 20 000 ký tự mỗi file); tên có dấu cách thì viết `@"tài liệu/ghi chú.txt"`.
+  Chỉ đính kèm được file trong thư mục làm việc (hoặc thư mục tham chiếu `read_roots`); không đọc được thì tool báo và giữ nguyên chữ `@...`.
+- Yêu cầu dài hơn `max_message_chars` được tự chia thành nhiều phần (Copilot chỉ ghi nhận các phần đầu, phần cuối nhắc lại yêu cầu); không phần nào bị cắt.
+- Thoát bằng `/exit` (hoặc Ctrl+C hai lần trong 2 giây): tool ghi bản bàn giao và đóng phiên. Đóng cửa sổ terminal thì phiên bị coi là bị ngắt (crash), như khi máy treo: lần chạy sau tool hỏi có tiếp tục phiên đó không, hoặc gõ `/resume`.
 - **Ctrl+C** khi Copilot đang trả lời: bấm nút Stop của Copilot và quay về dấu nhắc (Ctrl+C lần 2 trong 2 giây: thoát hẳn).
 - Trước mỗi lần **sửa/ghi file** (hiện diff) hoặc **chạy lệnh**, tool hỏi `y / n / a`
   (`a` = đồng ý luôn loại này trong phiên; `n` cho phép nhập chỉ dẫn gửi lại Copilot).
@@ -161,7 +169,9 @@ Có thể đặt sẵn trong `config.json`: `"docs": ["D:\\docs\\tis_doc"]`. `re
 ## Cách hoạt động
 
 1. Tin nhắn đầu tiên dạy Copilot giao thức `[[TOOL tên]] ... [[END]]` (`m365_cli/protocol.py`).
-   Công cụ: `list_dir`, `read_file`, `search` (regex, có `context`), `write_file`, `edit_file`, `run_command`.
+   Công cụ: `list_dir`, `read_file`, `search` (regex, có `context`), `write_file`, `edit_file`, `run_command`,
+   `remember` (ghi một ý vào MEMORY.md của dự án), `skill` (đọc hướng dẫn của một skill), `todo` (danh sách việc của phiên),
+   `agent` (giao việc cho subagent ở một tab Copilot riêng); khi có tài liệu đính kèm thêm `doc_search` và `doc_read`.
 2. Tool dán tin nhắn vào ô chat (sự kiện paste), bấm Gửi, chờ đến khi nút "Stop generating" biến mất
    và nút Copy của câu trả lời xuất hiện.
 3. Lấy văn bản gốc của câu trả lời qua nút Copy (chặn `navigator.clipboard`, không đụng clipboard thật)
@@ -184,7 +194,7 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 | `window` | `normal` | `minimized` / `offscreen` để cửa sổ Edge không chiếm màn hình |
 | `shell` | `powershell` | `powershell` / `cmd` / `bash` |
 | `max_steps` | 25 | số vòng công cụ tối đa mỗi yêu cầu |
-| `max_message_chars` | 15000 | tin nhắn dài hơn bị cắt |
+| `max_message_chars` | 15000 | yêu cầu dài hơn được chia thành nhiều phần; kết quả công cụ dài được rút gọn (có ghi chú) |
 | `max_tool_output_chars` | 12000 | output mỗi công cụ bị cắt |
 | `reply_timeout_sec` | 300 | hết thời gian khi Copilot không có tiến triển nào (văn bản/khối suy luận không đổi) trong chừng này giây |
 | `reply_hard_cap_sec` | 2400 | trần tuyệt đối cho một câu trả lời, kể cả khi Copilot vẫn đang làm việc |
@@ -193,7 +203,7 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 ## Test
 
 ```bat
-.venv\Scripts\python -m unittest discover tests          :: 74 test
+.venv\Scripts\python -m unittest discover tests          :: toàn bộ test tự động (Copilot giả lập)
 m365-cli.bat eval                                         :: 8 task với Copilot thật (~3 phút)
 m365-cli.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
 ```

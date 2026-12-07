@@ -48,8 +48,12 @@ Lệnh trong phiên:
   /yes           tự đồng ý mọi thay đổi file và lệnh từ giờ (cẩn thận!)
   /help          trợ giúp
   /exit          thoát (ghi bản bàn giao, đóng phiên)
-Nhập nhiều dòng: kết thúc dòng bằng dấu \\ để xuống dòng tiếp.
+Nhập liệu:
+  dòng kết thúc bằng \\         nhập tiếp ở dòng sau
+  \"\"\" (một dòng riêng)         mở khối dán: dán nội dung nhiều dòng, rồi một dòng \"\"\" nữa để gửi cả khối
+  @src/main.c   @"tên có dấu cách.txt"   đính kèm nội dung file (trong thư mục làm việc) vào tin nhắn
 Ctrl+C khi Copilot đang trả lời: dừng câu trả lời, quay về dấu nhắc. Ctrl+C hai lần trong 2 giây ở dấu nhắc: thoát.
+Đóng cửa sổ thay vì /exit thì phiên bị coi là bị ngắt: lần chạy sau tool hỏi có tiếp tục không (hoặc gõ /resume).
 """
 
 
