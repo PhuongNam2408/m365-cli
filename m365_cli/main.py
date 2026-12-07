@@ -57,6 +57,16 @@ def load_config(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def unattended() -> bool:
+    """Run by the job runner (M365_CLI_UNATTENDED=1): nobody can answer, and the session stays in its copy."""
+    return os.environ.get("M365_CLI_UNATTENDED") == "1"
+
+
+def within(p: Path, folder: Path) -> bool:
+    """p (resolved) is folder itself or inside it."""
+    return p == folder or folder in p.parents
+
+
 def read_input(prompt: str) -> str:
     """One message: a trailing \\ continues on the next line; a line of three double quotes opens a pasted block."""
     return read_block(lambda p: input(c(p, "2")), input(prompt))
@@ -257,6 +267,7 @@ class SessionRepl:
     def __init__(self, args, cfg: dict, root: str):
         self.args, self.base_cfg, self.cfg = args, cfg, cfg
         self.root = root
+        self.start_dir = Path.cwd().resolve()        # unattended: /cd never leaves this folder
         self.store = self.info = self.agent = self.ws = None
         self.backend = self.ui = self.guard = None
         self.last_ctrl_c = 0.0
@@ -324,7 +335,7 @@ class SessionRepl:
     def may_take_over(self, info: SessionInfo) -> bool:
         """The session looks open in another window (its process still runs): continue it here anyway?
         Default No; under M365_CLI_UNATTENDED=1 nobody can answer, so never."""
-        if os.environ.get("M365_CLI_UNATTENDED") == "1":
+        if unattended():
             return False
         try:
             ans = read_input(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
@@ -527,6 +538,10 @@ class SessionRepl:
             return
         target = Path(arg).expanduser()
         target = target if target.is_absolute() else self.ws.root / target
+        if unattended() and not within(target.resolve(), self.start_dir):
+            print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1): /cd chỉ được vào thư mục bên trong {self.start_dir}; "
+                    f"bỏ qua '{arg}'.", "33"))
+            return
         if not target.is_dir():
             print(c(f"Không có thư mục '{arg}'.", "33"))
             return
@@ -658,7 +673,7 @@ class SessionRepl:
         left = next((i for i in infos if i.id in crashed), None)
         if left is None:
             return None
-        if os.environ.get("M365_CLI_UNATTENDED") == "1":     # nobody can answer: never swallow an input
+        if unattended():     # nobody can answer: never swallow an input
             print(c(f"Phiên trước \"{left.title or '(chưa có yêu cầu)'}\" chưa kết thúc bình thường; mở phiên mới "
                     "(dùng --resume để tiếp tục phiên đó).", "33"))
             return None
@@ -689,8 +704,7 @@ class SessionRepl:
     def start(self) -> int:
         crashed = self.open_project(self.root)
         backend = self.backend = make_backend(self.cfg, self.args)      # after the project config: it may set the model
-        self.ui = make_ui(lambda: backend.current_model, self.args.yes,
-                          os.environ.get("M365_CLI_UNATTENDED") == "1", lambda: self.ws.root)
+        self.ui = make_ui(lambda: backend.current_model, self.args.yes, unattended(), lambda: self.ws.root)
         try:
             resume_info = self.choose_start(crashed)
         except ValueError as ex:
@@ -742,7 +756,13 @@ def list_projects_command() -> int:
 
 def run_session(args, cfg: dict) -> int:
     """The default command: an interactive (or -p one-shot) session in a folder with its store in ~/.m365/projects/."""
-    repl = SessionRepl(args, cfg, pick_workspace(args))
+    root = pick_workspace(args)
+    start = Path.cwd().resolve()
+    if unattended() and not within(Path(root).resolve(), start):
+        print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1) chỉ làm việc bên trong thư mục khởi động {start}; "
+                f"không mở '{root}' (-C {args.cwd}).", "31"))
+        return 1
+    repl = SessionRepl(args, cfg, root)
     try:
         return repl.start()
     finally:
@@ -750,20 +770,9 @@ def run_session(args, cfg: dict) -> int:
             repl.backend.close()
 
 
-def main(argv=None) -> int:
-    from .consoleio import ensure_utf8
-    ensure_utf8()
-    argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "daemon":
-        from .runner import daemon
-        return daemon()
-    if argv and argv[0] == "job":
-        from .runner import run_job
-        return run_job(argv[1])
-    if argv and argv[0] == "eval":
-        from .evals import main as eval_main
-        return eval_main(argv[1:])
-    ap = argparse.ArgumentParser(prog="m365-cli", description=__doc__)
+def build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """The command line of the chat/login/projects commands (also used by the job runner to check session args)."""
+    ap = parser_class(prog="m365-cli", description=__doc__)
     ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval", "projects"],
                     help="chat (mặc định), login (đăng nhập lần đầu), eval (chạy bộ đánh giá) hoặc "
                          "projects (liệt kê các dự án đã dùng)")
@@ -782,7 +791,23 @@ def main(argv=None) -> int:
     ap.add_argument("--shell", help="powershell | cmd | bash")
     ap.add_argument("--config", default=None, help="file cấu hình (mặc định: config.json cạnh chương trình, "
                                                    "nếu không thì trong thư mục người dùng)")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    from .consoleio import ensure_utf8
+    ensure_utf8()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "daemon":
+        from .runner import daemon
+        return daemon()
+    if argv and argv[0] == "job":
+        from .runner import run_job
+        return run_job(argv[1])
+    if argv and argv[0] == "eval":
+        from .evals import main as eval_main
+        return eval_main(argv[1:])
+    args = build_parser().parse_args(argv)
 
     cfg = load_config(Path(args.config) if args.config else paths.config_path())
     if args.command == "projects":

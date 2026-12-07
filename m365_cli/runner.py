@@ -11,6 +11,7 @@ Daemon tự khởi động lại khi mã nguồn đổi (lúc rảnh); trên Win
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import hashlib
 import json
@@ -612,6 +613,12 @@ def workspace_snapshot(ws: Path) -> dict:
     return snap
 
 
+def _leaves_folder(text: str) -> bool:
+    """A path that can point outside the folder it is meant to be relative to: absolute in any OS's spelling
+    (/x, \\x, C:x, C:\\x) or with a '..' segment."""
+    return Path(text).is_absolute() or bool(re.match(r"^([a-zA-Z]:|[\\/])", text)) or ".." in re.split(r"[\\/]", text)
+
+
 def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
     """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy; a glob starting
     with `m365:` is relative to the job's project store instead). Returns how many files were changed.
@@ -624,7 +631,7 @@ def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
         base = ws
         if store is not None and pat.lower().startswith("m365:"):
             pat, base = pat[5:], store
-        if not pat or Path(pat).is_absolute() or re.match(r"^([a-zA-Z]:|[\\/])", pat) or ".." in re.split(r"[\\/]", pat):
+        if not pat or _leaves_folder(pat):
             raise ValueError(f"before_run: glob phải là đường dẫn tương đối trong workspace ({pat!r})")
         if step.get("create") and (re.search(r"[*?\[]", pat) or ":" in pat):
             raise ValueError(f"before_run: create cần một đường dẫn cụ thể trong workspace hoặc kho dự án ({pat!r})")
@@ -880,6 +887,41 @@ def resolve_session_exe(exe) -> str:
     return str(p)
 
 
+class _HelpOnly(Exception):
+    pass
+
+
+class _ArgsCheckParser(argparse.ArgumentParser):
+    """The CLI's own parser, used to check a session job's args: it raises instead of printing and exiting."""
+
+    def error(self, message):
+        raise ValueError(message)
+
+    def print_help(self, file=None):
+        pass
+
+    def exit(self, status=0, message=None):     # only -h/--help gets here: the run would do nothing else
+        raise _HelpOnly()
+
+
+def _check_session_args(args, where: str) -> None:
+    """A session run stays in its workspace copy: -C/--workspace/--cwd only as a relative path without '..', and
+    no --config of its own (the runner passes the daemon's). Parsed by the CLI's own parser, so every spelling
+    it accepts (-Cx, --workspace=x, abbreviations such as --work) is seen."""
+    from .main import build_parser
+    try:
+        ns = build_parser(_ArgsCheckParser).parse_args([str(a) for a in args])
+    except _HelpOnly:
+        return
+    except ValueError as ex:
+        raise ValueError(f"{where}: tham số không hợp lệ ({ex})")
+    if ns.config is not None:
+        raise ValueError(f"{where}: không được tự đặt --config (runner truyền config của daemon)")
+    if _leaves_folder(str(ns.cwd)):
+        raise ValueError(f"{where}: -C/--workspace/--cwd phải là đường dẫn tương đối bên trong bản sao workspace, "
+                         f"không có '..' ({ns.cwd!r})")
+
+
 RESERVED_IDS = {"queue", "running", "done", "cancel", "hold", "stop", "all"}
 
 
@@ -924,6 +966,7 @@ def validate_job(job) -> float:
                         raise ValueError(f"runs[{i}].{key} phải là danh sách")
                 if any(not isinstance(st, dict) for st in r.get("before_run") or []):
                     raise ValueError(f"runs[{i}].before_run phải gồm các đối tượng")
+                _check_session_args(r.get("args") or [], f"runs[{i}].args")
         return job_timeout(job)
     except (TypeError, AttributeError) as ex:
         raise ValueError(f"job không hợp lệ: {ex}")
