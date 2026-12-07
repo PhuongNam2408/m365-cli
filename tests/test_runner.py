@@ -448,7 +448,86 @@ class JobKinds(JobFixture):
         self.assertEqual(seen[0]["model"], "Auto")            # read from paths.config_path()
 
     # ------------------------------------------------------------ build_exe
+    def fake_dist(self, playwright=True, internal=True):
+        """Point runner.APP_DIR at a temp tree that looks like a finished build; returns the app dir."""
+        app = self.t / "app"
+        dist = app / "dist" / "m365-cli"
+        base = dist / "_internal" if internal else dist
+        (base / "playwright").mkdir(parents=True) if playwright else base.mkdir(parents=True)
+        (dist / "m365-cli.exe").write_text("MZ")
+        p = mock.patch.object(runner, "APP_DIR", app)
+        p.start()
+        self.addCleanup(p.stop)
+        return app
+
+    def fake_help(self, rc=0, out="usage: m365-cli\n"):
+        def run(cmd, **kw):
+            self.help_calls.append({"cmd": list(cmd), **kw})
+            return mock.Mock(returncode=rc, stdout=out, stderr="")
+        self.help_calls = []
+        p = mock.patch.object(runner.subprocess, "run", run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_build_job_passes_runner_python(self):
+        self.fake_dist()
+        self.fake_help()
+        envs = []
+
+        def fake_process(cmd, jid, timeout, log, cwd=None, env=None, **kw):
+            envs.append(env)
+            return 0
+        with mock.patch.object(runner, "run_job_process", fake_process):
+            rc = runner.run_job(str(self.job(kind="build_exe")))
+        self.assertEqual(rc, 0, self.result())
+        self.assertEqual(envs[0]["M365_PYTHON"], sys.executable)
+
+    def test_job_fields_cannot_override_build_python(self):
+        self.fake_dist()
+        self.fake_help()
+        envs = []
+
+        def fake_process(cmd, jid, timeout, log, cwd=None, env=None, **kw):
+            envs.append((list(cmd), env))
+            return 0
+        evil = {"env": {"M365_PYTHON": "evil.exe"}, "python": "evil.exe", "M365_PYTHON": "evil.exe"}
+        with mock.patch.object(runner, "run_job_process", fake_process):
+            runner.run_job(str(self.job(kind="build_exe", **evil)))
+        cmd, env = envs[0]
+        self.assertEqual(env["M365_PYTHON"], sys.executable)
+        self.assertNotIn("evil.exe", " ".join(cmd))
+
+    def test_build_job_fails_without_playwright_in_bundle(self):
+        self.fake_dist(playwright=False)
+        self.fake_help()
+        with mock.patch.object(runner, "run_job_process", lambda cmd, jid, timeout, log, **kw: 0):
+            rc = runner.run_job(str(self.job(kind="build_exe")))
+        self.assertEqual(rc, 1)
+        self.assertIn("Bản build thiếu Playwright", self.result()["error"])
+        self.assertEqual(self.help_calls, [])
+
+    def test_build_job_runs_exe_help(self):
+        app = self.fake_dist()
+        self.fake_help(rc=0, out="usage: m365-cli [-h]\n")
+        with mock.patch.object(runner, "run_job_process", lambda cmd, jid, timeout, log, **kw: 0):
+            rc = runner.run_job(str(self.job(kind="build_exe")))
+        self.assertEqual(rc, 0, self.result())
+        res = self.result()
+        self.assertEqual(res["exe_help_rc"], 0)
+        self.assertIn("usage", res["exe_help_tail"])
+        self.assertEqual(self.help_calls[0]["cmd"], [str(app / "dist" / "m365-cli" / "m365-cli.exe"), "--help"])
+        self.assertEqual(self.help_calls[0]["timeout"], 60)
+        self.fake_help(rc=1, out="boom\n")
+        with mock.patch.object(runner, "run_job_process", lambda cmd, jid, timeout, log, **kw: 0):
+            rc = runner.run_job(str(self.job(kind="build_exe", id="k2")))
+        self.assertEqual(rc, 1)
+        res = self.result("k2")
+        self.assertEqual(res["exe_help_rc"], 1)
+        self.assertEqual(res["error"], "m365-cli.exe không chạy được (--help rc 1)")
+
     def test_build_exe_kind_runs_only_script(self):
+        self.fake_dist()
+        self.fake_help()
         calls = []
 
         def fake_process(cmd, jid, timeout, log, cwd=None, env=None, poll=5.0, **kw):

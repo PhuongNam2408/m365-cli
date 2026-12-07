@@ -648,9 +648,24 @@ def _run_build_job(job: dict) -> int:
     try:
         cmd = ["cmd", "/c", str(APP_DIR / "packaging" / "build_exe.bat")]
         with open(log_path, "w", encoding="utf-8") as log:
-            rc = run_job_process(cmd, jid, BUILD_TIMEOUT_MIN * 60.0, log, cwd=str(APP_DIR), env=dict(os.environ))
+            # the .bat builds with the interpreter the daemon runs on (it has Playwright); set here, never from the job
+            env = dict(os.environ, M365_PYTHON=sys.executable)
+            rc = run_job_process(cmd, jid, BUILD_TIMEOUT_MIN * 60.0, log, cwd=str(APP_DIR), env=env)
         if rc != 0:
             result["error"] = "cancelled" if rc == "cancelled" else f"build_exe lỗi: rc = {rc}"
+        elif not any((exe.parent / sub / "playwright").is_dir() for sub in ("_internal", ".")):
+            result["error"] = "Bản build thiếu Playwright (không có thư mục playwright trong dist\\m365-cli)"
+        else:
+            try:
+                r = subprocess.run([str(exe), "--help"], capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", timeout=60, cwd=str(APP_DIR))
+                help_rc, help_out = r.returncode, (r.stdout or "") + (r.stderr or "")
+            except (OSError, subprocess.SubprocessError) as ex:
+                help_rc, help_out = -1, f"{type(ex).__name__}: {ex}"
+            result["exe_help_rc"] = help_rc
+            result["exe_help_tail"] = help_out[-TAIL_CHARS:]
+            if help_rc != 0:
+                result["error"] = f"m365-cli.exe không chạy được (--help rc {help_rc})"
     except Exception as ex:  # noqa: BLE001
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()

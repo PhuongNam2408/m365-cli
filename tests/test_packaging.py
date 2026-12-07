@@ -29,10 +29,23 @@ class Packaging(unittest.TestCase):
 
     def test_build_bat_command_lines(self):
         bat = (ROOT / "packaging" / "build_exe.bat").read_text(encoding="utf-8")
-        self.assertIn("py -m pip install --upgrade pyinstaller", bat)
-        self.assertIn("py -m PyInstaller --noconfirm packaging\\m365-cli.spec", bat)
+        self.assertIn('-m pip install --upgrade pyinstaller', bat)
+        self.assertIn('-m PyInstaller --noconfirm packaging\\m365-cli.spec', bat)
         self.assertIn("dist\\m365-cli\\m365-cli.exe", bat)
         self.assertIn("exit /b", bat)
+
+    def test_bat_never_uses_py_launcher(self):
+        bat = (ROOT / "packaging" / "build_exe.bat").read_text(encoding="utf-8")
+        self.assertNotRegex(bat, r"(?im)^\s*py\s")
+        self.assertNotIn("py -m", bat)
+        i_env = bat.index("M365_PYTHON")
+        i_venv = bat.index(".venv\\Scripts\\python.exe")
+        i_plain = bat.index("python\"", i_venv)
+        self.assertTrue(i_env < i_venv < i_plain)
+        self.assertIn("import playwright.sync_api", bat)
+        self.assertIn("exit /b 3", bat)
+        self.assertIn("pip install playwright", bat)
+        self.assertLess(bat.index("import playwright.sync_api"), bat.index("pip install --upgrade pyinstaller"))
 
     def test_example_config_is_valid_json(self):
         import json

@@ -79,13 +79,14 @@ Lệnh trong phiên:
 
 ## m365-cli.exe (không cần cài Python)
 
-Đóng gói một lần trên máy có Python (cần `py` launcher):
+Đóng gói một lần trên máy có Python. Script build dùng `%M365_PYTHON%`, nếu không có thì `.venv\Scripts\python.exe` của repo, nếu không có thì `python` (không dùng `py`), và cần Playwright trong Python đó (thiếu thì thoát mã 3):
 
 ```bat
 packaging\build_exe.bat
 ```
 
 Script cài PyInstaller rồi build, kết quả là thư mục `dist\m365-cli\` với `dist\m365-cli\m365-cli.exe` (mã thoát = mã của PyInstaller).
+Job `build_exe` build bằng chính Python của daemon, kiểm tra bản build có Playwright và chạy thử `m365-cli.exe --help` (`exe_help_rc`, `exe_help_tail` trong `result.json`).
 Copy cả thư mục `dist\m365-cli\` sang máy khác, thêm vào PATH rồi chạy **trong thư mục dự án**:
 
 ```bat
@@ -140,7 +141,7 @@ Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi tr�
 
 | `kind` | Việc làm |
 |---|---|
-| `build_exe` | chạy `packaging\build_exe.bat` (lệnh cố định, tối đa 30 phút); `result.json`: `rc`, `secs`, `exe_path`, `log_tail` |
+| `build_exe` | chạy `packaging\build_exe.bat` (lệnh cố định, tối đa 30 phút); `result.json`: `rc`, `secs`, `exe_path`, `exe_help_rc`, `exe_help_tail`, `log_tail` |
 | `session` | chạy chương trình (`exe`, để trống = `python -m m365_cli`) trên bản sao `workspace`, đưa `inputs` vào stdin (tự thêm `/exit`), với `M365_CLI_UNATTENDED=1`: chỉ lệnh qua bộ lọc của runner mới được tự chạy. Dùng cùng cấu hình và profile Edge đã đăng nhập của daemon. Nhiều lượt chạy liên tiếp trên cùng một bản sao: `runs: [{args, inputs, timeout_min, kill_after_sec, before_run}]` |
 
 ## Tài liệu (`--docs`)
