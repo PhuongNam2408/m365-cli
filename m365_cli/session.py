@@ -1,4 +1,5 @@
-"""copilot_memory/: per-project sessions (transcripts, handoffs) and project memory (MEMORY.md)."""
+"""The per-project store (~/.m365/projects/<key>/): sessions (transcripts, handoffs), project memory (MEMORY.md),
+plans/specs/skills. Nothing here is ever written into the user's project folder."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -8,18 +9,6 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-README_TEXT = """\
-# copilot_memory
-
-Thư mục này do m365-cli tự tạo cho dự án.
-
-- `MEMORY.md`: bộ nhớ dự án (mỗi dòng một ý; /remember, /memory, /forget). Nên commit.
-- `config.json`: cấu hình riêng dự án (tùy chọn, vd docs, read_roots, model).
-- `plans/`, `specs/`, `skills/<tên>/SKILL.md`: plan, thiết kế và skill của dự án. Nên commit.
-- `sessions/<YYYYMMDD-HHMMSS>/`: log từng phiên (session.json, transcript.md, turns.jsonl, handoff.md).
-  Không đưa vào git (đã có trong .gitignore).
-"""
-GITIGNORE_TEXT = "sessions/\n"
 SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED = "active", "closed", "crashed"
 
@@ -94,10 +83,14 @@ def _append(path: Path, text: str) -> None:
 
 
 class SessionStore:
-    def __init__(self, root: Path):
-        self.root = Path(root)
-        self.memory_dir = self.root / "copilot_memory"
+    """`root` is the project store (paths.project_store(project_path)); `project_path` is the user's folder,
+    only recorded in project.json, never written to. `memory_dir` is the store root (name kept for callers)."""
+
+    def __init__(self, root: Path, project_path: Path | None = None):
+        self.memory_dir = Path(root)
+        self.project_path = Path(project_path).resolve() if project_path is not None else None
         self.config_warning = ""
+        self._used_marked = False
 
     # ---------------------------------------------------------------- layout
     @property
@@ -112,10 +105,52 @@ class SessionStore:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         for d in SUBDIRS:
             (self.memory_dir / d).mkdir(exist_ok=True)
-        for name, text in (("README.md", README_TEXT), (".gitignore", GITIGNORE_TEXT)):
-            p = self.memory_dir / name
-            if not p.exists():
-                p.write_text(text, encoding="utf-8", newline="")
+        self._write_project_json()
+
+    def _write_project_json(self) -> None:
+        """project.json: created once, last_used refreshed the first time this store object is ensured."""
+        if self.project_path is None:
+            return
+        p = self.memory_dir / "project.json"
+        data = {}
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            data = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            pass
+        now = _stamp(_dt.datetime.now())
+        want_path = str(self.project_path)
+        if self._used_marked and data.get("path") == want_path:
+            return
+        data.setdefault("created", now)
+        data.update(path=want_path, name=self.project_path.name or want_path, last_used=now)
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+        self._used_marked = True
+
+    @staticmethod
+    def list_projects(user_dir: Path) -> list:
+        """The projects known under a user dir: dicts (path, key, last_used, sessions), newest use first."""
+        out = []
+        root = Path(user_dir) / "projects"
+        try:
+            dirs = [d for d in root.iterdir() if d.is_dir()]
+        except OSError:
+            return []
+        for d in dirs:
+            try:
+                data = json.loads((d / "project.json").read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            try:
+                n = sum(1 for x in (d / "sessions").iterdir() if (x / "session.json").is_file())
+            except OSError:
+                n = 0
+            out.append({"path": str(data.get("path", "")), "key": d.name,
+                        "last_used": str(data.get("last_used", "")), "sessions": n})
+        out.sort(key=lambda r: (r["last_used"], r["key"]), reverse=True)
+        return out
 
     # -------------------------------------------------------------- sessions
     def new_session(self, title: str = "") -> SessionInfo:
@@ -244,5 +279,5 @@ class SessionStore:
                 raise ValueError("không phải đối tượng JSON")
             return data
         except (OSError, ValueError) as ex:
-            self.config_warning = f"Bỏ qua copilot_memory/config.json (không đọc được: {ex})"
+            self.config_warning = f"Bỏ qua config.json của dự án (không đọc được: {ex})"
             return {}

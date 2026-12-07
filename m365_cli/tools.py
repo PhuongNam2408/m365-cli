@@ -16,6 +16,8 @@ from .protocol import decode_indent
 ERROR_LINE_RE = re.compile(r"(?i:\berror\b|\bfatal\b|undefined reference|multiple definition|no such file|cannot find|ld returned)|FAILED:|\*\*\*|Error \d+")
 
 ENCODINGS = ("utf-8", "cp932", "cp1258", "latin-1")
+STORE_PREFIX = "m365:"
+STORE_WRITABLE = ("plans", "specs", "skills")   # the only store folders Copilot may write
 SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs"}
 MAX_SEARCH_FILE_BYTES = 2_000_000
 DOC_SUFFIXES = (".html", ".htm", ".pdf", ".docx")
@@ -79,7 +81,8 @@ def show_indent(line: str) -> str:
 
 class Workspace:
     def __init__(self, root: str, shell: str = "auto", max_output: int = 12000,
-                 read_roots: list | None = None, env: dict | None = None):
+                 read_roots: list | None = None, env: dict | None = None, store: Path | None = None):
+        self.store = Path(store).resolve() if store is not None else None   # project store (m365: paths)
         self.env = env          # environment for run_command (None = this process's)
         self.root = Path(root).resolve()
         self.read_roots = [Path(r).resolve() for r in (read_roots or []) if r]
@@ -89,9 +92,34 @@ class Workspace:
         self.shell = shell
 
     # ---------- helpers ----------
+    @staticmethod
+    def is_store_path(rel: str) -> bool:
+        return isinstance(rel, str) and rel[:len(STORE_PREFIX)].lower() == STORE_PREFIX
+
+    def _store_path(self, rel: str, write: bool) -> Path:
+        """m365:<path> -> inside the project store. Reads: anything in the store; writes: only plans/ specs/ skills/."""
+        if self.store is None:
+            raise ToolError(f"Đường dẫn '{rel}': phiên này không có kho dự án (m365:).")
+        sub = rel[len(STORE_PREFIX):].strip().replace("\\", "/")
+        if sub.startswith("/") or re.match(r"^[A-Za-z]:", sub):
+            raise ToolError(f"Đường dẫn '{rel}': sau m365: chỉ được dùng đường dẫn tương đối trong kho dự án.")
+        parts = [x for x in sub.split("/") if x not in ("", ".")]
+        if ".." in parts:
+            raise ToolError(f"Đường dẫn '{rel}': không được dùng '..' để thoát ra ngoài kho dự án.")
+        if write and (len(parts) < 2 or parts[0] not in STORE_WRITABLE):
+            raise ToolError(f"Không được ghi '{rel}': chỉ ghi được file dưới "
+                            + ", ".join(f"m365:{d}/" for d in STORE_WRITABLE)
+                            + " (MEMORY.md qua remember/forget, danh sách việc qua todo).")
+        p = self.store.joinpath(*parts).resolve()
+        if p != self.store and self.store not in p.parents:
+            raise ToolError(f"Đường dẫn '{rel}' trỏ ra ngoài kho dự án, bị chặn.")
+        return p
+
     def resolve(self, rel: str) -> Path:
         if not rel:
             raise ToolError("Thiếu tham số path.")
+        if self.is_store_path(rel):
+            return self._store_path(rel, write=True)
         p = Path(rel)
         if not p.is_absolute():
             p = self.root / p
@@ -101,7 +129,10 @@ class Workspace:
         return p
 
     def resolve_read(self, rel: str) -> Path:
-        """Like resolve, but an absolute path inside a read-only reference root is accepted too."""
+        """Like resolve, but an absolute path inside a read-only reference root is accepted too,
+        and m365: paths may point at anything in the project store."""
+        if rel and self.is_store_path(rel):
+            return self._store_path(rel, write=False)
         try:
             return self.resolve(rel)
         except ToolError:
@@ -114,6 +145,8 @@ class Workspace:
             raise
 
     def rel(self, p: Path) -> str:
+        if self.store is not None and (p == self.store or self.store in p.parents):
+            return STORE_PREFIX + (p.relative_to(self.store).as_posix() if p != self.store else "")
         if p != self.root and self.root not in p.parents:
             return p.as_posix()   # inside a read-only reference root: show the absolute path
         return p.relative_to(self.root).as_posix() or "."

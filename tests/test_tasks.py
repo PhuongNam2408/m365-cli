@@ -27,7 +27,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.path = self.root / "copilot_memory" / "tasks.json"
+        self.path = self.root / "store" / "tasks.json"
 
 
 class ListTest(Base):
@@ -91,7 +91,9 @@ class AgentTest(Base):
         be = Scripted(replies)
         be.max_message_chars = 15000
         ui = RecUI()
-        return Agent(be, Workspace(str(self.root)), ui, tasks=tasks, retry_wait=0), be, ui
+        (self.root / "proj").mkdir(exist_ok=True)
+        return Agent(be, Workspace(str(self.root / "proj"), store=self.root / "store"), ui, tasks=tasks,
+                     retry_wait=0), be, ui
 
     def test_todo_tool_via_agent(self):
         tl = TaskList(self.path)
@@ -99,7 +101,7 @@ class AgentTest(Base):
                                  tool("todo", action="done", id=1) + "\n" + tool("todo", action="list"), "xong"], tl)
         self.assertEqual(ag.ask("làm"), "xong")
         self.assertIn("[[TOOL todo]]", be.sent[0])
-        self.assertIn("copilot_memory/plans", be.sent[0])
+        self.assertIn("m365:plans/", be.sent[0])
         self.assertIn("▶ 1 đọc code", be.sent[1])
         self.assertIn("☑ 1 đọc code\n1/1 xong", be.sent[2])
         self.assertEqual(tl.items()[0].status, "completed")
@@ -124,7 +126,6 @@ class AgentTest(Base):
         ag, be, _ = self.agent([tool("todo", action="list"), "ok"], None)
         ag.ask("q")
         self.assertNotIn("[[TOOL todo]]", be.sent[0])
-        self.assertNotIn("copilot_memory/plans", be.sent[0])
         self.assertNotIn("{tasks}", be.sent[0])
         self.assertIn("[[RESULT todo ERROR]]", be.sent[1])
 
@@ -152,7 +153,7 @@ class RecUI:
 
 class ReplTest(ReplBase):
     def test_plan_command_shows_latest(self):
-        plans = self.work / "copilot_memory" / "plans"
+        plans = self.store_dir() / "plans"
         plans.mkdir(parents=True)
         old, new = plans / "a-old.md", plans / "b-new.md"
         old.write_text("CŨ\n", encoding="utf-8")
@@ -175,7 +176,8 @@ class ReplTest(ReplBase):
         rc, be = self.run_cli(["làm đi", "/tasks"], FakeBackend([reply, "xong"]))
         self.assertIn("[[TOOL todo]]", be.sent[0])
         self.assertIn("☐ 1 việc một", self.out.split("xong", 1)[-1])
-        self.assertTrue((self.work / "copilot_memory" / "tasks.json").exists())
+        self.assertTrue((self.store_dir() / "tasks.json").exists())
+        self.assertFalse((self.work / "copilot_memory").exists())
 
 
 if __name__ == "__main__":

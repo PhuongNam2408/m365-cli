@@ -1,9 +1,30 @@
 """Where the program, its bundled files and the user's shared settings live (source tree or PyInstaller onedir)."""
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import sys
 from pathlib import Path
+
+USER_README = """\
+# ~/.m365
+
+Thư mục này do m365-cli tạo; mọi trạng thái của công cụ nằm ở đây, KHÔNG nằm trong thư mục dự án của bạn.
+
+- `config.json`: cấu hình chung (config.json cạnh chương trình vẫn được ưu tiên).
+- `edge-profile/`: hồ sơ Edge đã đăng nhập Copilot.
+- `skills/<tên>/SKILL.md`: skill của bạn, dùng cho mọi dự án.
+- `docs-cache/`: chỉ mục tài liệu.
+- `projects/<tên-thư-mục>-<băm>/`: kho riêng của từng dự án:
+  - `project.json`: đường dẫn thật của dự án, lần dùng cuối.
+  - `config.json`: cấu hình riêng dự án (tùy chọn: docs, read_roots, model).
+  - `MEMORY.md`: bộ nhớ dự án;  `tasks.json`: danh sách việc.
+  - `plans/`, `specs/`, `skills/`: plan, thiết kế và skill của dự án (Copilot truy cập bằng `m365:plans/...`).
+  - `sessions/<YYYYMMDD-HHMMSS>/`: log từng phiên (session.json, transcript.md, turns.jsonl, handoff.md).
+
+Đặt biến môi trường M365_HOME để dùng thư mục khác thay cho ~/.m365.
+"""
 
 
 def _frozen() -> bool:
@@ -29,7 +50,28 @@ def user_dir() -> Path:
     base = os.environ.get("M365_HOME")
     d = Path(base) if base else Path.home() / ".m365"
     d.mkdir(parents=True, exist_ok=True)
+    readme = d / "README.md"
+    if not readme.exists():
+        try:
+            readme.write_text(USER_README, encoding="utf-8", newline="")
+        except OSError:
+            pass
     return d
+
+
+def project_key(ws: Path) -> str:
+    """<folder name, [A-Za-z0-9._-] only, <= 40 chars, else "project"> + "-" + 10 hex chars of the SHA-1 of the
+    normalised path (resolved, os.path.normcase, no trailing separator): the same folder spelled differently on
+    Windows gives the same key, two different folders with one name give two keys."""
+    p = Path(ws).resolve()
+    norm = os.path.normcase(str(p)).rstrip("\\/") or os.path.normcase(str(p))
+    name = re.sub(r"[^A-Za-z0-9._-]", "", p.name)[:40].strip(".") or "project"
+    return name + "-" + hashlib.sha1(norm.encode("utf-8", "replace")).hexdigest()[:10]
+
+
+def project_store(ws: Path, home: Path | None = None) -> Path:
+    """The store of a project folder: <user dir>/projects/<key> (not created here)."""
+    return (Path(home) if home is not None else user_dir()) / "projects" / project_key(ws)
 
 
 def config_path() -> Path:

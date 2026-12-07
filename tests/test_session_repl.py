@@ -104,8 +104,11 @@ class ReplBase(unittest.TestCase):
         self.out = buf.getvalue()
         return rc, be
 
+    def store_dir(self, work=None):
+        return paths.project_store(work or self.work, home=self.root / "user")
+
     def store(self, work=None):
-        return SessionStore(work or self.work)
+        return SessionStore(self.store_dir(work), work or self.work)
 
     def sessions(self, work=None):
         return self.store(work).list_sessions()   # newest first
@@ -115,9 +118,10 @@ class SessionLifecycleTest(ReplBase):
     def test_default_command_starts_session_and_creates_memory(self):
         rc, be = self.run_cli(["xin chào"], FakeBackend(["chào anh"]))
         self.assertEqual(rc, 0)
-        mem = self.work / "copilot_memory"
-        self.assertTrue((mem / "README.md").is_file())
+        mem = self.store_dir()
+        self.assertTrue((mem / "project.json").is_file())
         self.assertTrue((mem / "sessions").is_dir())
+        self.assertFalse((self.work / "copilot_memory").exists())      # nothing in the project folder
         (info,) = self.sessions()
         self.assertEqual(info.status, "closed")
         self.assertEqual((info.requests, info.turns), (1, 1))
@@ -325,7 +329,7 @@ class CommandsTest(ReplBase):
         self.run_cli(["/remember dùng tab 4 ký tự", "/memory", "/forget tab", "/memory", "/remember"],
                      FakeBackend())
         self.assertIn("dùng tab 4 ký tự", self.out)
-        self.assertEqual((self.work / "copilot_memory" / "MEMORY.md").read_text(encoding="utf-8"), "")
+        self.assertEqual((self.store_dir() / "MEMORY.md").read_text(encoding="utf-8"), "")
         self.assertIn("Đã xóa 1 dòng", self.out)
         self.assertIn("trống", self.out)
 
@@ -344,7 +348,7 @@ class CommandsTest(ReplBase):
         self.assertEqual((first.status, first.requests), ("closed", 1))
         (second,) = self.sessions(proj2)
         self.assertEqual((second.status, second.requests), ("closed", 1))
-        self.assertTrue((proj2 / "copilot_memory" / "README.md").is_file())
+        self.assertTrue((self.store_dir(proj2) / "project.json").is_file())
         self.assertIn("q2", (second.dir / "transcript.md").read_text(encoding="utf-8"))
         self.assertEqual(be.chats, 2)
         self.assertIn(str(proj2), self.out)
@@ -354,8 +358,8 @@ class CommandsTest(ReplBase):
         docs = self.root / "docs"
         docs.mkdir()
         (docs / "uart.md").write_text("# UART\nBaud rate mặc định là 115200.\n", encoding="utf-8")
-        mem = self.work / "copilot_memory"
-        mem.mkdir()
+        mem = self.store_dir()
+        mem.mkdir(parents=True)
         (mem / "config.json").write_text(json.dumps({"docs": [str(docs)]}), encoding="utf-8")
         be = FakeBackend(["ok"])
         self.run_cli(["hỏi"], be)
@@ -363,19 +367,19 @@ class CommandsTest(ReplBase):
         self.assertIn("uart", be.sent[0].lower())
 
     def test_project_config_reaches_the_backend(self):
-        mem = self.work / "copilot_memory"
-        mem.mkdir()
+        mem = self.store_dir()
+        mem.mkdir(parents=True)
         (mem / "config.json").write_text(json.dumps({"model": "Opus 5.5", "read_roots": ["ref"]}), encoding="utf-8")
         self.run_cli([], FakeBackend())
         self.assertEqual(self.seen_cfg["model"], "Opus 5.5")
         self.assertEqual(self.seen_cfg["read_roots"], [str(self.work / "ref")])
 
     def test_bad_project_config_warns(self):
-        mem = self.work / "copilot_memory"
-        mem.mkdir()
+        mem = self.store_dir()
+        mem.mkdir(parents=True)
         (mem / "config.json").write_text("{không phải json", encoding="utf-8")
         self.run_cli([], FakeBackend())
-        self.assertIn("Bỏ qua copilot_memory/config.json", self.out)
+        self.assertIn("Bỏ qua config.json của dự án", self.out)
 
     def test_environment_facts_reach_the_first_message(self):
         zb = self.root / "zephyr"

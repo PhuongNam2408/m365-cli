@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from m365_cli import runner
+from m365_cli import paths, runner
 from m365_cli.runner import check_command
 
 
@@ -497,7 +497,8 @@ class JobKinds(JobFixture):
         text = (out / "session_stdout.txt").read_text(encoding="utf-8")
         self.assertIn("Chào từ bản giả lập.", text)
         self.assertEqual(text, (out / "session_stdout_1.txt").read_text(encoding="utf-8"))
-        self.assertTrue((out / "ws" / "copilot_memory").is_dir())          # kept for the post-mortem
+        self.assertTrue((paths.project_store(out / "ws", home=out / "home") / "sessions").is_dir())   # kept for the post-mortem
+        self.assertFalse((out / "ws" / "copilot_memory").exists())         # nothing written into the project copy
         self.assertFalse((out / "ws" / "Debug").exists())                  # excluded from the copy
         self.assertFalse((self.src / "copilot_memory").exists())           # original untouched
         self.assertEqual(res["rc"], 0)
@@ -566,12 +567,9 @@ class JobKinds(JobFixture):
         self.assertIn("Lệnh bị chặn", ui.out.getvalue())
 
     def test_session_multi_run_kill_and_before_run(self):
-        sdir = self.src / "copilot_memory" / "sessions" / "20260101-000000"
-        sdir.mkdir(parents=True)
-        (sdir / "session.json").write_text(json.dumps({"id": "20260101-000000", "chat_url": "old"}), encoding="utf-8")
         runs = [{"args": [], "inputs": ["một"], "timeout_min": 2, "kill_after_sec": 4},
                 {"args": ["--new"], "inputs": ["hai"], "timeout_min": 2,
-                 "before_run": [{"glob": "copilot_memory/sessions/*/session.json",
+                 "before_run": [{"glob": "m365:sessions/*/session.json",
                                  "json_set": {"chat_url": "https://copilot/x"}}]}]
         rc, res = self.run_session_job(["Trả lời."], runs=runs)
         out = runner.RUNS / "k1"
@@ -582,8 +580,9 @@ class JobKinds(JobFixture):
         self.assertTrue((out / "session_stdout_2.txt").exists())
         self.assertFalse((out / "session_stdout.txt").exists())               # only for a single run
         self.assertEqual(rc, 0)                                               # a requested kill is not a failure
-        info = json.loads((out / "ws" / "copilot_memory" / "sessions" / "20260101-000000" / "session.json")
-                          .read_text(encoding="utf-8"))
+        store = paths.project_store(out / "ws", home=out / "home")
+        first = sorted((store / "sessions").glob("*/session.json"))[0]        # run 1's session (ids sort by time)
+        info = json.loads(first.read_text(encoding="utf-8"))
         self.assertEqual(info["chat_url"], "https://copilot/x")               # applied before run 2
 
     def test_before_run_json_set_helper(self):
@@ -793,7 +792,7 @@ class JobValidation(JobFixture):
         self.assertNotIn("[Y/n]", r2)
         self.assertIn("--resume", r2)                                         # the Vietnamese status line
         self.assertIn("Trả lời.", r2)                                         # "hai" was a real request
-        sessions = list((runner.RUNS / "k1" / "ws" / "copilot_memory" / "sessions").iterdir())
+        sessions = list((paths.project_store(runner.RUNS / "k1" / "ws", home=runner.RUNS / "k1" / "home") / "sessions").iterdir())
         self.assertEqual(len(sessions), 2)                                    # crashed one + a new one
 
     def test_unattended_resume_reopens_crashed_session(self):
@@ -802,5 +801,5 @@ class JobValidation(JobFixture):
                                                                          "timeout_min": 2}])
         self.assertEqual(rc, 0, res)
         self.assertIn("Không mở lại được cuộc chat cũ", self.result("k3")["runs"][1]["stdout_tail"])
-        sessions = list((runner.RUNS / "k3" / "ws" / "copilot_memory" / "sessions").iterdir())
+        sessions = list((paths.project_store(runner.RUNS / "k3" / "ws", home=runner.RUNS / "k3" / "home") / "sessions").iterdir())
         self.assertEqual(len(sessions), 1)                                    # the crashed session was continued

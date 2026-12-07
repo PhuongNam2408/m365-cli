@@ -41,9 +41,10 @@ Lệnh trong phiên:
   /sessions      liệt kê các phiên gần đây của thư mục này
   /resume [số|id]  tiếp tục một phiên cũ (không có tham số: hiện danh sách để chọn)
   /skills        liệt kê các skill (kỹ năng) có sẵn;  /<tên skill> [yêu cầu]  chạy yêu cầu theo skill đó
-  /tasks         xem danh sách việc của phiên;  /plan  xem plan mới nhất (copilot_memory/plans)
-  /remember <nội dung>  ghi một ý vào bộ nhớ dự án (copilot_memory/MEMORY.md)
+  /tasks         xem danh sách việc của phiên;  /plan  xem plan mới nhất (m365:plans)
+  /remember <nội dung>  ghi một ý vào bộ nhớ dự án (MEMORY.md trong kho dự án)
   /memory        xem bộ nhớ dự án;  /forget <chuỗi>  xóa các dòng chứa chuỗi đó
+  /project       in đường dẫn kho dự án (~/.m365/projects/...) của dự án hiện tại
   /cd <thư mục>  chuyển sang dự án khác (đóng phiên này, mở phiên của thư mục mới)
   /yes           tự đồng ý mọi thay đổi file và lệnh từ giờ (cẩn thận!)
   /help          trợ giúp
@@ -186,7 +187,7 @@ class StopOnCtrlC:
 
 
 def merge_project_config(cfg: dict, project: dict, root: Path) -> dict:
-    """copilot_memory/config.json over the shared config. docs and read_roots are added to (relative paths
+    """The project store's config.json over the shared config. docs and read_roots are added to (relative paths
     are relative to the project folder); every other key is replaced."""
     out = dict(cfg)
     for key, value in project.items():
@@ -251,7 +252,7 @@ def session_line(n: int, info: SessionInfo, current: bool) -> str:
 
 
 class SessionRepl:
-    """One interactive session at a time in the current folder; logs every exchange to copilot_memory/."""
+    """One interactive session at a time in the current folder; keeps all its state in the per-user store (~/.m365/projects/<key>), never in the folder."""
 
     def __init__(self, args, cfg: dict, root: str):
         self.args, self.base_cfg, self.cfg = args, cfg, cfg
@@ -269,15 +270,19 @@ class SessionRepl:
     def open_project(self, root: str) -> list:
         """Create/open the store of a folder; returns the ids of sessions that were left active (crashed)."""
         root_path = Path(root).resolve()
-        self.store = SessionStore(root_path)
+        self.store = SessionStore(paths.project_store(root_path), root_path)
         self.store.ensure()
+        if (root_path / "copilot_memory").is_dir():
+            print(c("Thư mục dự án có copilot_memory/ của bản cũ: m365-cli không còn dùng, không đọc và không xóa nó; "
+                    f"dữ liệu phiên nằm ở {self.store.memory_dir}.", "33"))
         crashed = self.store.mark_crashed_sessions()
         self.cfg = merge_project_config(self.base_cfg, self.store.load_project_config(), root_path)
         if self.store.config_warning:
             print(c(self.store.config_warning, "33"))
         self.ws = Workspace(str(root_path), shell=self.args.shell or self.cfg.get("shell", "auto"),
                             max_output=self.cfg.get("max_tool_output_chars", 12000),
-                            read_roots=self.cfg.get("read_roots") or [], env=self.env)   # same env the facts describe
+                            read_roots=self.cfg.get("read_roots") or [], env=self.env,   # same env the facts describe
+                            store=self.store.memory_dir)
         return crashed
 
     def make_agent(self) -> Agent:
@@ -418,7 +423,7 @@ class SessionRepl:
     def cmd_skills(self) -> None:
         skills = self.skills.skills()
         if not skills:
-            print("Chưa có skill nào (đặt trong copilot_memory/skills/<tên>/SKILL.md).")
+            print("Chưa có skill nào (đặt trong m365:skills/<tên>/SKILL.md của dự án, hoặc ~/.m365/skills/<tên>/SKILL.md cho mọi dự án).")
         for s in skills:
             print(f"  {s.name:<28} {s.source:<8} {' '.join(s.description.split())[:100]}")
         for e in self.skills.errors:
@@ -439,7 +444,7 @@ class SessionRepl:
             newest = max(files, key=lambda p: p.stat().st_mtime)
             lines = newest.read_text(encoding="utf-8", errors="replace").splitlines()
         except (OSError, ValueError):
-            print("Hiện chưa có plan nào (đặt file .md trong copilot_memory/plans/).")
+            print("Hiện chưa có plan nào (Copilot lưu plan trong m365:plans/).")
             return
         print(c(f"Plan: {newest.name}", "1"))
         print("\n".join(lines[:40]))
@@ -608,6 +613,8 @@ class SessionRepl:
             self.cmd_tasks()
         elif cmd == "/plan":
             self.cmd_plan()
+        elif cmd == "/project":
+            print(f"Dự án: {self.ws.root}\nKho dự án: {self.store.memory_dir}")
         elif cmd.startswith("/") and self.skills.get(cmd[1:]) is not None:
             self.cmd_skill(self.skills.get(cmd[1:]), arg.strip(), text)
         elif cmd.startswith("/"):
@@ -709,8 +716,20 @@ class SessionRepl:
         return 0
 
 
+def list_projects_command() -> int:
+    """`m365-cli projects`: the projects that have a store under the user dir."""
+    rows = SessionStore.list_projects(paths.user_dir())
+    if not rows:
+        print("Chưa có dự án nào (chạy m365-cli trong một thư mục dự án để tạo kho).")
+        return 0
+    print(f"{'Lần dùng cuối':<19} {'Số phiên':>8}  {'Khóa':<52} Đường dẫn")
+    for r in rows:
+        print(f"{r['last_used'][:16]:<19} {r['sessions']:>8}  {r['key']:<52} {r['path'] or '(không rõ)'}")
+    return 0
+
+
 def run_session(args, cfg: dict) -> int:
-    """The default command: an interactive (or -p one-shot) session in a folder with copilot_memory/."""
+    """The default command: an interactive (or -p one-shot) session in a folder with its store in ~/.m365/projects/."""
     repl = SessionRepl(args, cfg, pick_workspace(args))
     try:
         return repl.start()
@@ -731,8 +750,9 @@ def main(argv=None) -> int:
         from .evals import main as eval_main
         return eval_main(argv[1:])
     ap = argparse.ArgumentParser(prog="m365-cli", description=__doc__)
-    ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval"],
-                    help="chat (mặc định), login (đăng nhập lần đầu) hoặc eval (chạy bộ đánh giá)")
+    ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval", "projects"],
+                    help="chat (mặc định), login (đăng nhập lần đầu), eval (chạy bộ đánh giá) hoặc "
+                         "projects (liệt kê các dự án đã dùng)")
     ap.add_argument("-C", "--workspace", "--cwd", dest="cwd", default=".",
                     help="thư mục dự án (repo). Mặc định: thư mục hiện tại")
     ap.add_argument("-p", "--prompt", help="chạy một yêu cầu rồi thoát")
@@ -751,6 +771,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = load_config(Path(args.config) if args.config else paths.config_path())
+    if args.command == "projects":
+        return list_projects_command()
     if args.command == "login":
         args.headless = False
         backend = make_backend(cfg, args)

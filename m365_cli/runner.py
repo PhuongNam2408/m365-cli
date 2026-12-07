@@ -12,6 +12,7 @@ Daemon tự khởi động lại khi mã nguồn đổi (lúc rảnh); trên Win
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -290,7 +291,7 @@ class UnattendedUI:
 
 def guard_reason(kind: str, workspace: Path, detail: str):
     """Why an unattended confirmation is refused (a Vietnamese reason), or None when it is approved:
-    edits always (the tools keep them inside the workspace), a command only if check_command accepts it."""
+    edits always (the tools keep them inside the workspace or the project store), a command only if check_command accepts it."""
     return check_command(detail, workspace) if kind == "command" else None
 
 
@@ -596,15 +597,33 @@ def job_timeout(job: dict) -> float:
     return float(job.get("timeout_min", 45)) * 60
 
 
-def apply_before_run(ws: Path, steps) -> int:
-    """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy).
-    Returns how many files were changed. A glob that leaves the workspace raises ValueError."""
+def workspace_snapshot(ws: Path) -> dict:
+    """{relative posix path: sha1} of every file under ws (the copy a session job works on)."""
+    snap = {}
+    for dp, dns, fns in os.walk(str(ws)):
+        dns.sort()
+        for fn in sorted(fns):
+            f = Path(dp) / fn
+            try:
+                snap[f.relative_to(ws).as_posix()] = hashlib.sha1(f.read_bytes()).hexdigest()
+            except OSError:
+                continue
+    return snap
+
+
+def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
+    """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy; a glob starting
+    with `m365:` is relative to the job's project store instead). Returns how many files were changed.
+    A glob that leaves the workspace (or the store) raises ValueError."""
     changed = 0
     for step in steps or []:
         pat = str(step.get("glob", ""))
+        base = ws
+        if store is not None and pat.lower().startswith("m365:"):
+            pat, base = pat[5:], store
         if not pat or Path(pat).is_absolute() or re.match(r"^([a-zA-Z]:|[\\/])", pat) or ".." in re.split(r"[\\/]", pat):
             raise ValueError(f"before_run: glob phải là đường dẫn tương đối trong workspace ({pat!r})")
-        for f in sorted(ws.glob(pat)):
+        for f in sorted(base.glob(pat)):
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -660,7 +679,11 @@ def _run_session_job(job: dict) -> int:
         cfg_file = out / "session_config.json"
         cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         env, _dirs, _found = tool_env()
-        env.update(M365_CLI_UNATTENDED="1", PYTHONUTF8="1")
+        home = out / "home"                      # the job's own ~/.m365: isolated, inspectable afterwards
+        home.mkdir(parents=True, exist_ok=True)
+        env.update(M365_CLI_UNATTENDED="1", PYTHONUTF8="1", M365_HOME=str(home))
+        store = paths.project_store(ws_dir, home=home)
+        _write_json_atomic(out / "ws_snapshot.json", workspace_snapshot(ws_dir))
         exe = resolve_session_exe(job.get("exe"))
         if not exe:
             env["PYTHONPATH"] = str(APP_DIR)
@@ -671,7 +694,7 @@ def _run_session_job(job: dict) -> int:
             if not kill_after and not (inputs and inputs[-1].strip() == "/exit"):
                 inputs.append("/exit")
             args = ["--config", str(cfg_file)] + (["--yes"] if job.get("env_yes") else []) + [str(a) for a in run.get("args", [])]
-            apply_before_run(ws_dir, run.get("before_run"))
+            apply_before_run(ws_dir, run.get("before_run"), store)
             cmd = ([exe] if exe else [sys.executable, "-m", "m365_cli"]) + args
             timeout = float(run.get("timeout_min", job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN))) * 60
             log_path = out / f"session_stdout_{n}.txt"

@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from .backends.base import Backend, BackendError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
-from .protocol import (AGENT_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
+from .protocol import (AGENT_PROMPT, STORE_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
                        SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
 from .subagent import run_subagent
@@ -290,7 +290,7 @@ class Agent:
             text = text[-MAX_MEMORY_CHARS:]
             text = text[text.find("\n") + 1:] if "\n" in text else text
         text = re.sub(r"\[(?=\[)", "[ ", text)   # defuse [[TOOL]] markers stored in memory
-        return "BỘ NHỚ DỰ ÁN (copilot_memory/MEMORY.md):\n" + text + "\n\n"
+        return "BỘ NHỚ DỰ ÁN (MEMORY.md):\n" + text + "\n\n"
 
     def _skill_cap(self) -> int:
         """Largest skill page: within the tool output limit and the message limit, minus the result wrapper."""
@@ -306,6 +306,9 @@ class Agent:
 
     def _tasks_prompt(self) -> str:
         return TASKS_PROMPT if self.tasks is not None else ""
+
+    def _store_prompt(self) -> str:
+        return STORE_PROMPT if getattr(self.ws, "store", None) is not None else ""
 
     def _todo(self, a: dict) -> str:
         """Run one todo action; returns the rendered list. ValueError (Vietnamese) on bad input."""
@@ -346,10 +349,10 @@ class Agent:
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
-                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(), "agent": AGENT_PROMPT if self.allow_agent else "",
+                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(), "store": self._store_prompt(), "agent": AGENT_PROMPT if self.allow_agent else "",
                   "request": request}
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|agent|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|store|agent|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)

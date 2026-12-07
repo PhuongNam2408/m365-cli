@@ -39,21 +39,24 @@ class StoreBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.store = SessionStore(self.root)
+        self.project = self.root / "proj"
+        self.project.mkdir()
+        self.store = SessionStore(self.root / "store", self.project)
 
 
 class StoreTest(StoreBase):
     def test_ensure_creates_layout(self):
         self.store.ensure()
-        m = self.root / "copilot_memory"
+        m = self.root / "store"
         self.assertEqual(self.store.memory_dir, m)
-        self.assertTrue((m / "README.md").is_file())
-        self.assertEqual((m / ".gitignore").read_text(encoding="utf-8"), "sessions/\n")
+        self.assertTrue((m / "project.json").is_file())
+        self.assertFalse((m / "README.md").exists())
+        self.assertFalse((m / ".gitignore").exists())
         for d in ("plans", "specs", "skills", "sessions"):
             self.assertTrue((m / d).is_dir(), d)
-        (m / "README.md").write_text("sửa tay", encoding="utf-8")
-        self.store.ensure()
-        self.assertEqual((m / "README.md").read_text(encoding="utf-8"), "sửa tay")
+        (m / "project.json").write_text(json.dumps({"path": str(self.project), "created": "x"}), encoding="utf-8")
+        self.store.ensure()      # idempotent; the project folder is never touched
+        self.assertEqual(list(self.project.iterdir()), [])
 
     def test_new_session_and_list_order(self):
         self.store.ensure()
@@ -112,7 +115,7 @@ class StoreTest(StoreBase):
         done = self.store.new_session("b")
         done.status = "closed"
         self.store.save(done)
-        store2 = SessionStore(self.root)
+        store2 = SessionStore(self.root / "store", self.project)
         crashed = store2.mark_crashed_sessions()
         self.assertEqual(crashed, [info.id])
         self.assertEqual(store2.load(info.id).status, "crashed")
@@ -148,7 +151,7 @@ class StoreTest(StoreBase):
         self.store.save(c)
         d = self.store.new_session("không có pid")
         self.store.save(d)
-        crashed = SessionStore(self.root).mark_crashed_sessions()
+        crashed = SessionStore(self.root / "store", self.project).mark_crashed_sessions()
         self.assertEqual(sorted(crashed), sorted([b.id, c.id, d.id]))
         self.assertEqual(self.store.load(a.id).status, "active")
 
@@ -218,7 +221,7 @@ class AgentHookTest(StoreBase):
         self.assertEqual(calls[1][0], self.be.sent[1])
         self.assertEqual(calls[1][1], "xong")
         self.assertIsInstance(calls[0][2], float)
-        self.assertIn("BỘ NHỚ DỰ ÁN (copilot_memory/MEMORY.md):\n- [2026-12-06] Dùng UART2", self.be.sent[0])
+        self.assertIn("BỘ NHỚ DỰ ÁN (MEMORY.md):\n- [2026-12-06] Dùng UART2", self.be.sent[0])
         self.assertNotIn("BỘ NHỚ DỰ ÁN", self.be.sent[1])
         b = self.agent(["ok"], memory_text=lambda: "")
         b.ask("hi")

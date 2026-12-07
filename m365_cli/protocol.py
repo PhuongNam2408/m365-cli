@@ -200,7 +200,7 @@ text: Dùng UART2 cho modem, baud 115200
 (remember: lưu một ý ngắn vào bộ nhớ dự án (MEMORY.md) để các chat sau còn nhớ. Gọi khi tôi bảo "nhớ ..." \
 hoặc khi bạn phát hiện một quy ước/quyết định quan trọng của dự án; mỗi lần một ý, không lưu bí mật hay mật khẩu.)
 
-{agent}{skills}{tasks}QUY TẮC:
+{agent}{skills}{tasks}{store}QUY TẮC:
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
 2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
@@ -249,9 +249,15 @@ id: 1
 (todo: danh sách việc của phiên. action: add (mỗi dòng trong [[CONTENT]] là một việc, hoặc title: ...; note không bắt buộc), \
 start (đang làm), done (xong), block (bị chặn), update (đổi title/note), list, clear (xóa hết; id: done chỉ xóa việc đã xong); \
 start/done/block/update cần id. Với việc nhiều bước, hãy lập danh sách rồi cập nhật khi làm; mỗi lúc chỉ một việc đang làm.)
-Plan và spec (thiết kế) lưu trong copilot_memory/plans và copilot_memory/specs (file .md).
 
 """
+
+STORE_PROMPT = (
+    "KHO DỰ ÁN (đường dẫn ảo m365:, dùng được trong read_file, write_file, edit_file, list_dir, search): "
+    "plan lưu ở m365:plans/<ngày>-<tên>.md, spec ở m365:specs/, skill của dự án ở m365:skills/<tên>/SKILL.md. "
+    "Đọc được mọi thứ trong m365: (kể cả log phiên cũ m365:sessions/); chỉ ghi được dưới plans/, specs/, skills/ "
+    "(MEMORY.md qua remember, danh sách việc qua todo). "
+    "KHÔNG tạo thư mục trạng thái (copilot_memory, .m365...) trong thư mục dự án.\n\n")
 
 AGENT_PROMPT = """\
 [[TOOL agent]]

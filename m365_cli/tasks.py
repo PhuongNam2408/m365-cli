@@ -1,4 +1,4 @@
-"""Task list of a session (copilot_memory/tasks.json). Knows nothing about the agent or the UI."""
+"""Task list of a session (tasks.json in the project store). Knows nothing about the agent or the UI."""
 from __future__ import annotations
 
 import json
