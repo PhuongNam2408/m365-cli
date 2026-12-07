@@ -73,7 +73,7 @@ class GotoTest(unittest.TestCase):
         with self.assertRaises(BackendError) as cm:
             b._goto("https://x")
         self.assertEqual(len(b.page.calls), 1)
-        self.assertIn("Target page", str(cm.exception))
+        self.assertIn("Không mở được Copilot: Target page", str(cm.exception))
 
     def test_open_chat_gets_retries(self):
         b = backend([Exception(NET)])

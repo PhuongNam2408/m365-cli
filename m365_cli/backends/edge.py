@@ -217,7 +217,7 @@ class EdgeBackend(Backend):
                 m = _NET_ERR_RE.search(text)
                 timed_out = type(ex).__name__ == "TimeoutError" or "Timeout" in text
                 if not (m or timed_out):
-                    raise BackendError(f"Không mmở được Copilot: {ex}") from ex
+                    raise BackendError(f"Không mở được Copilot: {ex}") from ex
                 if attempt == attempts - 1:
                     what = m.group(0) if m else "hết thời gian chờ"
                     raise BackendError(f"Không mở được Copilot: lỗi mạng ({what}) sau {attempts} lần thử. "
