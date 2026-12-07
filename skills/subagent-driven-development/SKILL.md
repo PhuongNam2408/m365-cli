@@ -192,17 +192,20 @@ required. Implementer self-review never replaces the task review; both are
 needed.
 
 - **Review package:** hand the reviewer its diff as a file. With
-  `run_command` (PowerShell 5.1) build one uniquely named file
-  `<workspace>/task-<N>-review.diff` holding the commit list, the stat
-  summary and the full diff with context: `git log --oneline BASE..HEAD`,
-  `git diff --stat BASE..HEAD` and `git diff -U10 BASE..HEAD`, each
-  appended with `>>` (start the file with `>`). Pass the reviewer the file
-  path. The output never enters your own context, and the reviewer sees
-  the commit list, stat summary and full diff in one `read_file` call.
+  `run_command` (PowerShell 5.1) run `git log --oneline BASE..HEAD`,
+  `git diff --stat BASE..HEAD` and `git diff -U10 BASE..HEAD` (their output
+  comes back in the result; `run_command` cannot see `m365:` paths, so no
+  `>` redirect into the workspace), then `write_file` that output as one
+  uniquely named file `m365:plans/<plan-stem>.sdd/task-<N>-review.diff`
+  holding the commit list, the stat summary and the full diff with context.
+  Pass the reviewer the file path; it sees all three in one `read_file` call.
   Without git, write a list of the changed files and what changed with
-  `write_file` instead. Use the BASE you recorded before dispatching the implementer —
+  `write_file` instead. Unattended runs may refuse git: then describe the
+  changed files and paste the relevant hunks into the review prompt instead.
+  Use the BASE you recorded before dispatching the implementer —
   never `HEAD~1`, which silently truncates multi-commit tasks. Never
-  dispatch a task reviewer without a diff file.
+  dispatch a task reviewer without a diff file (or, if git was refused, the
+  described changes).
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global
   constraints that bind the task.

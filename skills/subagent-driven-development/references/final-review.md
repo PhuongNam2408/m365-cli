@@ -38,8 +38,8 @@ whatever you got wrong. A ruling that dies with the workspace was a decision
 made in secret.
 
 When the final whole-change review is clean and its fixes are merged,
-delete this plan's workspace (`Remove-Item -Recurse <workspace>`) — the git history, if any, is
-the record now (without git, keep the ledger). Sibling directories belong to other plans; leave them
-alone.
+leave this plan's workspace as it is: it stays in the project store (outside the repo), cannot be deleted
+through `m365:`, and can be ignored — the git history, if any, is the record. Sibling directories belong
+to other plans; leave them alone.
 
 Then report to your human partner.
