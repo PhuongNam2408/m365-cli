@@ -290,7 +290,7 @@ class SelectorsTest(unittest.TestCase):
         self.assertEqual(sel["notice"], ["[data-testid=lastChatMessage] [role=article]",
                                          "[role=article].fai-CopilotMessage"])
         self.assertEqual(sel["notice_content"], [".fai-CopilotMessage__content"])
-        self.assertEqual(len(sel["limit_patterns"]), 9)
+        self.assertEqual(len(sel["limit_patterns"]), 12)
         self.assertIn("available again tomorrow", sel["limit_patterns"])
 
 

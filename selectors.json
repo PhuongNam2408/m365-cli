@@ -37,7 +37,10 @@
     "used today's",
     "available again tomorrow",
     "you are now using auto",
-    "access for today"
+    "access for today",
+    "now using auto",
+    "access used for today",
+    "again tomorrow"
   ],
   "copy_button": [
     "[data-testid='CopyButtonTestId']"

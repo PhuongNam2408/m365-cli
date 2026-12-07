@@ -39,6 +39,20 @@ def conversation_id(url: str) -> str:
     return m.group(1) if m else ""
 
 
+_APOSTROPHES = re.compile("[\u2018\u2019\u02bc]")
+
+
+def _norm_notice(text: str) -> str:
+    """Lower-case, typographic apostrophes -> ', every whitespace run (incl. NBSP) -> one space."""
+    return " ".join(_APOSTROPHES.sub("'", text or "").lower().split())
+
+
+def is_limit_notice(text: str, patterns) -> bool:
+    """True if the notice text contains any quota pattern (compared after normalisation)."""
+    low = _norm_notice(text)
+    return any(q in low for q in (_norm_notice(p) for p in patterns if p) if q)
+
+
 class _ModelDisabled(BackendError):
     """The model's menu item exists but is disabled (quota used up)."""
 
@@ -465,8 +479,7 @@ class EdgeBackend(Backend):
     def _notice_reply(self, notice: str) -> str:
         """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
         if len(notice) <= 600 and "[[TOOL" not in notice:
-            low = notice.lower()
-            if any(p.lower() in low for p in self.sel.get("limit_patterns", []) if p):
+            if is_limit_notice(notice, self.sel.get("limit_patterns", [])):
                 raise ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
         return notice
 

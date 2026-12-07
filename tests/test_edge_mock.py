@@ -224,6 +224,22 @@ class EdgeMockTests(unittest.TestCase):
             b.send("hi")
         self.assertLess(time.time() - t, 15)
 
+    SONNET_LIMIT = ("Sonnet access used for today. You're now using Auto. "
+                    "You can use Sonnet again tomorrow.")
+
+    def _assert_limit(self, text):
+        b = self.backend(timeout=300, pre=self._inner_notice(text))
+        t = time.time()
+        with self.assertRaises(ModelLimitError):
+            b.send("hi")
+        self.assertLess(time.time() - t, 15)
+
+    def test_notice_inner_layout_sonnet_limit(self):
+        self._assert_limit(self.SONNET_LIMIT)
+
+    def test_notice_inner_layout_sonnet_limit_typographic_apostrophe(self):
+        self._assert_limit(self.SONNET_LIMIT.replace("'", "\u2019"))
+
     def test_notice_inner_layout_opus_limit(self):
         b = self.backend(timeout=300, pre=self._inner_notice(self.OPUS_LIMIT))
         t = time.time()
