@@ -55,11 +55,14 @@ def _strip_fence_lines(lines: list) -> list:
 
 
 VISIBLE_INDENT_RE = re.compile(r"^[·→]+", re.M)
+INLINE_DOTS_RE = re.compile(r"·{2,}")
 
 
 def decode_indent(text: str) -> str:
-    """'····x' -> '    x', '→x' -> '\\tx' (only at the start of each line)."""
-    return VISIBLE_INDENT_RE.sub(lambda m: m.group(0).replace("·", " ").replace("→", "\t"), text)
+    """'····x' -> '    x', '→x' -> '\\tx' (only at the start of each line); inside a line only
+    a run of two or more '·' becomes spaces (a lone '·' and '→' are kept)."""
+    text = VISIBLE_INDENT_RE.sub(lambda m: m.group(0).replace("·", " ").replace("→", "\t"), text)
+    return INLINE_DOTS_RE.sub(lambda m: " " * len(m.group(0)), text)
 
 
 def _clean_value(v: str) -> str:
@@ -204,8 +207,10 @@ hoặc khi bạn phát hiện một quy ước/quyết định quan trọng củ
 1. Khi cần thông tin về code, hãy gọi công cụ thay vì đoán. Mỗi lượt trao đổi rất chậm, nên hãy GỘP \
 nhiều công cụ vào cùng một lần trả lời (ví dụ đọc nhiều file một lúc, hoặc sửa file rồi chạy lệnh kiểm tra ngay).
 2. Sau khi gọi công cụ thì DỪNG lại, không viết thêm và không bịa kết quả; tôi sẽ gửi kết quả dạng [[RESULT ...]].
-3. Khung chat làm mất khoảng trắng, nên thụt lề đầu dòng được hiển thị bằng '·' (mỗi '·' = 1 dấu cách) \
-và '→' (mỗi '→' = 1 tab). Trong [[CONTENT]], [[OLD]], [[NEW]] LUÔN viết thụt lề bằng đúng các ký tự đó.
+3. Khung chat làm mất khoảng trắng, nên thụt lề đầu dòng VÀ mọi chuỗi từ hai dấu cách trở lên trong một dòng \
+(căn cột trước chú thích, giá trị của #define, bảng) được hiển thị bằng '·' (mỗi '·' = 1 dấu cách); \
+tab ở đầu dòng là '→'; một dấu cách đơn giữa các từ thì viết bình thường. \
+Trong [[CONTENT]], [[OLD]], [[NEW]] LUÔN viết khoảng trắng bằng đúng các ký tự đó.
 3b. read_file trả về mỗi dòng dạng "12| nội dung"; [[OLD]] và [[NEW]] KHÔNG được chứa phần "12| " đó.
 4. [[OLD]] phải xuất hiện đúng một lần trong file; nếu cần, lấy thêm vài dòng xung quanh cho duy nhất.
 5. Ưu tiên edit_file cho thay đổi nhỏ; chỉ dùng write_file để tạo file mới hoặc viết lại toàn bộ. \

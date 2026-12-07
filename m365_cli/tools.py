@@ -69,15 +69,16 @@ def unified_diff(old: str, new: str, name: str, context: int = 3) -> str:
 
 LINE_NO_RE = re.compile(r"^\s*\d+\| ?", re.M)
 INDENT_RE = re.compile(r"^[ \t]+")
+INLINE_SPACES_RE = re.compile(r" {2,}")
 
 
 def show_indent(line: str) -> str:
     """The Copilot web chat collapses whitespace, so leading indentation is sent as
     visible characters: '·' = one space, '→' = one tab. protocol.decode_indent reverses it."""
     m = INDENT_RE.match(line)
-    if not m:
-        return line
-    return m.group(0).replace(" ", "·").replace("\t", "→") + line[m.end():]
+    head = m.group(0).replace(" ", "·").replace("\t", "→") if m else ""
+    rest = line[m.end():] if m else line
+    return head + INLINE_SPACES_RE.sub(lambda r: "·" * len(r.group(0)), rest)
 
 
 class Workspace:
@@ -362,12 +363,13 @@ class Workspace:
     @staticmethod
     def _fuzzy_edit(text: str, old: str, new: str, path: str) -> str:
         """Fallbacks when [[OLD]] is not found verbatim:
-        1) ignore trailing whitespace; 2) ignore leading indentation too, then re-indent [[NEW]]."""
+        1) ignore trailing whitespace; 2) ignore leading indentation too, then re-indent [[NEW]];
+        3) ignore the size of every whitespace run (the chat collapses them), same re-indenting."""
         lines = text.split("\n")
         olines = old.strip("\n").split("\n")
         nlines = new.strip("\n").split("\n") if new.strip("\n") else []
         n = len(olines)
-        for key in (str.rstrip, str.strip):
+        for key in (str.rstrip, str.strip, lambda l: " ".join(l.split())):
             want = [key(l) for l in olines]
             matches = [i for i in range(len(lines) - n + 1) if [key(l) for l in lines[i:i + n]] == want]
             if len(matches) > 1:
@@ -376,9 +378,9 @@ class Workspace:
                 break
         else:
             raise ToolError(f"Không tìm thấy [[OLD]] trong {path}. Hãy read_file lại và chép chính xác "
-                            "(nhớ viết thụt lề bằng '·').")
+                            "(nhớ viết thụt lề đầu dòng và mọi chuỗi từ hai dấu cách trở lên trong dòng bằng '·').")
         i = matches[0]
-        if key is str.strip:  # indentation was lost: rebuild it from the file
+        if key is not str.rstrip:  # indentation was lost: rebuild it from the file
             file_indent = {l.strip(): l[: len(l) - len(l.lstrip())] for l in lines[i:i + n] if l.strip()}
             base = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
             fixed, prev = [], base
