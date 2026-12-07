@@ -1,5 +1,12 @@
 """Task R1: the project is m365-cli (package m365_cli); copilot_cli is only a forwarding shim."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
+try:  # M365_HOME -> temp dir (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import os
 import re
 import subprocess
@@ -66,6 +73,15 @@ class Rename(unittest.TestCase):
         old = (ROOT / "copilot.bat").read_text(encoding="utf-8")
         self.assertRegex(old, r"m365-cli\.bat\"? %\*")
         self.assertLessEqual(len([l for l in old.splitlines() if l.strip()]), 3)
+
+    def test_dotted_run_of_a_test_module_works_and_isolates_home(self):
+        with __import__("tempfile").TemporaryDirectory() as h:
+            env = {k: v for k, v in os.environ.items() if k not in ("M365_HOME", "M365_HOME_TEST_TMP")}
+            env.update(HOME=h, USERPROFILE=h, PYTHONPATH=str(ROOT), M365_CLI_TEST_CHANNEL="chrome")
+            r = subprocess.run([sys.executable, "-m", "unittest", "tests.test_packaging"], cwd=str(ROOT), env=env,
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse((Path(h) / ".m365").exists())
 
     def test_env_vars_renamed(self):
         for f in (ROOT / "m365_cli").rglob("*.py"):

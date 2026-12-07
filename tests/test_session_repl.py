@@ -1,5 +1,8 @@
 """Task S2: the session REPL (default command), resume, handoff on exit, paths, environment facts."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import io
 import json
 import os

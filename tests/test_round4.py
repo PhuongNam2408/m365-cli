@@ -1,5 +1,8 @@
 """Round 4 E2E fixes: mangled replies, guard usability, environment facts, read-only reference roots."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import json
 import os
 import sys

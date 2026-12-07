@@ -28,7 +28,8 @@ from . import paths  # noqa: E402
 
 APP_DIR = paths.app_dir()
 RUNS = APP_DIR / "testruns"
-DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".m365-cli-cache"]
+DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".m365-cli-cache",
+                   ".copilot-cli-cache"]  # tên cũ, workspace cũ có thể còn thư mục này
 
 # --------------------------------------------------------------------------- command guard
 ALLOWED = {

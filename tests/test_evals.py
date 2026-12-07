@@ -1,5 +1,8 @@
 """The eval checks must fail on the untouched fixtures and pass on a correct solution."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import re
 import sys
 import tempfile

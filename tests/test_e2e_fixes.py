@@ -1,5 +1,8 @@
 """Fixes found by the first real E2E run: error surfacing, fence handling."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import sys
 import tempfile
 import unittest

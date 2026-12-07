@@ -1,5 +1,8 @@
 """Doc tools in the agent, read_file on documents, and the --docs flag / /docs command."""
-import _isolate  # noqa: F401  (M365_HOME -> temp dir)
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
 import io
 import re
 import sys
