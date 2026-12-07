@@ -1,5 +1,6 @@
 """Task K3: the agent tool runs a subagent in a child tab."""
 from __future__ import annotations
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 
 import io
 import sys
@@ -9,10 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent, NullUI
-from copilot_cli.backends.base import Backend, BackendError
-from copilot_cli.tools import Workspace
-from copilot_cli.ui import PrefixedUI, TerminalUI
+from m365_cli.agent import Agent, NullUI
+from m365_cli.backends.base import Backend, BackendError
+from m365_cli.tools import Workspace
+from m365_cli.ui import PrefixedUI, TerminalUI
 from tests.test_session_store import Scripted
 from tests.test_skills import tool
 

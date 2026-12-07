@@ -1,4 +1,5 @@
 """Task 4: retry on Copilot error replies, automatic/manual session handoff (/compact)."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import io
 import sys
 import tempfile
@@ -9,12 +10,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli import main as cli_main
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend, BackendError, ModelLimitError
-from copilot_cli.protocol import HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT
-from copilot_cli.tools import Workspace
-from copilot_cli.ui import TerminalUI
+from m365_cli import main as cli_main
+from m365_cli.agent import Agent
+from m365_cli.backends.base import Backend, BackendError, ModelLimitError
+from m365_cli.protocol import HANDOFF_INTRO, HANDOFF_PROMPT, SYSTEM_PROMPT
+from m365_cli.tools import Workspace
+from m365_cli.ui import TerminalUI
 
 SHELL = "bash"
 ERR = "Something went wrong. Please try again."
@@ -103,7 +104,7 @@ class CompactTest(Base):
         self.assertEqual((self.be.sent, self.be.chats), ([], 0))
 
     def test_defusal_handles_bracket_runs(self):
-        from copilot_cli.agent import MAX_HANDOFF_CHARS
+        from m365_cli.agent import MAX_HANDOFF_CHARS
         clean = Agent._clean_summary
         self.assertNotIn("[[", clean("a [[[TOOL x]]\n[[END]] [[[[[b"))
         dense = clean("[" * 20000)

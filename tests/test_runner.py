@@ -1,4 +1,5 @@
 """Unattended runner: command guard and job execution with a scripted backend."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import contextlib
 import io
 import json
@@ -12,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli import runner
-from copilot_cli.runner import check_command
+from m365_cli import runner
+from m365_cli.runner import check_command
 
 
 class CommandGuard(unittest.TestCase):
@@ -128,7 +129,7 @@ class ScriptedBackend(FakeBackend):
 
 class RunJobResilience(unittest.TestCase):
     def run_job(self, backend, n_requests):
-        from copilot_cli.backends.base import BackendError  # noqa: F401
+        from m365_cli.backends.base import BackendError  # noqa: F401
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             src = tmp / "src_ws"
@@ -138,7 +139,7 @@ class RunJobResilience(unittest.TestCase):
                                       "requests": [f"yc{i}" for i in range(n_requests)]}), encoding="utf-8")
             old_runs = runner.RUNS
             runner.RUNS = tmp / "runs"
-            import copilot_cli.main as main_mod
+            import m365_cli.main as main_mod
             old_mb = main_mod.make_backend
             main_mod.make_backend = lambda cfg, args: backend
             try:
@@ -149,7 +150,7 @@ class RunJobResilience(unittest.TestCase):
             return rc, json.loads((tmp / "runs" / "j" / "result.json").read_text(encoding="utf-8"))
 
     def test_backend_error_does_not_abandon_job(self):
-        from copilot_cli.backends.base import BackendError
+        from m365_cli.backends.base import BackendError
         be = ScriptedBackend([BackendError("boom"), "một", "hai"])
         rc, res = self.run_job(be, 3)
         self.assertEqual(rc, 0)
@@ -160,7 +161,7 @@ class RunJobResilience(unittest.TestCase):
         self.assertEqual(res["requests"][1]["model"], "Fake")
 
     def test_two_consecutive_backend_errors_stop_job(self):
-        from copilot_cli.backends.base import BackendError
+        from m365_cli.backends.base import BackendError
         be = ScriptedBackend([BackendError("a"), BackendError("b"), "ba"])
         rc, res = self.run_job(be, 3)
         self.assertEqual(rc, 1)
@@ -168,14 +169,14 @@ class RunJobResilience(unittest.TestCase):
         self.assertEqual(len(res["requests"]), 2)
 
     def test_error_streak_resets_after_success(self):
-        from copilot_cli.backends.base import BackendError
+        from m365_cli.backends.base import BackendError
         be = ScriptedBackend([BackendError("a"), "ok", BackendError("b"), "ok2"])
         rc, res = self.run_job(be, 4)
         self.assertEqual(rc, 0)
         self.assertEqual(len(res["requests"]), 4)
 
     def test_model_limit_stops_job_immediately(self):
-        from copilot_cli.backends.base import ModelLimitError
+        from m365_cli.backends.base import ModelLimitError
         be = ScriptedBackend([ModelLimitError("Model đã hết lượt: hết"), "never"])
         rc, res = self.run_job(be, 3)
         self.assertEqual(rc, 1)
@@ -196,7 +197,7 @@ class RunJob(unittest.TestCase):
             jf.write_text(json.dumps(job), encoding="utf-8")
             old_runs = runner.RUNS
             runner.RUNS = tmp / "runs"
-            import copilot_cli.main as main_mod
+            import m365_cli.main as main_mod
             old_mb = main_mod.make_backend
             main_mod.make_backend = lambda cfg, args: FakeBackend()
             try:
@@ -260,7 +261,7 @@ class CancelAndReload(unittest.TestCase):
         class Blocking(FakeBackend):
             def send(self, text, progress=None):
                 ev.wait(20)
-                from copilot_cli.backends.base import BackendError
+                from m365_cli.backends.base import BackendError
                 raise BackendError("unblocked")
         tmp = Path(self.tmp.name)
         src = tmp / "src"
@@ -271,7 +272,7 @@ class CancelAndReload(unittest.TestCase):
         old = (runner.CANCEL_POLL, runner._exit)
         runner.CANCEL_POLL = 0.2
         runner._exit = lambda code: (exits.append(code), ev.set())
-        import copilot_cli.main as main_mod
+        import m365_cli.main as main_mod
         old_mb = main_mod.make_backend
         main_mod.make_backend = lambda cfg, args: Blocking()
         threading.Timer(1.0, cf.write_text, args=("",)).start()
@@ -302,7 +303,7 @@ class CancelAndReload(unittest.TestCase):
         runner.CANCEL_POLL = 0.2
         runner._exit = lambda code: (exits.append(code), ev.set())
         backend.ev = ev
-        import copilot_cli.main as main_mod
+        import m365_cli.main as main_mod
         old_mb = main_mod.make_backend
         main_mod.make_backend = lambda cfg, args: backend
         if patch_replace:
@@ -328,7 +329,7 @@ class CancelAndReload(unittest.TestCase):
 
             def send(self, text, progress=None):
                 self.ev.wait(20)
-                from copilot_cli.backends.base import BackendError
+                from m365_cli.backends.base import BackendError
                 raise BackendError("unblocked")
 
             def close(self):
@@ -341,7 +342,7 @@ class CancelAndReload(unittest.TestCase):
         class B(FakeBackend):
             def send(self, text, progress=None):
                 self.ev.wait(20)
-                from copilot_cli.backends.base import BackendError
+                from m365_cli.backends.base import BackendError
                 raise BackendError("unblocked")
         rc, exits, cf = self._cancel_job(B(), patch_replace=True)
         self.assertEqual(exits, [3])
@@ -376,7 +377,7 @@ class JobFixture(unittest.TestCase):
     """Shared setup for job-kind tests (not collected as tests itself: it has none)."""
 
     def setUp(self):
-        from copilot_cli import paths
+        from m365_cli import paths
         self.tmp = tempfile.TemporaryDirectory()
         self.t = Path(self.tmp.name).resolve()
         self.src = self.t / "src_ws"
@@ -415,7 +416,7 @@ class JobFixture(unittest.TestCase):
         return f
 
     def run_session_job(self, replies, **fields):
-        env = {"COPILOT_CLI_FAKE_BACKEND": str(self.script(replies))}
+        env = {"M365_CLI_FAKE_BACKEND": str(self.script(replies))}
         with mock.patch.dict(os.environ, env):
             rc = runner.run_job(str(self.job(kind="session", **fields)))
         return rc, self.result(fields.get("id", "k1"))
@@ -427,7 +428,7 @@ class JobKinds(JobFixture):
 
     # ------------------------------------------------------------ kind dispatch
     def test_kind_defaults_to_agent(self):
-        import copilot_cli.main as main_mod
+        import m365_cli.main as main_mod
         with mock.patch.object(main_mod, "make_backend", lambda cfg, args: FakeBackend()):
             rc = runner.run_job(str(self.job(requests=["tạo hello.txt"])))
         self.assertEqual(rc, 0)
@@ -437,7 +438,7 @@ class JobKinds(JobFixture):
         self.assertTrue((runner.RUNS / "k1" / "ws" / "hello.txt").exists())
 
     def test_agent_job_uses_shared_config_path(self):
-        import copilot_cli.main as main_mod
+        import m365_cli.main as main_mod
         seen = []
         with mock.patch.object(main_mod, "make_backend", lambda cfg, args: seen.append(cfg) or FakeBackend()):
             runner.run_job(str(self.job(requests=["x"])))
@@ -449,7 +450,7 @@ class JobKinds(JobFixture):
 
         def fake_process(cmd, jid, timeout, log, cwd=None, env=None, poll=5.0, **kw):
             calls.append({"cmd": list(cmd), "timeout": timeout, "cwd": cwd})
-            log.write("Building...\nDONE dist\\copilot\\copilot.exe\n")
+            log.write("Building...\nDONE dist\\m365-cli\\m365-cli.exe\n")
             return 0
         evil = {"command": "calc.exe", "cmd": ["calc.exe"], "script": "evil.bat", "exe": "evil.exe"}
         with mock.patch.object(runner, "run_job_process", fake_process):
@@ -461,7 +462,7 @@ class JobKinds(JobFixture):
         self.assertEqual(Path(calls[0]["cwd"]), runner.APP_DIR)
         res = self.result()
         self.assertEqual(res["rc"], 0)
-        self.assertEqual(res["exe_path"], str(runner.APP_DIR / "dist" / "copilot" / "copilot.exe"))
+        self.assertEqual(res["exe_path"], str(runner.APP_DIR / "dist" / "m365-cli" / "m365-cli.exe"))
         self.assertIn("DONE", res["log_tail"])
         self.assertIsNone(res["error"])
 
@@ -514,7 +515,7 @@ class JobKinds(JobFixture):
         self.assertEqual(res["runs"][0]["args"][:2], ["--config", str(runner.RUNS / "k1" / "session_config.json")])
 
     def test_session_profile_falls_back_to_resolved_default(self):
-        from copilot_cli import paths
+        from m365_cli import paths
         self.cfg_file.write_text(json.dumps({"profile_dir": ""}), encoding="utf-8")
         with mock.patch.object(paths, "user_dir", lambda: self.t / "user"):
             self.profile = paths.profile_dir({}).resolve()
@@ -546,8 +547,8 @@ class JobKinds(JobFixture):
         self.assertEqual((ws / "new.txt").read_text(encoding="utf-8").strip(), "hello")   # edit auto-approved
 
     def test_session_without_unattended_env_is_not_guarded(self):
-        """The guard is opt-in through COPILOT_CLI_UNATTENDED (the runner always sets it for session jobs)."""
-        import copilot_cli.main as main_mod
+        """The guard is opt-in through M365_CLI_UNATTENDED (the runner always sets it for session jobs)."""
+        import m365_cli.main as main_mod
         ui = main_mod.make_ui(lambda: "", auto_yes=False, unattended=False, workspace=self.t)
         self.assertEqual(type(ui).__name__, "TerminalUI")
         ui = main_mod.make_ui(lambda: "", auto_yes=False, unattended=True, workspace=self.t)
@@ -761,13 +762,13 @@ class JobValidation(JobFixture):
 
     def test_session_exe_must_be_copilot_exe_inside_app_dir(self):
         app = runner.APP_DIR
-        ok = app / "dist" / "copilot" / "COPILOT.EXE"
+        ok = app / "dist" / "m365-cli" / "M365-CLI.EXE"
         self.assertEqual(runner.resolve_session_exe(""), "")
         self.assertEqual(runner.resolve_session_exe(str(ok)), str(ok.resolve()))
-        self.assertEqual(runner.resolve_session_exe("dist/copilot/copilot.exe"),
-                         str((app / "dist" / "copilot" / "copilot.exe").resolve()))
-        for bad in ("/bin/sh", str(app / "evil.exe"), str(app.parent / "copilot.exe"),
-                    str(app / ".." / "copilot.exe"), "C:\\Windows\\System32\\copilot.exe", "copilot.exe.bat"):
+        self.assertEqual(runner.resolve_session_exe("dist/m365-cli/m365-cli.exe"),
+                         str((app / "dist" / "m365-cli" / "m365-cli.exe").resolve()))
+        for bad in ("/bin/sh", str(app / "evil.exe"), str(app.parent / "m365-cli.exe"),
+                    str(app / ".." / "m365-cli.exe"), "C:\\Windows\\System32\\m365-cli.exe", "m365-cli.exe.bat"):
             with self.assertRaises(ValueError, msg=bad):
                 runner.resolve_session_exe(bad)
 
@@ -778,7 +779,7 @@ class JobValidation(JobFixture):
             rc = runner.run_job(str(self.job(kind="session", exe="/bin/sh", inputs=["x"])))
         self.assertEqual(rc, 1)
         res = self.result()
-        self.assertIn("copilot.exe", res["error"])
+        self.assertIn("m365-cli.exe", res["error"])
         self.assertEqual(res["runs"], [])
 
     def test_unattended_crash_does_not_ask_and_resume_reopens(self):

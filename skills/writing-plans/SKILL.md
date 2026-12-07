@@ -3,7 +3,7 @@ name: writing-plans
 description: Use when you have a spec or requirements for a multi-step task, before touching code
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Lưu plan vào `copilot_memory/plans/YYYY-MM-DD-<tên>.md` bằng `write_file`; spec tương ứng ở `copilot_memory/specs/`. Tên file (bỏ đuôi .md) là "plan-stem" mà các skill thực thi dùng để đặt thư mục theo dõi `copilot_memory/plans/<plan-stem>.sdd/`.
 - Khi viết xong, đưa đường dẫn plan cho người dùng đọc và hỏi cách thực thi: subagent-driven-development (mỗi task một subagent qua tool `agent`) hoặc executing-plans (tự làm trong phiên này).

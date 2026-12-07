@@ -1,3 +1,4 @@
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import os
 import sys
 import tempfile
@@ -6,10 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend
-from copilot_cli.protocol import parse_reply
-from copilot_cli.tools import ToolError, Workspace
+from m365_cli.agent import Agent
+from m365_cli.backends.base import Backend
+from m365_cli.protocol import parse_reply
+from m365_cli.tools import ToolError, Workspace
 
 
 class ScriptedBackend(Backend):
@@ -154,7 +155,7 @@ class AgentLoopTests(unittest.TestCase):
 
     def make(self, replies, answers):
         import io
-        from copilot_cli.ui import TerminalUI
+        from m365_cli.ui import TerminalUI
         answers = list(answers)
         backend = ScriptedBackend(replies)
         ui = TerminalUI(input_fn=lambda _: answers.pop(0), out=io.StringIO())

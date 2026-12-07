@@ -3,7 +3,7 @@ name: systematic-debugging
 description: Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Chạy lệnh tái hiện/test bằng `run_command` (Windows PowerShell 5.1: không có `&&`/`||`); đọc code bằng `read_file`, thêm log tạm bằng `edit_file`.
 - Các bước điều tra (Phase 1-4) nên ghi thành các mục `todo` để không bỏ sót; giả thuyết đã loại bỏ ghi vào `remember` nếu có giá trị lâu dài.

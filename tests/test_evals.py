@@ -1,4 +1,5 @@
 """The eval checks must fail on the untouched fixtures and pass on a correct solution."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import re
 import sys
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.evals import BY_NAME, TASKS, materialize, run_check
+from m365_cli.evals import BY_NAME, TASKS, materialize, run_check
 
 SOLUTIONS = {
     "fix_sum": ({"util.c": lambda t: t.replace("int i = 1; i <= n;", "int i = 0; i < n;")}, ""),

@@ -1,5 +1,6 @@
 """Task K2: task list, todo tool, /tasks and /plan."""
 from __future__ import annotations
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 
 import json
 import os
@@ -10,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent
-from copilot_cli.tasks import TaskList
-from copilot_cli.tools import Workspace
+from m365_cli.agent import Agent
+from m365_cli.tasks import TaskList
+from m365_cli.tools import Workspace
 from tests.test_session_repl import FakeBackend, ReplBase
 from tests.test_session_store import Scripted
 from tests.test_skills import tool

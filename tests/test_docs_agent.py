@@ -1,4 +1,5 @@
 """Doc tools in the agent, read_file on documents, and the --docs flag / /docs command."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import io
 import re
 import sys
@@ -12,11 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from copilot_cli import main as cli_main
-from copilot_cli.agent import Agent
-from copilot_cli.docs import DocLibrary
-from copilot_cli.tools import Workspace
-from copilot_cli.ui import TerminalUI
+from m365_cli import main as cli_main
+from m365_cli.agent import Agent
+from m365_cli.docs import DocLibrary
+from m365_cli.tools import Workspace
+from m365_cli.ui import TerminalUI
 from test_more import ScriptedBackend, quiet_ui
 
 SEARCH = "[[TOOL doc_search]]\nquery: remove-volatile option\nk: 5\n[[END]]"
@@ -186,7 +187,7 @@ class CliDocsTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("doc_search", be.sent[0])
         self.assertIn("2 file", out)
-        self.assertTrue((self.root / "app" / ".copilot-cli-cache").exists())
+        self.assertTrue((self.root / "app" / ".m365-cli-cache").exists())
 
     def test_cli_docs_slash_command(self):
         rc, be, out = self.run_main([], ["/docs", "/docs add " + str(self.docs_dir), "/docs", "/docs add /không/có", "hỏi"])

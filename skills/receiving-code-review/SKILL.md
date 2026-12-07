@@ -3,7 +3,7 @@ name: receiving-code-review
 description: Use when receiving code review feedback, before implementing suggestions, especially if feedback seems unclear or technically questionable - requires technical rigor and verification, not performative agreement or blind implementation
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Khi nhận phản hồi review (từ người dùng hoặc từ subagent reviewer qua tool `agent`): đọc hết, hiểu, kiểm chứng với code thật bằng `read_file`/`run_command` trước khi sửa; không đồng ý máy móc.
 - Mỗi mục phản hồi cần xử lý → một mục `todo`; sửa từng mục một và chạy lại test (xem skill verification-before-completion).

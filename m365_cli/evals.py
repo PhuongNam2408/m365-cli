@@ -1,8 +1,8 @@
 """Quality + speed evals against the real Copilot.
 
-    copilot.bat eval                 # all tasks
-    copilot.bat eval fix_sum rename  # some tasks
-    copilot.bat eval --model "Opus 5.5"
+    m365-cli.bat eval                 # all tasks
+    m365-cli.bat eval fix_sum rename  # some tasks
+    m365-cli.bat eval --model "Opus 5.5"
 
 Each task copies a small fixture repo into a temp folder, gives Copilot one request, auto-approves
 every tool call, then checks the result with Python only (no compiler needed on the machine).
@@ -317,7 +317,7 @@ def main(argv=None) -> int:
     from .main import APP_DIR, load_config, make_backend
     from .tools import Workspace
 
-    ap = argparse.ArgumentParser(prog="copilot-cli eval")
+    ap = argparse.ArgumentParser(prog="m365-cli eval")
     ap.add_argument("tasks", nargs="*", help=f"tên task: {', '.join(BY_NAME)}")
     ap.add_argument("-m", "--model")
     ap.add_argument("--headless", dest="headless", action="store_true", default=None)

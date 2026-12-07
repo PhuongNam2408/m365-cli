@@ -3,7 +3,7 @@ name: using-skills
 description: Use when starting any conversation - establishes how to find and use skills, requiring skill invocation before ANY response including clarifying questions
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Skill này là "luật chung": trước khi trả lời hoặc hành động, kiểm tra danh sách KỸ NĂNG trong system prompt và đọc skill phù hợp bằng tool `skill` (name, tùy chọn file/start).
 - Danh sách việc cần làm của skill → tool `todo`; giao việc cho subagent → tool `agent` (description + [[CONTENT]]).
@@ -60,9 +60,9 @@ These thoughts mean STOP—you're rationalizing:
 
 ## Platform Adaptation
 
-Skills were written for other agent harnesses. In copilot-cli, read their tool names like this:
+Skills were written for other agent harnesses. In m365-cli, read their tool names like this:
 
-| Skill text says | In copilot-cli use |
+| Skill text says | In m365-cli use |
 |---|---|
 | "invoke a skill" | the `skill` tool (`name`, optional `file`, `start`) |
 | a task list / checklist items | the `todo` tool (`add`, `start`, `done`, `block`, `update`, `list`, `clear`) |

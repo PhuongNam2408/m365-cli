@@ -1,4 +1,4 @@
-"""copilot-cli: a Claude-Code-like terminal agent backed by Microsoft 365 Copilot."""
+"""m365-cli: a Claude-Code-like terminal agent backed by Microsoft 365 Copilot."""
 from __future__ import annotations
 
 import argparse
@@ -79,7 +79,7 @@ def agent_options(cfg: dict) -> dict:
 
 
 def make_backend(cfg: dict, args):
-    fake = os.environ.get("COPILOT_CLI_FAKE_BACKEND")     # test-only hook: scripted replies, no browser
+    fake = os.environ.get("M365_CLI_FAKE_BACKEND")     # test-only hook: scripted replies, no browser
     if fake:
         from .backends.fake import FakeBackend
         return FakeBackend(fake)
@@ -100,7 +100,7 @@ def make_backend(cfg: dict, args):
 
 
 class UnattendedTerminalUI(TerminalUI):
-    """COPILOT_CLI_UNATTENDED=1 (job runner): confirmations are decided by the runner's guard, nobody is asked."""
+    """M365_CLI_UNATTENDED=1 (job runner): confirmations are decided by the runner's guard, nobody is asked."""
 
     def __init__(self, workspace, **kw):
         super().__init__(**kw)
@@ -144,7 +144,7 @@ def attach_docs(agent, root: str) -> bool:
 
     try:
         print(c(f"Đang lập chỉ mục tài liệu: {root}", "2"))
-        st = agent.attach_docs(root, cache_dir=str(paths.user_dir() / ".copilot-cli-cache"), progress=progress)
+        st = agent.attach_docs(root, cache_dir=str(paths.user_dir() / ".m365-cli-cache"), progress=progress)
     except (DocError, OSError) as ex:
         print(c(f"\nLỗi tài liệu: {ex}", "31"))
         return False
@@ -203,7 +203,7 @@ def pick_workspace(args) -> str:
     ask which project to open."""
     cwd = Path(args.cwd).resolve()
     app = paths.app_dir().resolve()
-    if cwd == app and (app / "copilot.exe").exists():
+    if cwd == app and (app / "m365-cli.exe").exists():
         try:
             answer = read_input("Thư mục dự án (Enter = thư mục hiện tại): ").strip().strip('"')
         except EOFError:
@@ -492,7 +492,7 @@ class SessionRepl:
         elif target.id == self.info.id:
             print("Đang ở đúng phiên này rồi.")
         elif self.live_elsewhere(target):
-            print(c(f"Phiên {target.id} đang mở ở một cửa sổ copilot-cli khác (pid {target.pid}); "
+            print(c(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}); "
                     "đóng cửa sổ đó trước rồi hãy tiếp tục.", "33"))
         else:
             self.close_session()
@@ -632,14 +632,14 @@ class SessionRepl:
                 if target is None:
                     raise ValueError(f"Không có phiên '{self.args.resume}' (gõ /sessions trong chương trình để xem).")
             if self.live_elsewhere(target):
-                raise ValueError(f"Phiên {target.id} đang mở ở một cửa sổ copilot-cli khác (pid {target.pid}).")
+                raise ValueError(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}).")
             return target
         if self.args.new or self.args.prompt:
             return None
         left = next((i for i in infos if i.id in crashed), None)
         if left is None:
             return None
-        if os.environ.get("COPILOT_CLI_UNATTENDED") == "1":     # nobody can answer: never swallow an input
+        if os.environ.get("M365_CLI_UNATTENDED") == "1":     # nobody can answer: never swallow an input
             print(c(f"Phiên trước \"{left.title or '(chưa có yêu cầu)'}\" chưa kết thúc bình thường; mở phiên mới "
                     "(dùng --resume để tiếp tục phiên đó).", "33"))
             return None
@@ -671,14 +671,14 @@ class SessionRepl:
         crashed = self.open_project(self.root)
         backend = self.backend = make_backend(self.cfg, self.args)      # after the project config: it may set the model
         self.ui = make_ui(lambda: backend.current_model, self.args.yes,
-                          os.environ.get("COPILOT_CLI_UNATTENDED") == "1", lambda: self.ws.root)
+                          os.environ.get("M365_CLI_UNATTENDED") == "1", lambda: self.ws.root)
         try:
             resume_info = self.choose_start(crashed)
         except ValueError as ex:
             print(c(str(ex), "31"))
             return 1
         self.agent = self.make_agent()
-        print(c("copilot-cli", "1;35"), c(f"· {self.ws.root} · shell {self.ws.shell}", "2"))
+        print(c("m365-cli", "1;35"), c(f"· {self.ws.root} · shell {self.ws.shell}", "2"))
         self.attach_project_docs(self.args.docs)
         previous = None if resume_info else next(iter(self.store.list_sessions(1)), None)
         t = time.time()
@@ -730,7 +730,7 @@ def main(argv=None) -> int:
     if argv and argv[0] == "eval":
         from .evals import main as eval_main
         return eval_main(argv[1:])
-    ap = argparse.ArgumentParser(prog="copilot-cli", description=__doc__)
+    ap = argparse.ArgumentParser(prog="m365-cli", description=__doc__)
     ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval"],
                     help="chat (mặc định), login (đăng nhập lần đầu) hoặc eval (chạy bộ đánh giá)")
     ap.add_argument("-C", "--workspace", "--cwd", dest="cwd", default=".",

@@ -1,5 +1,6 @@
 """Task S1: SessionStore, project memory, on_turn hook and remember tool."""
 from __future__ import annotations
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 
 import json
 import os
@@ -11,10 +12,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend
-from copilot_cli.session import SessionStore
-from copilot_cli.tools import Workspace
+from m365_cli.agent import Agent
+from m365_cli.backends.base import Backend
+from m365_cli.session import SessionStore
+from m365_cli.tools import Workspace
 
 
 class Scripted(Backend):
@@ -56,7 +57,7 @@ class StoreTest(StoreBase):
         import datetime as dt
         base = dt.datetime(2026, 12, 6, 10, 0, 0)
         stamps = [base, base, base, base + dt.timedelta(seconds=5)]
-        with mock.patch("copilot_cli.session._now", side_effect=stamps * 3):
+        with mock.patch("m365_cli.session._now", side_effect=stamps * 3):
             infos = [self.store.new_session(f"t{i}") for i in range(4)]
         ids = [i.id for i in infos]
         self.assertEqual(ids, ["20261206-100000", "20261206-100000-2", "20261206-100000-3", "20261206-100005"])
@@ -149,7 +150,7 @@ class StoreTest(StoreBase):
         self.assertEqual(self.store.load(a.id).status, "active")
 
     def test_pid_alive(self):
-        from copilot_cli.session import pid_alive
+        from m365_cli.session import pid_alive
         self.assertTrue(pid_alive(os.getpid()))
         self.assertFalse(pid_alive(0))
         self.assertFalse(pid_alive(-5))

@@ -1,4 +1,5 @@
 """Task S3: pasted blocks, @file mentions, long-message splitting."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import sys
 import tempfile
 import unittest
@@ -7,10 +8,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend
-from copilot_cli.inputs import expand_mentions, read_block, split_message
-from copilot_cli.tools import Workspace
+from m365_cli.agent import Agent
+from m365_cli.backends.base import Backend
+from m365_cli.inputs import expand_mentions, read_block, split_message
+from m365_cli.tools import Workspace
 from test_more import quiet_ui
 
 LAST = "[PHẦN %d/%d — đây là phần cuối, hãy thực hiện yêu cầu]\n"

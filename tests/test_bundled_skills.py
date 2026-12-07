@@ -1,10 +1,11 @@
 """The bundled skills under <repo>/skills (adapted from superpowers, MIT)."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import re
 import unittest
 from pathlib import Path
 
-from copilot_cli import paths
-from copilot_cli.skills import SkillLibrary, parse_skill_md
+from m365_cli import paths
+from m365_cli.skills import SkillLibrary, parse_skill_md
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
 NAMES = ["brainstorming", "executing-plans", "receiving-code-review", "requesting-code-review",
@@ -34,7 +35,7 @@ class BundledSkillsTest(unittest.TestCase):
             self.assertEqual(meta.get("name"), name)
             self.assertTrue(meta.get("description", "").strip(), name)
             self.assertLessEqual(len(body), 30000, name)
-            self.assertTrue(body.lstrip().startswith("## Dùng trong copilot-cli"), name)
+            self.assertTrue(body.lstrip().startswith("## Dùng trong m365-cli"), name)
 
     def test_no_claude_code_leftovers(self):
         for p in md_files():

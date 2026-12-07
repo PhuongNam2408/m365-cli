@@ -195,7 +195,7 @@ class EdgeBackend(Backend):
         if self._find("input", timeout=600) is None:
             raise BackendError("Hết thời gian chờ đăng nhập.")
         time.sleep(3)
-        print("Đăng nhập thành công. Từ giờ chạy: copilot.bat (trong thư mục repo).")
+        print("Đăng nhập thành công. Từ giờ chạy: m365-cli.bat (trong thư mục repo).")
 
     def _pass_account_picker(self, timeout: float = 60) -> None:
         """Get through Microsoft's sign-in pages that need no secret:
@@ -214,7 +214,7 @@ class EdgeBackend(Backend):
                 if self.page.locator("input[type=password]:visible, input[name=otc]:visible").count():
                     self.login_log.append("password/code requested")
                     self.debug_dump("login_password")
-                    raise BackendError("Microsoft yêu cầu nhập mật khẩu/mã xác thực. Hãy chạy: copilot.bat login")
+                    raise BackendError("Microsoft yêu cầu nhập mật khẩu/mã xác thực. Hãy chạy: m365-cli.bat login")
                 kmsi = self.page.locator("#idBtn_Back:visible")
                 if self.page.locator("#KmsiDescription, #KmsiCheckboxField").count() and kmsi.count():
                     kmsi.first.click(timeout=5000)          # "Stay signed in?" -> No
@@ -252,7 +252,7 @@ class EdgeBackend(Backend):
             self.debug_dump("new_chat")
             if self._on_login_page():
                 steps = "; ".join(getattr(self, "login_log", []) or []) or "không có bước nào"
-                raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: copilot.bat login")
+                raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: m365-cli.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot. Giao diện có thể đã đổi: kiểm tra selectors.json")
         self._select_configured_model()
 
@@ -383,7 +383,7 @@ class EdgeBackend(Backend):
         sel = self._find("input", timeout=30)
         if sel is None:
             if self._on_login_page():
-                raise BackendError("Phiên đăng nhập đã hết hạn. Chạy: copilot.bat login")
+                raise BackendError("Phiên đăng nhập đã hết hạn. Chạy: m365-cli.bat login")
             raise BackendError("Không tìm thấy ô nhập của Copilot (selectors.json > input).")
         self._stop_requested = False
         self._stop_clicked = False

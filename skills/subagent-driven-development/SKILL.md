@@ -3,7 +3,7 @@ name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Mỗi task của plan do một subagent mới thực hiện qua tool `agent` (description + prompt trong `[[CONTENT]]`, chạy ở tab Copilot mới, cùng workspace, không lồng được); sau mỗi task có một subagent reviewer khác. `agent` là một lần gọi, không "resume" được: vòng sửa lỗi gọi lại một implementer mới kèm brief và danh sách lỗi.
 - Mỗi task của plan là một mục `todo`; sổ ledger và các file brief/report/review nằm trong `copilot_memory/plans/<plan-stem>.sdd/` (plan-stem = tên file plan bỏ đuôi .md). Tạo thư mục bằng `run_command`.

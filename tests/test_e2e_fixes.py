@@ -1,4 +1,5 @@
 """Fixes found by the first real E2E run: error surfacing, fence handling."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import sys
 import tempfile
 import unittest
@@ -6,8 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.protocol import FORMAT_REMINDER, SYSTEM_PROMPT, _strip_fence_lines, parse_reply
-from copilot_cli.tools import Workspace
+from m365_cli.protocol import FORMAT_REMINDER, SYSTEM_PROMPT, _strip_fence_lines, parse_reply
+from m365_cli.tools import Workspace
 
 FENCE = "`" * 3
 FENCE4 = "`" * 4

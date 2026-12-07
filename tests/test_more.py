@@ -1,4 +1,5 @@
 """More offline tests: real Copilot replies, edge cases of tools, undo, UI, stats."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import io
 import os
 import sys
@@ -8,12 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent, AskStat, TurnStat
-from copilot_cli.backends.base import Backend
-from copilot_cli.main import format_stats
-from copilot_cli.protocol import decode_indent, parse_reply
-from copilot_cli.tools import ToolError, Workspace, show_indent
-from copilot_cli.ui import TerminalUI
+from m365_cli.agent import Agent, AskStat, TurnStat
+from m365_cli.backends.base import Backend
+from m365_cli.main import format_stats
+from m365_cli.protocol import decode_indent, parse_reply
+from m365_cli.tools import ToolError, Workspace, show_indent
+from m365_cli.ui import TerminalUI
 
 SHELL = "cmd" if os.name == "nt" else "bash"
 

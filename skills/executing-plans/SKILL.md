@@ -3,7 +3,7 @@ name: executing-plans
 description: Use when executing an implementation plan in the current session as the implementer yourself — your human partner chose inline execution, or no subagent tool is available
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Tự thực hiện plan trong phiên này, không giao từng task cho subagent. Mỗi task của plan là một mục `todo` (add/start/done); sổ theo dõi (ledger) nằm ở `copilot_memory/plans/<plan-stem>.sdd/progress.md` (plan-stem = tên file plan bỏ đuôi .md).
 - Các "script" của bản gốc (tạo workspace, task-start, task-done, review-package) KHÔNG có: làm bằng tay với `run_command` / `read_file` / `write_file` như mô tả trong skill. `run_command` là PowerShell 5.1: không dùng `&&`/`||`.

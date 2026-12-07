@@ -1,4 +1,6 @@
-# copilot-cli
+# m365-cli
+
+> Đổi tên: trước đây là `copilot-cli`. Gói `copilot_cli` và `copilot.bat` còn lại như lớp chuyển tiếp sang `m365_cli` / `m365-cli.bat` và sẽ bỏ.
 
 Agent dòng lệnh kiểu Claude Code (hỏi đáp, đọc code, sửa file, chạy lệnh), "bộ não" là
 **Microsoft 365 Copilot** của tài khoản công ty (mặc định model **Opus 5.5**), điều khiển qua Microsoft Edge (Playwright).
@@ -15,7 +17,7 @@ Kết quả đánh giá với Copilot thật: **8/8 task PASS**, trung bình 7.5
 cd C:\đường\dẫn\M365_Github_Copilot_CLI_DIY
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-copilot.bat login
+m365-cli.bat login
 ```
 
 - Không cần `playwright install`: tool dùng Edge có sẵn trên máy (`"browser_channel": "msedge"`).
@@ -23,11 +25,11 @@ copilot.bat login
 
 ## Sử dụng
 
-Mở terminal **trong thư mục repo** cần làm việc rồi gọi `copilot.bat` (thêm thư mục tool vào PATH cho tiện):
+Mở terminal **trong thư mục repo** cần làm việc rồi gọi `m365-cli.bat` (thêm thư mục tool vào PATH cho tiện):
 
 ```text
-D:\repos\cmcell> copilot.bat
-copilot-cli · D:\repos\cmcell · shell powershell
+D:\repos\cmcell> m365-cli.bat
+m365-cli · D:\repos\cmcell · shell powershell
 Sẵn sàng sau 6.2s · model: Opus 5.5
 
 › Đổi tên hàm gprs_init thành cell_init trong toàn bộ project
@@ -75,7 +77,7 @@ Lệnh trong phiên:
   (`a` = đồng ý luôn loại này trong phiên; `n` cho phép nhập chỉ dẫn gửi lại Copilot).
   Đọc / liệt kê / tìm kiếm thì không hỏi. Mọi đường dẫn ngoài thư mục làm việc đều bị chặn.
 
-## copilot.exe (không cần cài Python)
+## m365-cli.exe (không cần cài Python)
 
 Đóng gói một lần trên máy có Python (cần `py` launcher):
 
@@ -83,8 +85,8 @@ Lệnh trong phiên:
 packaging\build_exe.bat
 ```
 
-Script cài PyInstaller rồi build, kết quả là thư mục `dist\copilot\` với `dist\copilot\copilot.exe` (mã thoát = mã của PyInstaller).
-Copy cả thư mục `dist\copilot\` sang máy khác, thêm vào PATH rồi chạy **trong thư mục dự án**:
+Script cài PyInstaller rồi build, kết quả là thư mục `dist\m365-cli\` với `dist\m365-cli\m365-cli.exe` (mã thoát = mã của PyInstaller).
+Copy cả thư mục `dist\m365-cli\` sang máy khác, thêm vào PATH rồi chạy **trong thư mục dự án**:
 
 ```bat
 D:\repos\cmcell> copilot
@@ -93,35 +95,35 @@ D:\repos\cmcell> copilot
 - Đây chính là phiên tương tác (REPL) ở trên: mỗi thư mục dự án có `copilot_memory\` (bộ nhớ `MEMORY.md`, các phiên, plan, việc cần làm, skill riêng của dự án).
 - Lệnh trong phiên: `/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/cd`, `/yes`, `/stats`, `/exit`.
 - **Skill:** `/skills` liệt kê các skill (của dự án, của người dùng, và 11 skill đi kèm); `/<tên skill> [yêu cầu]` chạy yêu cầu theo skill đó.
-- Cấu hình dùng chung cho mọi dự án nằm ở `%LOCALAPPDATA%\CopilotCLI` (`config.json`, `edge-profile\` lưu đăng nhập, `skills\`). Nếu có `config.json` cạnh `copilot.exe` thì file đó được ưu tiên; mẫu: `config.example.json`. Cấu hình riêng của dự án: `copilot_memory\config.json`.
+- Cấu hình dùng chung cho mọi dự án nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`, hoặc thư mục trong biến môi trường `M365_HOME`): `config.json`, `edge-profile\` lưu đăng nhập, `skills\`. Nếu có `config.json` cạnh `m365-cli.exe` thì file đó được ưu tiên; mẫu: `config.example.json`. Cấu hình riêng của dự án: `copilot_memory\config.json`.
 - Lần đầu: `copilot login` để đăng nhập Edge (một lần; dùng lại cho các lần sau).
 
 ### Job tự động (daemon)
 
-`python -m copilot_cli daemon` chạy các job trong `testruns\queue\*.json`. Ngoài job agent (mặc định), có hai loại qua khóa `kind`:
+`python -m m365_cli daemon` chạy các job trong `testruns\queue\*.json`. Ngoài job agent (mặc định), có hai loại qua khóa `kind`:
 
 | `kind` | Việc làm |
 |---|---|
 | `build_exe` | chạy `packaging\build_exe.bat` (lệnh cố định, tối đa 30 phút); `result.json`: `rc`, `secs`, `exe_path`, `log_tail` |
-| `session` | chạy chương trình (`exe`, để trống = `python -m copilot_cli`) trên bản sao `workspace`, đưa `inputs` vào stdin (tự thêm `/exit`), với `COPILOT_CLI_UNATTENDED=1`: chỉ lệnh qua bộ lọc của runner mới được tự chạy. Dùng cùng cấu hình và profile Edge đã đăng nhập của daemon. Nhiều lượt chạy liên tiếp trên cùng một bản sao: `runs: [{args, inputs, timeout_min, kill_after_sec, before_run}]` |
+| `session` | chạy chương trình (`exe`, để trống = `python -m m365_cli`) trên bản sao `workspace`, đưa `inputs` vào stdin (tự thêm `/exit`), với `M365_CLI_UNATTENDED=1`: chỉ lệnh qua bộ lọc của runner mới được tự chạy. Dùng cùng cấu hình và profile Edge đã đăng nhập của daemon. Nhiều lượt chạy liên tiếp trên cùng một bản sao: `runs: [{args, inputs, timeout_min, kill_after_sec, before_run}]` |
 
 ## Tài liệu (`--docs`)
 
 ```text
-copilot.bat --docs D:\docs\tis_doc
+m365-cli.bat --docs D:\docs\tis_doc
 › Tùy chọn remove-volatile làm gì?
 ● Tra tài liệu remove-volatile option — 5 kết quả
 ● Đọc tài liệu 0:1087 — ...
 ```
 
-Thư mục được lập chỉ mục BM25 cục bộ (lần đầu vài giây, lần sau nạp từ cache `.copilot-cli-cache`). Copilot có thêm hai công cụ:
+Thư mục được lập chỉ mục BM25 cục bộ (lần đầu vài giây, lần sau nạp từ cache `.m365-cli-cache`). Copilot có thêm hai công cụ:
 `doc_search` (từ khóa, `k` ≤ 10, `path` tùy chọn; tối đa 2 kết quả mỗi file) và `doc_read` (`id`, `neighbors` ≤ 3),
 rồi trả lời kèm `(nguồn: file # mục)`. Đính kèm giữa phiên bằng `/docs add`: hướng dẫn được thêm vào tin nhắn kế tiếp.
 Có thể đặt sẵn trong `config.json`: `"docs": ["D:\\docs\\tis_doc"]`. `read_file` cũng đọc được .html/.pdf/.docx (trả văn bản đã trích).
 
 ## Cách hoạt động
 
-1. Tin nhắn đầu tiên dạy Copilot giao thức `[[TOOL tên]] ... [[END]]` (`copilot_cli/protocol.py`).
+1. Tin nhắn đầu tiên dạy Copilot giao thức `[[TOOL tên]] ... [[END]]` (`m365_cli/protocol.py`).
    Công cụ: `list_dir`, `read_file`, `search` (regex, có `context`), `write_file`, `edit_file`, `run_command`.
 2. Tool dán tin nhắn vào ô chat (sự kiện paste), bấm Gửi, chờ đến khi nút "Stop generating" biến mất
    và nút Copy của câu trả lời xuất hiện.
@@ -154,21 +156,21 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 
 ```bat
 .venv\Scripts\python -m unittest discover tests          :: 74 test
-copilot.bat eval                                         :: 8 task với Copilot thật (~3 phút)
-copilot.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
+m365-cli.bat eval                                         :: 8 task với Copilot thật (~3 phút)
+m365-cli.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
 ```
 
 - `tests/test_core.py`, `tests/test_more.py`: giao thức (kể cả câu trả lời thật của Copilot), công cụ, agent, undo, giao diện.
 - `tests/test_edge_mock.py`: backend Edge chạy trên **trang Copilot giả** (`tests/mock_copilot/`) mô phỏng đúng DOM thật:
   chọn model trong menu con, dán, chờ trả lời, code block 500 dòng, Ctrl+C, hết thời gian, đo tốc độ.
 - `tests/test_evals.py`: đảm bảo bộ chấm eval đúng (trượt với code gốc, qua với lời giải đúng, bắt lời giải sai).
-- `copilot.bat eval`: chạy 8 task thật, in bảng PASS/FAIL + thời gian, lưu `evals_results\*.json`.
+- `m365-cli.bat eval`: chạy 8 task thật, in bảng PASS/FAIL + thời gian, lưu `evals_results\*.json`.
 
 ## Khi có lỗi
 
 - *"Không tìm thấy ô nhập"*: giao diện đổi hoặc giao diện tiếng Việt → mở Edge (F12) và sửa `selectors.json`.
 - *"Không chọn được model"*: thông báo kèm danh sách model có sẵn; dùng đúng tên đó (`/model GPT-6`).
-- *"Phiên đăng nhập đã hết hạn"*: chạy lại `copilot.bat login`.
+- *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli.bat login`.
 - *"Không mở được trình duyệt"*: đóng cửa sổ Edge mà tool đã mở trước đó (một profile chỉ mở được một lần).
 - Copilot không theo định dạng: tool tự nhắc lại tối đa 2 lần; nếu vẫn lỗi, gõ `/new`.
 

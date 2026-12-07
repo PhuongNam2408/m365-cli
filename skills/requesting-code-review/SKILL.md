@@ -3,7 +3,7 @@ name: requesting-code-review
 description: Use when completing tasks, implementing major features, or before merging to verify work meets requirements
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Để nhờ review: gọi tool `agent` (description ngắn + prompt trong `[[CONTENT]]`); subagent chạy ở tab Copilot mới, cùng workspace, không lồng được, và trả về câu trả lời cuối cùng.
 - Đọc mẫu prompt bằng `skill` (name: requesting-code-review, file: code-reviewer.md) rồi điền các placeholder.

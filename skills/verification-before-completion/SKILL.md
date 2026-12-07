@@ -3,7 +3,7 @@ name: verification-before-completion
 description: Use when about to claim work is complete, fixed, or passing, before committing or creating PRs - requires running verification commands and confirming output before making any success claims; evidence before assertions always
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Trước khi nói "xong/đã sửa/test pass", phải chạy lệnh kiểm chứng bằng `run_command` (PowerShell 5.1, không dùng `&&`/`||`) và đọc kết quả đầy đủ trong CHÍNH lượt đó.
 - Báo cáo của subagent (tool `agent`) chỉ là lời khai: kiểm tra lại bằng `read_file` hoặc chạy lại test, không tin nguyên văn.

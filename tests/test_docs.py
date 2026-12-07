@@ -1,4 +1,5 @@
-"""Tests for copilot_cli.docs: extraction, chunking, BM25 index, cache, library."""
+"""Tests for m365_cli.docs: extraction, chunking, BM25 index, cache, library."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import os
 import sys
 import tempfile
@@ -10,8 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli import docs
-from copilot_cli.docs import DocError, DocIndex, DocLibrary, extract_sections
+from m365_cli import docs
+from m365_cli.docs import DocError, DocIndex, DocLibrary, extract_sections
 
 REAL = Path("/home/claude/data/tis_doc_2025_04")
 

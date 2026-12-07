@@ -3,7 +3,7 @@ name: brainstorming
 description: "You MUST use this before any creative work - creating features, building components, adding functionality, modifying behavior, or planning anything new, in software or out of it (a talk, a business, a renovation)."
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Brainstorming là bước TRƯỚC khi viết code: hỏi từng câu một, trình bày các cách làm, rồi viết tài liệu thiết kế vào `copilot_memory/specs/YYYY-MM-DD-<chủ đề>-design.md` bằng `write_file`. Chỉ khi người dùng duyệt mới chuyển sang skill writing-plans.
 - Không có "visual companion" (trình duyệt mockup): minh họa bằng sơ đồ chữ/bảng, hoặc tạo file HTML tạm cho người dùng tự mở.

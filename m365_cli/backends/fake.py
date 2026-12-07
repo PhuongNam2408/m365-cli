@@ -1,5 +1,5 @@
 """Scripted backend for tests only: replays replies from a JSON file. Selected solely by the environment
-variable COPILOT_CLI_FAKE_BACKEND=<file>; the file is {"replies": ["text", {"sleep": 2, "text": "late"}, ...]}.
+variable M365_CLI_FAKE_BACKEND=<file>; the file is {"replies": ["text", {"sleep": 2, "text": "late"}, ...]}.
 When the replies run out the last one is repeated."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 """Task S2: the session REPL (default command), resume, handoff on exit, paths, environment facts."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import io
 import json
 import os
@@ -12,13 +13,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli import main as cli_main
-from copilot_cli import paths, runner
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import Backend
-from copilot_cli.session import SessionStore
-from copilot_cli.tools import Workspace
-from copilot_cli.ui import TerminalUI
+from m365_cli import main as cli_main
+from m365_cli import paths, runner
+from m365_cli.agent import Agent
+from m365_cli.backends.base import Backend
+from m365_cli.session import SessionStore
+from m365_cli.tools import Workspace
+from m365_cli.ui import TerminalUI
 
 URL = "https://copilot.cloud.microsoft/chat/conversation/e5862229-b0ab-4374-a1a3-8b8563c51e9b?es=SSR"
 
@@ -407,12 +408,12 @@ class CommandsTest(ReplBase):
         docs.mkdir()
         (docs / "a.md").write_text("# A\nnội dung\n", encoding="utf-8")
         self.run_cli([], FakeBackend(), ["--docs", str(docs)])
-        self.assertTrue((self.root / "user" / ".copilot-cli-cache").exists())
+        self.assertTrue((self.root / "user" / ".m365-cli-cache").exists())
 
     def test_double_click_asks_for_project_folder(self):
         app = self.root / "install"
         app.mkdir()
-        (app / "copilot.exe").write_text("x")
+        (app / "m365-cli.exe").write_text("x")
         proj = self.root / "du-an"
         proj.mkdir()
         with mock.patch.object(paths, "app_dir", lambda: app):
@@ -424,7 +425,7 @@ class CommandsTest(ReplBase):
     def test_double_click_enter_keeps_current_folder(self):
         app = self.root / "install"
         app.mkdir()
-        (app / "copilot.exe").write_text("x")
+        (app / "m365-cli.exe").write_text("x")
         with mock.patch.object(paths, "app_dir", lambda: app):
             self.run_cli(["", "q"], FakeBackend(["ok"]), work=app)
         self.assertEqual(len(self.sessions(app)), 1)
@@ -434,7 +435,7 @@ class PathsTest(unittest.TestCase):
     def test_frozen_paths(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d).resolve()
-            exe = d / "bin" / "copilot.exe"
+            exe = d / "bin" / "m365-cli.exe"
             with mock.patch.object(sys, "frozen", True, create=True), \
                     mock.patch.object(sys, "_MEIPASS", str(d / "_internal"), create=True), \
                     mock.patch.object(sys, "executable", str(exe)):
@@ -443,10 +444,10 @@ class PathsTest(unittest.TestCase):
         self.assertEqual(paths.app_dir(), Path(__file__).resolve().parents[1])
         self.assertEqual(paths.resource_dir(), paths.app_dir())
 
-    def test_user_dir_uses_localappdata_and_is_created(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"LOCALAPPDATA": d}):
+    def test_user_dir_uses_m365_home_and_is_created(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"M365_HOME": str(Path(d) / "h")}):
             u = paths.user_dir()
-            self.assertEqual(u, Path(d) / "CopilotCLI")
+            self.assertEqual(u, Path(d) / "h")
             self.assertTrue(u.is_dir())
 
     def test_profile_dir_compat(self):

@@ -11,7 +11,7 @@ from pathlib import Path
 README_TEXT = """\
 # copilot_memory
 
-Thư mục này do copilot-cli tự tạo cho dự án.
+Thư mục này do m365-cli tự tạo cho dự án.
 
 - `MEMORY.md`: bộ nhớ dự án (mỗi dòng một ý; /remember, /memory, /forget). Nên commit.
 - `config.json`: cấu hình riêng dự án (tùy chọn, vd docs, read_roots, model).
@@ -170,7 +170,7 @@ class SessionStore:
         for info in self.list_sessions(limit=10 ** 9):
             if info.status == ACTIVE:
                 if info.pid and info.pid != os.getpid() and pid_alive(info.pid):
-                    continue          # still open in another copilot-cli process
+                    continue          # still open in another m365-cli process
                 info.status = CRASHED
                 self.save(info)
                 crashed.append(info.id)

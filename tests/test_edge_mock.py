@@ -1,9 +1,10 @@
 """End-to-end tests of the Edge backend against a local mock of the Copilot page.
 
 Run with a Chromium-based browser available to Playwright. By default the system Edge
-(channel "msedge") is used; set COPILOT_CLI_TEST_CHANNEL=chrome or =chromium to change it.
+(channel "msedge") is used; set M365_CLI_TEST_CHANNEL=chrome or =chromium to change it.
 These tests are skipped when Playwright is not installed.
 """
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import functools
 import http.server
 import json
@@ -25,12 +26,12 @@ try:
 except ImportError:
     HAVE_PW = False
 
-from copilot_cli.agent import Agent
-from copilot_cli.backends.base import BackendError, ModelLimitError
-from copilot_cli.tools import Workspace
+from m365_cli.agent import Agent
+from m365_cli.backends.base import BackendError, ModelLimitError
+from m365_cli.tools import Workspace
 
 MOCK_DIR = Path(__file__).parent / "mock_copilot"
-CHANNEL = os.environ.get("COPILOT_CLI_TEST_CHANNEL", "msedge")
+CHANNEL = os.environ.get("M365_CLI_TEST_CHANNEL", "msedge")
 
 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
@@ -68,7 +69,7 @@ class EdgeMockTests(unittest.TestCase):
     def backend(self, mock: str = "{}", model: str = "", timeout: int = 30, fallback_models=None, pre: str = "", verify: float = 10.0,
                 debug_dir=None):
         """mock: JS object literal merged into window.MOCK (may contain a brain function)."""
-        from copilot_cli.backends.edge import EdgeBackend
+        from m365_cli.backends.edge import EdgeBackend
         b = EdgeBackend(url=self.url, profile_dir=str(Path(self.tmp.name) / f"profile{len(self.backends)}"),
                         headless=True, selectors_path=str(ROOT / "selectors.json"),
                         reply_timeout=timeout, model=model, channel=CHANNEL, fallback_models=fallback_models, send_verify_secs=verify)
@@ -501,7 +502,7 @@ class EdgeMockTests(unittest.TestCase):
         self.assertIn("Opus 5.5", self.mock(b, "document.getElementById('modelBtn').textContent"))
 
     def test_conversation_id_forms(self):
-        from copilot_cli.backends.edge import conversation_id
+        from m365_cli.backends.edge import conversation_id
         self.assertEqual(conversation_id("http://x/index.html?conv=abc123&y=1"), "abc123")
         self.assertEqual(
             conversation_id("https://copilot.cloud.microsoft/chat/conversation/e5862229-b0ab-4374-a1a3-8b8563c51e9b"

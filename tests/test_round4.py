@@ -1,4 +1,5 @@
 """Round 4 E2E fixes: mangled replies, guard usability, environment facts, read-only reference roots."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import json
 import os
 import sys
@@ -8,11 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli import runner
-from copilot_cli.agent import Agent
-from copilot_cli.protocol import (FORMAT_REMINDER, MANGLED_REMINDER, SYSTEM_PROMPT, looks_mangled, parse_reply)
-from copilot_cli.runner import GUARD_HINT, UnattendedUI, check_command
-from copilot_cli.tools import ToolError, Workspace
+from m365_cli import runner
+from m365_cli.agent import Agent
+from m365_cli.protocol import (FORMAT_REMINDER, MANGLED_REMINDER, SYSTEM_PROMPT, looks_mangled, parse_reply)
+from m365_cli.runner import GUARD_HINT, UnattendedUI, check_command
+from m365_cli.tools import ToolError, Workspace
 
 F3 = "`" * 3
 
@@ -223,7 +224,7 @@ class RunJobEnv(unittest.TestCase):
             jf.write_text(json.dumps({"id": "j", "workspace": str(src), "requests": ["đọc"]}), encoding="utf-8")
             be = Scripted(["[[TOOL read_file]]\npath: " + str(zb / "f.h") + "\n[[END]]", "Xong."])
             old_runs, runner.RUNS = runner.RUNS, tmp / "runs"
-            import copilot_cli.main as main_mod
+            import m365_cli.main as main_mod
             old_mb, main_mod.make_backend = main_mod.make_backend, (lambda cfg, args: be)
             old_env = os.environ.get("ZEPHYR_BASE")
             os.environ["ZEPHYR_BASE"] = str(zb)

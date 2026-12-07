@@ -2,5 +2,5 @@ __pycache__/
 .venv/
 .edge-profile/
 evals_results/
-.copilot-cli-cache/
+.m365-cli-cache/
 .superpowers/

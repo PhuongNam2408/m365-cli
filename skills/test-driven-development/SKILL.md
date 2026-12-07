@@ -3,7 +3,7 @@ name: test-driven-development
 description: Use when implementing any feature or bugfix, before writing implementation code
 ---
 
-## Dùng trong copilot-cli
+## Dùng trong m365-cli
 
 - Viết test trước bằng `write_file`/`edit_file`, chạy bằng `run_command` (PowerShell 5.1: không dùng `&&`/`||`), xem nó THẤT BẠI (RED) rồi mới viết code (GREEN).
 - Chu kỳ RED-GREEN-REFACTOR nên được theo dõi bằng `todo` (mỗi hành vi một mục).

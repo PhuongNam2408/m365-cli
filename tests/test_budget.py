@@ -1,4 +1,5 @@
 """Line-boundary budgets (read_file, fit_results) and atomic multi-edit."""
+import _isolate  # noqa: F401  (M365_HOME -> temp dir)
 import sys
 import tempfile
 import unittest
@@ -6,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from copilot_cli.agent import Agent, fit_results
-from copilot_cli.protocol import format_result, parse_reply
-from copilot_cli.tools import ToolError, Workspace
+from m365_cli.agent import Agent, fit_results
+from m365_cli.protocol import format_result, parse_reply
+from m365_cli.tools import ToolError, Workspace
 from test_more import ScriptedBackend, quiet_ui
 
 
@@ -123,7 +124,7 @@ if __name__ == "__main__":
 
 
 import random
-from copilot_cli.protocol import parse_reply as _parse
+from m365_cli.protocol import parse_reply as _parse
 
 
 def _check(tc, results, limit):

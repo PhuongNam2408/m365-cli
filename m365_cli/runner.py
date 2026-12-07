@@ -1,7 +1,7 @@
 """Chạy test tự động, không cần người ngồi trước máy.
 
-    copilot.bat daemon          # theo dõi testruns/queue/*.json, chạy lần lượt từng job
-    copilot.bat job <file.json> # chạy 1 job (daemon gọi lệnh này trong tiến trình con)
+    m365-cli.bat daemon          # theo dõi testruns/queue/*.json, chạy lần lượt từng job
+    m365-cli.bat job <file.json> # chạy 1 job (daemon gọi lệnh này trong tiến trình con)
 
 Mỗi job chạy trên BẢN SAO của workspace (testruns/<id>/ws), tự đồng ý thay đổi file trong bản sao,
 nhưng lệnh shell chỉ được chạy nếu nằm trong danh sách cho phép (build/test/đọc). Kết quả:
@@ -28,7 +28,7 @@ from . import paths  # noqa: E402
 
 APP_DIR = paths.app_dir()
 RUNS = APP_DIR / "testruns"
-DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".copilot-cli-cache"]
+DEFAULT_EXCLUDE = ["Debug", "output", "build", ".git", ".vs", "__pycache__", ".m365-cli-cache"]
 
 # --------------------------------------------------------------------------- command guard
 ALLOWED = {
@@ -299,7 +299,7 @@ def blocked_message(why: str) -> str:
 
 
 def unattended_decision(kind: str, workspace: Path, detail: str) -> tuple:
-    """(approved, message): the job runner's confirm logic, shared with sessions run under COPILOT_CLI_UNATTENDED=1."""
+    """(approved, message): the job runner's confirm logic, shared with sessions run under M365_CLI_UNATTENDED=1."""
     why = guard_reason(kind, workspace, detail)
     return (False, blocked_message(why)) if why else (True, "")
 
@@ -482,7 +482,7 @@ def _run_agent_job(job: dict) -> int:
                       **agent_options(cfg))
         for d in job.get("docs", []):
             p = Path(d) if Path(d).is_absolute() else APP_DIR / d
-            st = agent.attach_docs(str(p), cache_dir=str(APP_DIR / ".copilot-cli-cache"))
+            st = agent.attach_docs(str(p), cache_dir=str(APP_DIR / ".m365-cli-cache"))
             ui.status(f"docs {st.name}: {st.files} file, {st.chunks} chunk, {len(st.skipped)} bỏ qua")
         backend.start()
         agent.new_chat()
@@ -622,7 +622,7 @@ def _run_build_job(job: dict) -> int:
     jid, out = _start_out(job)
     t0 = time.time()
     result = {"id": jid, "kind": "build_exe", "started": time.strftime("%Y-%m-%d %H:%M:%S"), "error": None}
-    exe = APP_DIR / "dist" / "copilot" / "copilot.exe"
+    exe = APP_DIR / "dist" / "m365-cli" / "m365-cli.exe"
     log_path = out / "build.log"
     rc = None
     try:
@@ -641,8 +641,8 @@ def _run_build_job(job: dict) -> int:
 
 
 def _run_session_job(job: dict) -> int:
-    """kind "session": drive the interactive program (python -m copilot_cli, or `exe`) on a copy of the workspace,
-    one or more runs in a row; inputs go to its stdin. Runs under COPILOT_CLI_UNATTENDED=1 with the daemon's
+    """kind "session": drive the interactive program (python -m m365_cli, or `exe`) on a copy of the workspace,
+    one or more runs in a row; inputs go to its stdin. Runs under M365_CLI_UNATTENDED=1 with the daemon's
     config and Edge profile (session_config.json), so the profile that is already signed in is reused."""
     from .main import load_config
     jid, out = _start_out(job)
@@ -659,7 +659,7 @@ def _run_session_job(job: dict) -> int:
         cfg_file = out / "session_config.json"
         cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         env, _dirs, _found = tool_env()
-        env.update(COPILOT_CLI_UNATTENDED="1", PYTHONUTF8="1")
+        env.update(M365_CLI_UNATTENDED="1", PYTHONUTF8="1")
         exe = resolve_session_exe(job.get("exe"))
         if not exe:
             env["PYTHONPATH"] = str(APP_DIR)
@@ -671,7 +671,7 @@ def _run_session_job(job: dict) -> int:
                 inputs.append("/exit")
             args = ["--config", str(cfg_file)] + (["--yes"] if job.get("env_yes") else []) + [str(a) for a in run.get("args", [])]
             apply_before_run(ws_dir, run.get("before_run"))
-            cmd = ([exe] if exe else [sys.executable, "-m", "copilot_cli"]) + args
+            cmd = ([exe] if exe else [sys.executable, "-m", "m365_cli"]) + args
             timeout = float(run.get("timeout_min", job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN))) * 60
             log_path = out / f"session_stdout_{n}.txt"
             t = time.time()
@@ -813,7 +813,7 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
 
 
 def resolve_session_exe(exe) -> str:
-    """"" -> "" (python -m copilot_cli). Otherwise the path of a copilot.exe inside the app dir, else ValueError."""
+    """"" -> "" (python -m m365_cli). Otherwise the path of a m365-cli.exe inside the app dir, else ValueError."""
     if exe in (None, ""):
         return ""
     if not isinstance(exe, str):
@@ -825,8 +825,8 @@ def resolve_session_exe(exe) -> str:
         app = APP_DIR.resolve()
     except (OSError, ValueError) as ex:
         raise ValueError(f"exe không hợp lệ ({exe!r}): {ex}")
-    if p.name.lower() != "copilot.exe" or not (p == app or app in p.parents):
-        raise ValueError(f"exe chỉ được là copilot.exe nằm trong thư mục chương trình ({app}); nhận được {exe!r}")
+    if p.name.lower() != "m365-cli.exe" or not (p == app or app in p.parents):
+        raise ValueError(f"exe chỉ được là m365-cli.exe nằm trong thư mục chương trình ({app}); nhận được {exe!r}")
     return str(p)
 
 
@@ -900,7 +900,7 @@ def _reject_job(jf: Path, job, why: str) -> None:
 def daemon(poll_secs: float = 5.0) -> int:
     start_time = time.time()
     try:
-        last_reload = float(os.environ.get("COPILOT_CLI_RELOADED", "")) or None
+        last_reload = float(os.environ.get("M365_CLI_RELOADED", "")) or None
     except ValueError:
         last_reload = None
     for d in ("queue", "running", "done"):
@@ -911,7 +911,7 @@ def daemon(poll_secs: float = 5.0) -> int:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "cmake", "ninja"], check=False)
         env, dirs, found = tool_env()
     tools = {"found": found, "dirs": dirs}
-    print(f"copilot-cli daemon · theo dõi {RUNS / 'queue'} · tạo file {RUNS / 'STOP'} để dừng")
+    print(f"m365-cli daemon · theo dõi {RUNS / 'queue'} · tạo file {RUNS / 'STOP'} để dừng")
     for k, v in found.items():
         print(f"  {k:<20} {v or '(không có)'}")
     _heartbeat("idle", tools=tools)
@@ -930,8 +930,8 @@ def daemon(poll_secs: float = 5.0) -> int:
             except OSError:
                 pass
             sys.stdout.flush()
-            os.environ["COPILOT_CLI_RELOADED"] = str(time.time())
-            os.execv(sys.executable, [sys.executable, "-m", "copilot_cli", "daemon"])
+            os.environ["M365_CLI_RELOADED"] = str(time.time())
+            os.execv(sys.executable, [sys.executable, "-m", "m365_cli", "daemon"])
         if not jobs:
             _heartbeat("idle", tools=tools)
             time.sleep(poll_secs)
@@ -956,7 +956,7 @@ def daemon(poll_secs: float = 5.0) -> int:
         log_dir = RUNS / "_console"
         log_dir.mkdir(exist_ok=True)
         with open(log_dir / f"{jid}.log", "w", encoding="utf-8") as log:
-            rc = run_job_process([sys.executable, "-m", "copilot_cli", "job", str(running)], jid, timeout, log,
+            rc = run_job_process([sys.executable, "-m", "m365_cli", "job", str(running)], jid, timeout, log,
                                  cwd=APP_DIR, env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),
                                  poll=poll_secs)
         print(time.strftime("%H:%M:%S"), "■", jid, "rc =", rc)
