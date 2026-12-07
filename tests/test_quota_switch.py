@@ -13,7 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli.agent import Agent, NullUI
-from m365_cli.backends.base import Backend, ModelLimitError
+from m365_cli.backends.base import Backend, ChatLeftError, ModelLimitError
+from m365_cli.backends.edge import EdgeBackend
 from m365_cli.backends.fake import FakeBackend
 from m365_cli.tools import Workspace
 
@@ -44,6 +45,8 @@ class Stub(Backend):
 
     def switch_model_in_chat(self):
         self.switch_calls += 1
+        if self.switch == "LEFT":
+            raise ChatLeftError("page left the conversation")
         return self.switch
 
     def use_next_model(self):
@@ -108,6 +111,19 @@ class QuotaSwitchTest(unittest.TestCase):
         self.assertIsNone(Backend().switch_model_in_chat())
         self.assertIs(FakeBackend.switch_model_in_chat, Backend.switch_model_in_chat)   # keeps today's behaviour
 
+    def test_left_conversation_goes_to_new_chat_path(self):
+        for auto in (False, True):
+            err = ModelLimitError("Model đã hết lượt: x")
+            err.auto_switched = auto
+            be = Stub([err, "xong"], switch="LEFT")
+            a = self.agent(be)
+            self.assertEqual(a.ask("làm việc A"), "xong", auto)
+            self.assertEqual(be.next_calls, 1, auto)
+            self.assertEqual(be.chats, 1, auto)
+            self.assertIn("tự động", be.sent[1], auto)
+            self.assertNotEqual(be.current_model, "Auto", auto)
+            self.assertFalse(any("giữ nguyên ngữ cảnh" in s for s in self.ui.lines), self.ui.lines)
+
     def test_switch_cap(self):
         be = Stub([ModelLimitError("x")] * 10, switch="Sonnet 5.5")
         a = self.agent(be)
@@ -123,6 +139,56 @@ class QuotaSwitchTest(unittest.TestCase):
         self.assertEqual(a.ask("dài"), "xong")
         self.assertEqual(be.sent, ["P1", "P2", "P2", "P3"])
         self.assertEqual(be.chats, 0)
+
+
+URL0 = "https://m365.cloud.microsoft/chat"
+URL1 = "https://m365.cloud.microsoft/chat/conversation/aaaa1111-2222-3333-4444-555566667777"
+URL2 = "https://m365.cloud.microsoft/chat/conversation/bbbb1111-2222-3333-4444-555566667777"
+
+
+class FakePage:
+    """url changes to `after` on the first evaluate() (the model pick)."""
+    def __init__(self, url, after):
+        self.url = url
+        self.after = after
+        self.picked = []
+
+    def evaluate(self, js, name=None):
+        self.picked.append(name)
+        self.url = self.after
+        return {"ok": True, "model": name}
+
+
+class EdgeSwitchTest(unittest.TestCase):
+    def edge(self, url, after, chain=("Opus 5.5", "Sonnet 5.5")):
+        b = EdgeBackend(url="x", profile_dir="x", headless=True, selectors_path="x", _sel={},
+                        model=chain[0], fallback_models=list(chain[1:]))
+        b.page = FakePage(url, after)
+        b.current_model = chain[0]
+        return b
+
+    def test_left_conversation_restores_state(self):
+        b = self.edge(URL1, URL2)
+        with self.assertRaises(ChatLeftError):
+            b.switch_model_in_chat()
+        self.assertEqual((b.model, b._chain_pos, b.current_model), ("Opus 5.5", 0, "Opus 5.5"))
+        self.assertEqual(b.use_next_model(), "Sonnet 5.5")      # the new-chat path can still walk the chain
+
+    def test_id_disappearing_is_left(self):
+        b = self.edge(URL1, URL0)
+        with self.assertRaises(ChatLeftError):
+            b.switch_model_in_chat()
+
+    def test_no_id_to_id_is_same_chat(self):
+        b = self.edge(URL0, URL1)
+        self.assertEqual(b.switch_model_in_chat(), "Sonnet 5.5")
+        self.assertEqual(b._chain_pos, 1)
+
+    def test_last_in_chain_left_does_not_exhaust(self):
+        b = self.edge(URL1, URL2, chain=("Opus 5.5", "Sonnet 5.5"))
+        with self.assertRaises(ChatLeftError):
+            b.switch_model_in_chat()
+        self.assertEqual(b.use_next_model(), "Sonnet 5.5")      # still usable by the new-chat path
 
 
 if __name__ == "__main__":

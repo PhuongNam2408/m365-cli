@@ -15,6 +15,10 @@ class ModelLimitError(BackendError):
     auto_switched: bool = False
 
 
+class ChatLeftError(BackendError):
+    """switch_model_in_chat() found that the page left the conversation; the backend state is as before the call."""
+
+
 @dataclass
 class Progress:
     stage: str        # "waiting" (no reply yet) | "reasoning" (still working, a note at most once a minute) | "writing" (reply growing) | "copying"
@@ -58,7 +62,8 @@ class Backend:
 
     def switch_model_in_chat(self):
         """Pick the next fallback model on the CURRENT page, keeping the conversation (never opens a new chat).
-        Returns the model now active, or None when that is not possible."""
+        Returns the model now active, or None when no model could be selected. Raises ChatLeftError when the
+        page left the conversation (the backend state is then restored)."""
         return None
 
     def spawn_child(self) -> "Backend":

@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import page_js as js
-from .base import Backend, BackendError, ModelLimitError, Progress
+from .base import Backend, BackendError, ChatLeftError, ModelLimitError, Progress
 
 # keep the page running at full speed even when the window is minimised or covered
 BROWSER_ARGS = [
@@ -341,11 +341,14 @@ class EdgeBackend(Backend):
 
     def switch_model_in_chat(self):
         """Try the chain models after the current position with set_model on the current page (no new chat).
-        Returns the model now active; None when none could be selected or the page left the conversation."""
+        Returns the model now active; None when none could be selected. Raises ChatLeftError (state restored)
+        when the page left the conversation: a different conversation id, or the id disappeared. A chat whose
+        URL had no id yet and now has one is the same chat."""
         try:
-            url = self.page.url
+            cid = conversation_id(self.page.url)
         except Exception:  # noqa: BLE001
             return None
+        saved = (self.model, self._chain_pos, self.current_model)
         for pos in range(self._chain_pos + 1, len(self._chain)):
             try:
                 active = self.set_model(self._chain[pos])
@@ -354,10 +357,16 @@ class EdgeBackend(Backend):
             except Exception:  # noqa: BLE001 - page re-rendering
                 return None
             try:
-                same = self.page.url == url
+                now = conversation_id(self.page.url)
+                same = now == cid or not cid
+                if cid and not now:
+                    same = False
             except Exception:  # noqa: BLE001
                 same = False
-            return active if same else None
+            if not same:
+                self.model, self._chain_pos, self.current_model = saved
+                raise ChatLeftError("Trang đã rời khỏi cuộc chat sau khi chọn model.")
+            return active
         return None
 
     def set_model(self, name: str) -> str:

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from .backends.base import Backend, BackendError, ModelLimitError
+from .backends.base import Backend, BackendError, ChatLeftError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
 from .protocol import (AGENT_PROMPT, STORE_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
@@ -437,12 +437,16 @@ class Agent:
                     if switches >= 3:
                         raise
                     switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it
-                    same = switch() if switch else None
+                    left = False
+                    try:
+                        same = switch() if switch else None
+                    except ChatLeftError:       # the page left the conversation (state restored): new-chat path
+                        same, left = None, True
                     if same:
                         switches += 1
                         self.ui.status(f"{ex}. Chuyển sang {same} ngay trong cuộc chat này (giữ nguyên ngữ cảnh)…")
                         continue        # re-send what got the notice, same chat; no step used
-                    if getattr(ex, "auto_switched", False):
+                    if getattr(ex, "auto_switched", False) and not left:
                         switches += 1
                         self.backend.current_model = "Auto"
                         self.ui.status(f"{ex}. Copilot đã tự chuyển cuộc chat này sang Auto; "
