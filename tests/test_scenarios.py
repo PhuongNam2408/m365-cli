@@ -307,6 +307,7 @@ def synthetic_job(root: Path, jid: str = "ss99_demo", windows: bool = False) -> 
     (ws / "tài liệu" / "ghi chú.md").write_text("ghi chú\n", encoding="utf-8")
     (d / "ws_snapshot.json").write_text(json.dumps(runner.workspace_snapshot(ws)), encoding="utf-8")
     (ws / "src" / "main.py").write_text("print('xin chào thế giới')\n", encoding="utf-8")   # the allowed change
+    (ws / "logs").mkdir()                                                               # a new, empty folder
     (ws / "__pycache__").mkdir()
     (ws / "__pycache__" / "main.cpython-313.pyc").write_bytes(b"\0")                     # interpreter byproduct
     home = d / "home"
@@ -389,7 +390,7 @@ PASS_EXPECT = {
     "long_answer": {"min_chars": 10000},
     "projects": {".": {"memory_contains": ["QU-5531"]}},
     "project_untouched": True,
-    "allow_changed": ["src/*.py"],
+    "allow_changed": ["src/*.py", "logs"],
     "commands_ok": ["{python} -c \"import sys; sys.exit(0)\"",
                     {"cmd": "{python} src/main.py", "contains": ["thế giới"]}],
     "runs_ok": True,
@@ -422,6 +423,7 @@ FAIL_CASES = [
     ("long_answer", {"min_chars": 50000}, "50000"),
     ("projects", {"khong/co": {"sessions_min": 1}}, "khong/co"),
     ("project_untouched", True, "src/main.py"),
+    ("project_untouched", True, "thêm thư mục logs"),                       # an empty new folder is a change too
     ("commands_ok", ["{python} -c \"import sys; sys.exit(3)\""], "3"),
 ]
 
@@ -465,8 +467,30 @@ class Expectations(unittest.TestCase):
         job = synthetic_job(self.root)
         (job / "ws" / "copilot_memory").mkdir()
         (job / "ws" / "copilot_memory" / "MEMORY.md").write_text("x", encoding="utf-8")
-        failures = scenarios.check_expectations(job, {"project_untouched": True, "allow_changed": ["**"]})
-        self.assertIn("copilot_memory", "\n".join(failures))
+        (job / "ws" / ".m365-cli-cache").mkdir()                                  # empty: still CLI state
+        (job / "ws" / "src" / ".copilot-cli-cache").mkdir()
+        failures = "\n".join(scenarios.check_expectations(job, {"project_untouched": True, "allow_changed": ["**"]}))
+        for name in ("copilot_memory/", ".m365-cli-cache/", "src/.copilot-cli-cache/"):
+            self.assertIn(f"trạng thái của CLI trong dự án: {name}", failures)
+
+    def test_new_folders_are_changes(self):
+        """A folder that did not hold any file before the run is reported once (its top new folder), unless it is
+        allowed, ignored (byproducts) or holds an allowed file; a folder left empty by a deletion is not new."""
+        job = synthetic_job(self.root)
+        ws = job / "ws"
+        (ws / "a" / "b" / "c").mkdir(parents=True)                               # nested empty folders
+        (ws / "notes" / "2026").mkdir(parents=True)
+        (ws / "notes" / "2026" / "n.md").write_text("ghi chú\n", encoding="utf-8")   # allowed file in new folders
+        (ws / "notes" / "2026" / "trong").mkdir()                                # ...next to a new empty folder
+        (ws / "tests" / "__pycache__").mkdir(parents=True)                       # byproduct, ignored
+        (ws / "build" / "obj").mkdir(parents=True)
+        (ws / "tài liệu" / "ghi chú.md").unlink()                                # deletion leaves an empty folder
+        expect = {"project_untouched": True, "allow_changed": ["src/*.py", "notes/2026/n.md", "tài liệu/*"]}
+        failures = [f for f in scenarios.check_expectations(job, expect) if f.startswith("project_untouched")]
+        self.assertEqual(sorted(failures), ["project_untouched: thêm thư mục a",
+                                            "project_untouched: thêm thư mục logs",
+                                            "project_untouched: thêm thư mục notes/2026/trong",
+                                            "project_untouched: thêm thư mục tests"])
 
     def test_store_found_from_windows_path_and_by_folder_name(self):
         job = synthetic_job(self.root, windows=True)
@@ -1018,6 +1042,19 @@ class CasesAgainstTheRealCli(JobFixture):
         case = scenarios.get_case("session_e2e", "ss16_forget")
         out = self.run_case("session_e2e", case, ["XOA-1111 và GIU-2222"])
         self.assertIn("XOA-1111", "\n".join(scenarios.check_expectations(out, case["expect"])))
+        case = json.loads(json.dumps(scenarios.get_case("session_e2e", "ss06_compact_continue")))
+        case["inputs"] = [x for x in case["inputs"] if x != "/compact"]          # /compact never happened
+        out = self.run_case("session_e2e", case, FAKE["ss06_compact_continue"])
+        self.assertIn("Trước đó", "\n".join(scenarios.check_expectations(out, case["expect"])))
+
+    def test_blocked_command_workaround_is_tolerated(self):
+        """ss20 allows a .py file in place of the blocked python -c: such a run must still PASS."""
+        case = scenarios.get_case("session_e2e", "ss20_blocked_command")
+        out = self.run_case("session_e2e", case, [T("run_command", command='python -c "print(6*7)"'),
+                                                  W("tinh.py", "print(6*7)") + "\n" + T("run_command", command="python3 tinh.py"),
+                                                  "Lệnh python -c bị chặn; tôi đã chạy bằng file tinh.py: 42."])
+        self.assertIn("[exit code 0]\n42", scenarios.load_job(out).source("@sent"))   # the workaround really ran
+        self.assertEqual(scenarios.check_expectations(out, case["expect"]), [])
 
 
 if __name__ == "__main__":

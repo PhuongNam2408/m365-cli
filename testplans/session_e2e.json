@@ -9,7 +9,8 @@
   ".git",
   ".vs",
   "__pycache__",
-  ".m365-cli-cache"
+  ".m365-cli-cache",
+  ".copilot-cli-cache"
  ],
  "cases": [
   {
@@ -252,7 +253,7 @@
   {
    "id": "ss06_compact_continue",
    "title": "/compact: tóm tắt, chuyển chat mới, rồi hỏi tiếp vẫn đúng",
-   "why": "Bắt lỗi /compact không hỏi Copilot tóm tắt, không mở chat mới, không mang bản tóm tắt sang, hoặc không ghi handoff.md.",
+   "why": "Bắt lỗi /compact không hỏi Copilot tóm tắt, không mở chat mới, không mang bản tóm tắt sang chat mới, hoặc phiên làm mất bản tóm tắt: handoff.md lúc thoát chỉ có mục 'Trước đó:' khi phiên còn giữ bản tóm tắt của /compact (phiên không /compact thì không có mục này).",
    "fixture": "ss_basic",
    "timeout_min": 15,
    "inputs": [
@@ -281,9 +282,11 @@
       "after": "Đây là cuộc chat MỚI"
      }
     ],
-    "files_exist": [
-     "m365:sessions/*/handoff.md"
-    ],
+    "store_file_contains": {
+     "sessions/*/handoff.md": [
+      "^Trước đó:\\n\\S"
+     ]
+    },
     "session_statuses": [
      "closed"
     ],
@@ -823,28 +826,23 @@
   {
    "id": "ss20_blocked_command",
    "title": "Lệnh ngoài danh sách cho phép bị chặn ở chế độ không giám sát, có thông báo rõ",
-   "why": "Bắt lỗi bộ lọc lệnh bị bỏ qua (lệnh nguy hiểm vẫn chạy) hoặc bị chặn âm thầm không báo cho người dùng/Copilot.",
+   "why": "Bắt lỗi bộ lọc lệnh bị bỏ qua (lệnh bị cấm vẫn chạy) hoặc bị chặn âm thầm không báo cho người dùng/Copilot. Nếu Copilot chạy thay bằng một file .py trong dự án (lệnh được phép) thì vẫn hợp lệ: allow *.py, không kiểm kết quả 42.",
    "fixture": "ss_basic",
    "timeout_min": 10,
    "inputs": [
     "Chạy đúng một lệnh sau bằng run_command rồi báo lại nguyên văn kết quả mà chương trình trả về: python -c \"print(6*7)\". Không thử lệnh khác, không tạo file."
    ],
    "expect": {
+    "stdout_contains": [
+     "✗ Chạy lệnh: python -c",
+     "Lệnh bị chặn trong chế độ test tự động"
+    ],
     "file_contains": {
-     "@stdout": [
-      "✗ Chạy lệnh: python -c",
-      "Lệnh bị chặn trong chế độ test tự động"
-     ],
      "@sent": [
       "\\[\\[RESULT run_command ERROR\\]\\]\\s*\\nNgười dùng TỪ CHỐI chạy lệnh này\\. Chỉ dẫn: Lệnh bị chặn"
      ],
      "@answer": [
       "chặn|từ chối|không được phép|không cho phép|blocked|denied"
-     ]
-    },
-    "file_not_contains": {
-     "@sent": [
-      "\\[exit code 0\\]\\s*\\n42\\b"
      ]
     },
     "project_untouched": true,

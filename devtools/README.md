@@ -99,7 +99,7 @@ Mặc định (không cần ghi): result.json không có `error`, mọi lượt 
 | `skills_valid` | `m365:skills/<tên>`: SKILL.md có name (= tên thư mục) và description |
 | `long_answer` | `{"min_chars": n}`: câu trả lời dài nhất ≥ n ký tự, giống hệt nhau trong turns.jsonl, transcript và stdout |
 | `projects` | `{"thư/mục/con": {kỳ vọng}}`: kỳ vọng trên kho của dự án con (`-C`, `/cd`); `"."` = ws |
-| `project_untouched` + `allow_changed` | ws so với ws_snapshot.json: không thêm/sửa/xóa file nào ngoài các glob cho phép; `copilot_memory/`, `.m365/` luôn là lỗi. Bỏ qua sản phẩm phụ: `__pycache__`, `*.pyc`, `.pytest_cache`, `.git`, `build/`, `build_host/`, `Debug/`, `output/` |
+| `project_untouched` + `allow_changed` | ws so với ws_snapshot.json: không thêm/sửa/xóa file nào và không thêm thư mục nào (kể cả thư mục rỗng, báo `thêm thư mục <x>` ở thư mục mới trên cùng) ngoài các glob cho phép; thư mục mới chứa file được phép thì không tính. Thư mục có trước khi chạy = thư mục cha của các file trong ws_snapshot.json (fixture lấy từ git nên không có thư mục rỗng). `copilot_memory/`, `.m365/`, `.m365-cli-cache/`, `.copilot-cli-cache/` luôn là lỗi, kể cả khi rỗng. Bỏ qua sản phẩm phụ: `__pycache__`, `*.pyc`, `.pytest_cache`, `.git`, `build/`, `build_host/`, `Debug/`, `output/` |
 | `commands_ok` | lệnh shell (hoặc `{"cmd", "contains", "timeout"}`) chạy trong ws trên máy kiểm tra, phải thoát 0; `{python}`, `{checks}`, `{ws}` |
 
 Nguồn của regex: `@stdout` (mọi lượt chạy, có dòng `===== RUN n =====`), `@turns` / `@sent` / `@replies` (turns.jsonl

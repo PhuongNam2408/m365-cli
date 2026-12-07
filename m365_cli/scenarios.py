@@ -40,11 +40,14 @@ EXE_NAME = "m365-cli.exe"
 
 SUITES = ("tis_qa", "routeros_gd32", "zephyr_gd32", "skills_e2e", "session_e2e")
 SESSION_SUITES = ("skills_e2e", "session_e2e")
-SESSION_EXCLUDE = ["build", "build_host", "Debug", "output", ".git", ".vs", "__pycache__", ".m365-cli-cache"]
+SESSION_EXCLUDE = ["build", "build_host", "Debug", "output", ".git", ".vs", "__pycache__", ".m365-cli-cache",
+                   ".copilot-cli-cache"]  # tên cũ của cache: workspace cũ có thể còn thư mục này
 TIS_FIXTURE = "tis_ws"                    # small workspace for the TIS questions (the docs are attached)
 TIS_MAX_STEPS, TIS_TIMEOUT_MIN = 25, 60
 ID_RE = re.compile(r"^[\w.-]+$")
-STATE_DIRS = ("copilot_memory", ".m365")  # CLI state that must never appear in a project
+# CLI state that must never appear in a project (the caches are what older versions left in workspaces)
+STATE_DIRS = ("copilot_memory", ".m365", ".m365-cli-cache",
+              ".copilot-cli-cache")  # tên cũ của cache docs
 # Byproducts of running the project's own tools (python, builds); never counted as changes to the project.
 IGNORED_CHANGES = ("**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**", "**/.git/**", "build/**",
                    "build_host/**", "Debug/**", "output/**")
@@ -888,12 +891,30 @@ def _check_untouched(view, expect):
         out.append(f"project_untouched: trạng thái của CLI trong dự án: {top}/ ({state[top]} mục bên trong)")
     changes = [("thêm", r) for r in after if r not in before] + [("xóa", r) for r in before if r not in after] + \
               [("sửa", r) for r in after if r in before and after[r] != before[r]]
+
+    def excused(r):
+        return any(glob_match(g, r) for g in IGNORED_CHANGES) or any(glob_match(g, r) for g in allowed)
+
     for what, r in sorted(changes, key=lambda x: x[1]):
         if any(x in STATE_DIRS for x in r.split("/")):
             continue                                       # reported above
-        if any(glob_match(g, r) for g in IGNORED_CHANGES) or any(glob_match(g, r) for g in allowed):
+        if not excused(r):
+            out.append(f"project_untouched: {what} {r}")
+    # Folders: the snapshot lists files only, so the folders before the run are the ancestors of those files
+    # (fixtures come from git: no empty folders). A new folder is a change unless it is allowed/ignored or holds
+    # a file that may exist; nested new folders are reported once, at the top one.
+    before_dirs = {"/".join(parts[:i]) for parts in (k.split("/") for k in before) for i in range(1, len(parts))}
+    kept = [f for f in after if excused(f)]
+
+    def explained(d):
+        return excused(d) or any(f.startswith(d + "/") for f in kept)
+    for d, _, is_dir in view.walk(view.dir / "ws"):
+        if not is_dir or d in before_dirs or any(x in STATE_DIRS for x in d.split("/")) or explained(d):
             continue
-        out.append(f"project_untouched: {what} {r}")
+        parent = d.rsplit("/", 1)[0] if "/" in d else ""
+        if parent and parent not in before_dirs and not explained(parent):
+            continue                                       # reported with its parent folder
+        out.append(f"project_untouched: thêm thư mục {d}")
     return out
 
 
