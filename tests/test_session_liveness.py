@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from m365_cli import main as cli_main
 from m365_cli import session
 from m365_cli.session import SessionStore
 from tests.test_session_repl import URL, FakeBackend, ReplBase
@@ -30,6 +31,13 @@ def probe_with(start):
     """_probe where OTHER is a running process that started at `start`; every other pid is probed for real."""
     real = session._probe
     return lambda pid: (True, start) if pid == OTHER else real(pid)
+
+
+def captured_unattended_ui():
+    """make_ui for M365_CLI_UNATTENDED=1 that writes into the test's captured stdout."""
+    real = cli_main.UnattendedTerminalUI
+    return mock.patch.object(cli_main, "make_ui", lambda model_name, auto_yes, unattended, workspace:
+                             real(workspace, model_name=model_name, auto_yes=auto_yes, out=sys.stdout))
 
 
 @contextlib.contextmanager
@@ -240,7 +248,7 @@ class ReplLivenessTest(ReplBase):
     def test_unattended_never_asks_and_refuses(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)), inside(self.work), \
+        with mock.patch.object(session, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
                 mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
             rc, _ = self.run_cli(["c"], be, ["--resume", info.id])
         self.assertEqual(rc, 1)

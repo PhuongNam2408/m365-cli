@@ -36,6 +36,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BANNER = "We're temporarily unable to respond to this volume of requests. Please try again later."
 
 
+def captured_unattended_ui():
+    """make_ui for M365_CLI_UNATTENDED=1 that writes into the test's captured stdout."""
+    real = cli_main.UnattendedTerminalUI
+    return mock.patch.object(cli_main, "make_ui", lambda model_name, auto_yes, unattended, workspace:
+                             real(workspace, model_name=model_name, auto_yes=auto_yes, out=sys.stdout))
+
+
 @contextlib.contextmanager
 def inside(folder):
     old = os.getcwd()
@@ -410,7 +417,7 @@ class ForgetTest(ReplBase):
 
     def test_unattended_refuses_more_than_three(self):
         self.seed(4)
-        with inside(self.work), mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
+        with inside(self.work), captured_unattended_ui(), mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
             self.run_cli(["/forget XOA", "c"], FakeBackend(["ok"]))
         self.assertEqual(self.memory(), self.before)
         self.assertFalse([p for p in self.prompts if "(c/K)" in p])
