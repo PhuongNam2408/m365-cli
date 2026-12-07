@@ -80,7 +80,7 @@ last tasks get the least of you.
 3. More tasks remain? Back to 2.
 4. **Final whole-change review** (a fresh reviewer through the `agent` tool).
 5. Re-grade the findings. Critical/Important: ONE fix pass, each fix RED then GREEN plus a green suite. Minor: ledger.
-6. Final review clean: delete this plan's workspace.
+6. Final review clean: leave this plan's workspace `m365:plans/<plan-stem>.sdd/` as it is (it stays in the project store, outside the repo).
 7. Report to your human partner (if the project uses git, ask how they want to integrate the branch: merge, PR, or leave it).
 
 ## Setup

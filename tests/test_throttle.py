@@ -65,7 +65,8 @@ class ThrottleTest(unittest.TestCase):
         a = self.agent([BANNER, BANNER, "xong"])
         with mock.patch.object(agent_mod, "THROTTLE_WAITS", (30, 60, 120)):
             self.assertEqual(a._send("hi", agent_mod.AskStat('x')), "xong")
-        self.assertEqual(self.waits, [30, 60])
+        self.assertEqual(sum(self.waits), 30 + 60)                     # slept in short slices (Ctrl+C ends a wait)
+        self.assertLessEqual(max(self.waits), agent_mod.PAUSE_SLICE)
         self.assertEqual(len(self.be.sent), 3)
         throttle = [s for s in self.ui.lines if "giới hạn tần suất" in s]
         self.assertEqual(len(throttle), 2, self.ui.lines)
@@ -79,7 +80,7 @@ class ThrottleTest(unittest.TestCase):
             a._send("hi", agent_mod.AskStat('x'))
         self.assertIn("Copilot báo lỗi", str(cm.exception))
         self.assertEqual(len(self.be.sent), 4)
-        self.assertEqual(self.waits, [30, 60, 120])
+        self.assertEqual(sum(self.waits), 30 + 60 + 120)
 
     def test_other_error_keeps_single_retry(self):
         a = self.agent(["Something went wrong", "Something went wrong"] + ["xong"], retry_wait=0)

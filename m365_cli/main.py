@@ -23,10 +23,11 @@ from .tools import Workspace
 from .ui import TerminalUI
 
 APP_DIR = paths.app_dir()
-DEFAULT_CONFIG = APP_DIR / "config.json"
 SKILL_BODY_CHARS = 8000    # skill body inlined by /<skill>; the rest is read with the skill tool
 RESUME_EXCHANGES = 10      # exchanges summarised from transcript.md when a session has no handoff.md
 RESUME_CHARS = 300
+SOURCE_ONLY = ("daemon", "job", "eval")   # they start `python -m m365_cli ...`: impossible from m365-cli.exe
+FORGET_ASK_OVER = 3        # /forget asks first when more lines than this match
 STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt"}
 
 HELP = """\
@@ -74,6 +75,15 @@ def within(p: Path, folder: Path) -> bool:
 def read_input(prompt: str) -> str:
     """One message: a trailing \\ continues on the next line; a line of three double quotes opens a pasted block."""
     return read_block(lambda p: input(c(p, "2")), input(prompt))
+
+
+def ask_yes(prompt: str) -> bool:
+    """A (c/K) question: only c/có/y/yes is yes; Enter or end of input is No."""
+    try:
+        ans = read_input(prompt)
+    except EOFError:
+        return False
+    return ans.strip().lower() in ("c", "có", "co", "y", "yes")
 
 
 def agent_options(cfg: dict) -> dict:
@@ -276,6 +286,7 @@ class SessionRepl:
         self.backend = self.ui = self.guard = None
         self.last_ctrl_c = 0.0
         self.seen_handoff = ""
+        self.carried = ""          # the handoff this session came in with (kept for the exit handoff)
         self.skills = SkillLibrary([])
         from . import runner
         self.env, _dirs, self.found = runner.tool_env()
@@ -305,7 +316,7 @@ class SessionRepl:
         return Agent(self.backend, self.ws, self.ui, max_steps=self.cfg.get("max_steps", 25),
                      env_facts=self.env_facts_for(self.ws, self.env, self.found),
                      on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(10 ** 9),   # the agent sizes it
-                     remember_fn=lambda text: self.store.remember(text, "copilot"), skills=self.skills,
+                     remember_fn=lambda text: self.store.remember(text), skills=self.skills,
                      tasks=TaskList(self.store.memory_dir / "tasks.json"), **agent_options(self.cfg))
 
     def attach_project_docs(self, extra=()) -> None:
@@ -341,11 +352,7 @@ class SessionRepl:
         Default No; under M365_CLI_UNATTENDED=1 nobody can answer, so never."""
         if unattended():
             return False
-        try:
-            ans = read_input(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
-        except EOFError:
-            ans = ""
-        return ans.strip().lower() in ("c", "có", "co", "y", "yes")
+        return ask_yes(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
 
     def start_new_session(self) -> None:
         self.info = self.store.new_session()
@@ -353,6 +360,7 @@ class SessionRepl:
         self.info.model = self.backend.current_model or ""
         self.store.save(self.info)
         self.seen_handoff = self.agent.handoff
+        self.carried = ""
 
     def handoff_for(self, info: SessionInfo) -> str:
         try:
@@ -372,26 +380,27 @@ class SessionRepl:
             except BackendError:
                 reopened = False
         self.agent.stats = []
+        self.carried = self.handoff_for(info)
         if reopened:
-            self.agent.resume_chat()
+            self.agent.resume_chat()       # Copilot has the context; the handoff is kept only for the exit handoff
             self.ui.status("Đã mở lại cuộc chat Copilot của phiên này; ngữ cảnh còn nguyên.")
         else:
             self.agent.new_chat()
-            text = self.handoff_for(info)
-            if text:
-                self.agent.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + strip_handoff_header(text))
+            if self.carried:
+                self.agent.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + strip_handoff_header(self.carried))
             self.ui.status("Không mở lại được cuộc chat cũ: mở chat mới, tin đầu mang theo bản tóm tắt phiên trước.")
         self.seen_handoff = self.agent.handoff
         self.sync_info()
 
     def exit_handoff(self) -> str:
-        """This run's work first (the cap keeps the head), then what the session carried in."""
+        """This run's work first (the cap keeps the head), then what the session carried in: the chat's handoff
+        (a fallback resume or a compaction), else the one it came in with (a reopened chat has none)."""
         parts = []
         if self.agent.stats:
-            parts.append(self.agent._fallback_summary())
-        if self.agent.handoff:
-            earlier = strip_handoff_header(self.agent.handoff)
-            parts.append(("Trước đó:\n" if parts else "") + earlier)
+            parts.append(self.agent._fallback_summary(asked=False))     # Copilot is not asked on exit
+        earlier = self.agent.handoff or self.carried
+        if earlier:
+            parts.append(("Trước đó:\n" if parts else "") + strip_handoff_header(earlier))
         return Agent._clean_summary("\n\n".join(parts)) if parts else ""
 
     def close_session(self) -> None:
@@ -403,8 +412,9 @@ class SessionRepl:
         self.sync_info()
 
     # ------------------------------------------------------------ running requests
-    def run(self, text: str, wrap=None) -> None:
-        """`wrap` (optional) turns the @-expanded text into the message actually sent (skill invocation)."""
+    def run(self, text: str, wrap=None) -> bool:
+        """`wrap` (optional) turns the @-expanded text into the message actually sent (skill invocation).
+        True when Copilot finished the request (no error, not interrupted, not stopped at max_steps)."""
         self.guard.busy = True
         try:
             asked, warnings = expand_mentions(text if wrap is None else wrap[0], self.ws)
@@ -418,12 +428,15 @@ class SessionRepl:
             s = self.agent.stats[-1]
             print(c(f"\n({s.total_secs:.1f}s · {len(s.turns)} lượt Copilot)", "2"))
             self.log_exchange(text, answer, s)
+            return s.finished
         except KeyboardInterrupt:
             self.ui.clear_status()
             print(c("\n(Đã dừng. Copilot có thể còn dở dang — gõ tiếp để nói nó làm gì.)", "33"))
+            return False
         except BackendError as ex:
             self.ui.clear_status()
             print(c(f"Lỗi Copilot: {ex}", "31"))
+            return False
         finally:
             self.guard.busy = False
 
@@ -574,8 +587,29 @@ class SessionRepl:
         elif not arg:
             print(c("Cú pháp: /forget <chuỗi có trong dòng cần xóa>", "33"))
         else:
-            n = self.store.forget(arg)
-            print(f"Đã xóa {n} dòng chứa '{arg}'." if n else f"Không có dòng nào chứa '{arg}'.")
+            self.cmd_forget(arg)
+
+    def cmd_forget(self, arg: str) -> None:
+        """Remove the MEMORY.md lines containing arg (MEMORY.md.bak keeps the old file). More than FORGET_ASK_OVER
+        lines: show them and ask first; under M365_CLI_UNATTENDED=1 nobody can answer, so refuse."""
+        matches = self.store.memory_matches(arg)
+        if not matches:
+            print(f"Không có dòng nào chứa '{arg}'.")
+            return
+        if len(matches) > FORGET_ASK_OVER:
+            if unattended():
+                print(c(f"/forget '{arg}' khớp {len(matches)} dòng (hơn {FORGET_ASK_OVER}): chế độ tự động không xóa; "
+                        "hãy dùng chuỗi cụ thể hơn.", "33"))
+                return
+            for line in matches[:10]:
+                print("  " + line)
+            if len(matches) > 10:
+                print(c(f"  … và {len(matches) - 10} dòng nữa", "2"))
+            if not ask_yes(f"Xóa {len(matches)} dòng này khỏi MEMORY.md? (c/K) "):
+                print("Đã hủy, không xóa dòng nào.")
+                return
+        n = self.store.forget(arg)
+        print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.memory_dir / 'MEMORY.md.bak'}.")
 
     def cmd_compact(self) -> None:
         if not self.agent.started:
@@ -735,15 +769,17 @@ class SessionRepl:
             print(c(f"Cảnh báo: {backend.model_warning}.", "33"))
         self.banner(previous)
         self.guard = StopOnCtrlC(backend)
+        ok = True
         try:
             if self.args.prompt:
-                self.run(self.args.prompt)
+                ok = self.run(self.args.prompt)
             else:
                 self.run_loop()
         except KeyboardInterrupt:
             print()
+            ok = not self.args.prompt
         self.close_session()
-        return 0
+        return 0 if ok else 1          # -p: scripts see a failed or unfinished request
 
 
 def list_projects_command() -> int:
@@ -761,6 +797,9 @@ def list_projects_command() -> int:
 def run_session(args, cfg: dict) -> int:
     """The default command: an interactive (or -p one-shot) session in a folder with its store in ~/.m365/projects/."""
     root = pick_workspace(args)
+    if not Path(root).is_dir():
+        print(c(f"Không có thư mục dự án '{args.cwd}'.", "31"))
+        return 1
     start = Path.cwd().resolve()
     if unattended() and not within(Path(root).resolve(), start):
         print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1) chỉ làm việc bên trong thư mục khởi động {start}; "
@@ -802,6 +841,10 @@ def main(argv=None) -> int:
     from .consoleio import ensure_utf8
     ensure_utf8()
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in SOURCE_ONLY and paths._frozen():      # the PyInstaller build
+        print(c(f"Lệnh '{argv[0]}' chỉ chạy từ bản cài mã nguồn Python (m365-cli.bat {argv[0]} hoặc "
+                f"python -m m365_cli {argv[0]} trong thư mục repo), không chạy từ m365-cli.exe.", "31"))
+        return 2
     if argv and argv[0] == "daemon":
         from .runner import daemon
         return daemon()

@@ -15,7 +15,7 @@ Thư mục này do m365-cli tạo; mọi trạng thái của công cụ nằm �
 - `config.json`: cấu hình chung (config.json cạnh chương trình vẫn được ưu tiên).
 - `edge-profile/`: hồ sơ Edge đã đăng nhập Copilot.
 - `skills/<tên>/SKILL.md`: skill của bạn, dùng cho mọi dự án.
-- `docs-cache/`: chỉ mục tài liệu.
+- `.m365-cli-cache/`: chỉ mục tài liệu (--docs).
 - `projects/<tên-thư-mục>-<băm>/`: kho riêng của từng dự án:
   - `project.json`: đường dẫn thật của dự án, lần dùng cuối.
   - `config.json`: cấu hình riêng dự án (tùy chọn: docs, read_roots, model).
@@ -23,7 +23,7 @@ Thư mục này do m365-cli tạo; mọi trạng thái của công cụ nằm �
   - `plans/`, `specs/`, `skills/`: plan, thiết kế và skill của dự án (Copilot truy cập bằng `m365:plans/...`).
   - `sessions/<YYYYMMDD-HHMMSS>/`: log từng phiên (session.json, transcript.md, turns.jsonl, handoff.md).
 
-Đặt biến môi trường M365_HOME để dùng thư mục khác thay cho ~/.m365.
+Đặt biến môi trường M365_HOME để dùng thư mục khác thay cho ~/.m365 (đường dẫn tương đối tính từ thư mục người dùng).
 """
 
 
@@ -52,9 +52,14 @@ def write_text_lf(path: Path, text: str) -> None:
 
 
 def user_dir() -> Path:
-    """Per-user store (M365_HOME, else ~/.m365) shared by every project; created on demand."""
+    """Per-user store (M365_HOME, else ~/.m365) shared by every project; created on demand. A relative M365_HOME
+    is taken from the user's home folder, never from the current folder (that is the user's project)."""
     base = os.environ.get("M365_HOME")
-    d = Path(os.path.expanduser(base)).resolve() if base else Path.home() / ".m365"
+    if base:
+        d = Path(os.path.expanduser(base))
+        d = (d if d.is_absolute() else Path.home() / d).resolve()
+    else:
+        d = Path.home() / ".m365"
     d.mkdir(parents=True, exist_ok=True)
     readme = d / "README.md"
     if not readme.exists():

@@ -63,8 +63,10 @@ class Rename(unittest.TestCase):
         self.assertIn('"-m", "m365_cli"]', src)
         self.assertIn("m365-cli daemon", src)
         from m365_cli import runner
-        self.assertEqual(runner.APP_DIR / "dist" / "m365-cli" / "m365-cli.exe",
-                         runner.APP_DIR / "dist" / "m365-cli" / "m365-cli.exe")
+        exe = runner.APP_DIR / "dist" / "m365-cli" / "m365-cli.exe"     # what build_exe produces
+        self.assertEqual(runner.resolve_session_exe("dist/m365-cli/m365-cli.exe"), str(exe.resolve()))
+        with self.assertRaises(ValueError):
+            runner.resolve_session_exe("dist/copilot/copilot.exe")
 
     def test_bat_files(self):
         new = (ROOT / "m365-cli.bat").read_text(encoding="utf-8")

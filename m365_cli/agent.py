@@ -36,10 +36,12 @@ MIN_SECTIONS_ROOM = 1000    # less room than this for MEMORY + handoff: both sta
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
                           "too many requests", "reached the limit", "Đã xảy ra lỗi",
                           "Rất tiếc, đã xảy ra lỗi", "Rất tiếc, tôi không thể phản hồi",
-                          "try again later", "volume of requests", "temporarily unable to respond"]
+                          "try again later", "volume of requests", "temporarily unable to respond",
+                          "quá nhiều yêu cầu"]
 THROTTLE_WAITS = (30, 60, 120)        # seconds before each re-send of a throttled reply (patchable in tests)
 THROTTLE_MARKERS = ("volume of requests", "too many requests", "temporarily unable to respond",
-                    "try again later", "quá nhiều yêu cầu")
+                    "quá nhiều yêu cầu")   # not "try again later": generic errors say it too
+PAUSE_SLICE = 0.5                     # waits are slept in slices so one Ctrl+C (backend.stop) ends them
 
 
 CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lại với phạm vi nhỏ hơn]"
@@ -214,6 +216,7 @@ class Agent:
         self._reset_chat()
         self.handoff = ""
         self.started = True
+        self._docs_pending = bool(self.docs)      # the reopened chat may not know the docs attached now
 
     def _reset_chat(self) -> None:
         self.started = False
@@ -247,7 +250,7 @@ class Agent:
             except BackendError:
                 summary = ""
         if not summary:
-            summary = self._fallback_summary()
+            summary = self._fallback_summary(asked=ask_summary)
         summary = self._clean_summary(summary)
         self.backend.new_chat()
         self._reset_chat()
@@ -264,14 +267,16 @@ class Agent:
             summary = cut + f"\n[... đã cắt {len(summary) - len(cut)} ký tự của bản tóm tắt]"
         return summary
 
-    def _fallback_summary(self) -> str:
+    def _fallback_summary(self, asked: bool = True) -> str:
+        """The automatic summary (recent requests, files changed). `asked`: Copilot was asked for one and failed."""
         reqs = [s.request.replace("\n", " ")[:200] for s in self.stats if s.request != "(compact)"][-5:]
         files = []
         for p, _ in self.undo_stack:
             r = self.ws.rel(p)
             if r not in files:
                 files.append(r)
-        lines = ["(Copilot không tóm tắt được; đây là bản tóm tắt tự động.)",
+        lines = ["(Copilot không tóm tắt được; đây là bản tóm tắt tự động.)" if asked
+                 else "(Bản tóm tắt tự động do m365-cli lập.)",
                  "Các yêu cầu gần nhất của tôi:"] + [f"- {r}" for r in reqs]
         if files:
             lines += ["File đã sửa/tạo: " + ", ".join(files[-30:])]
@@ -403,6 +408,19 @@ class Agent:
         low = reply.lower()
         return any(m in low for m in THROTTLE_MARKERS)
 
+    def _pause(self, secs: float) -> None:
+        """Wait before a re-send. One Ctrl+C while busy only asks the backend to stop (there is no reply to stop
+        now), so the wait watches for that request and then aborts the request (KeyboardInterrupt)."""
+        left = secs
+        while True:
+            if getattr(self.backend, "stop_requested", False):
+                raise KeyboardInterrupt
+            if left <= 0:
+                return
+            step = min(PAUSE_SLICE, left)
+            time.sleep(step)
+            left -= step
+
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
         t = time.time()
@@ -411,13 +429,13 @@ class Agent:
             if self._is_throttle(reply):
                 for i, wait in enumerate(THROTTLE_WAITS, 1):
                     self.ui.status(f"Copilot đang giới hạn tần suất; chờ {wait} giây rồi thử lại ({i}/{len(THROTTLE_WAITS)})…")
-                    time.sleep(wait)
+                    self._pause(wait)
                     reply = self.backend.send(msg, progress=self.ui.progress)
                     if not self.is_error_reply(reply):
                         break
             else:
                 self.ui.status("Copilot báo lỗi, thử lại…")
-                time.sleep(self.retry_wait)
+                self._pause(self.retry_wait)
                 reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
                 raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])

@@ -65,7 +65,7 @@ Decide in this order:
    6. Append the completion line to the ledger, mark the `todo` item done.
 3. More tasks remain? Back to 2.
 4. **Final review and finish:** read it with `skill` name: subagent-driven-development, file: references/final-review.md.
-5. Final review clean: delete this plan's workspace, report to your human partner.
+5. Final review clean: leave this plan's workspace as it is (it stays in the project store, outside the repo), report to your human partner.
 
 ## Setup
 

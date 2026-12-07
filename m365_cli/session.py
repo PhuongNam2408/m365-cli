@@ -310,7 +310,7 @@ class SessionStore:
             return ""
         return keep_newest_lines([l for l in text.splitlines() if l.strip()], limit_chars)
 
-    def remember(self, text: str, source: str = "user") -> str:
+    def remember(self, text: str) -> str:
         text = " ".join(str(text).split())
         if not text:
             raise ValueError("Nội dung cần nhớ đang trống.")
@@ -319,13 +319,22 @@ class SessionStore:
         _append(self.memory_file, line + "\n")
         return line
 
+    def memory_matches(self, pattern: str) -> list:
+        """The MEMORY.md lines that contain pattern."""
+        if not pattern or not self.memory_file.is_file():
+            return []
+        return [l for l in self.memory_file.read_text(encoding="utf-8").splitlines() if pattern in l]
+
     def forget(self, pattern: str) -> int:
+        """Remove the MEMORY.md lines that contain pattern; the file as it was is kept as MEMORY.md.bak first."""
         if not pattern or not self.memory_file.is_file():
             return 0
-        lines = self.memory_file.read_text(encoding="utf-8").splitlines()
+        data = self.memory_file.read_bytes()
+        lines = data.decode("utf-8").splitlines()
         keep = [l for l in lines if pattern not in l]
         removed = len(lines) - len(keep)
         if removed:
+            (self.memory_dir / "MEMORY.md.bak").write_bytes(data)
             write_text_lf(self.memory_file, "".join(l + "\n" for l in keep))
         return removed
 

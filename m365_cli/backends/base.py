@@ -74,5 +74,10 @@ class Backend:
     def stop(self) -> None:
         """Interrupt the reply being generated, if any."""
 
+    @property
+    def stop_requested(self) -> bool:
+        """stop() was called since the last send() began (e.g. one Ctrl+C while the agent waits to re-send)."""
+        return False
+
     def close(self) -> None:
         pass

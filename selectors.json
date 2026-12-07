@@ -56,7 +56,8 @@
     "Rất tiếc, tôi không thể phản hồi",
     "try again later",
     "volume of requests",
-    "temporarily unable to respond"
+    "temporarily unable to respond",
+    "quá nhiều yêu cầu"
   ],
   "login_hosts": [
     "login.microsoftonline.com",

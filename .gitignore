@@ -4,3 +4,5 @@ __pycache__/
 evals_results/
 .m365-cli-cache/
 .superpowers/
+/dist/
+/build/

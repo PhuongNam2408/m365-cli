@@ -188,11 +188,13 @@ class M365PathsTest(unittest.TestCase):
 
     def test_m365_home_is_absolute(self):
         cwd = os.getcwd()
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory() as t, tempfile.TemporaryDirectory() as h:
             try:
                 os.chdir(t)
-                with mock.patch.dict(os.environ, {"M365_HOME": "rel-home"}):
-                    self.assertEqual(paths.user_dir(), Path(t).resolve() / "rel-home")
+                # a relative value is under the user's home folder, never the current folder (the project)
+                with mock.patch.dict(os.environ, {"M365_HOME": "rel-home", "HOME": h, "USERPROFILE": h}):
+                    self.assertEqual(paths.user_dir(), Path(h).resolve() / "rel-home")
+                self.assertEqual(os.listdir(t), [])
                 with mock.patch.dict(os.environ, {"M365_HOME": "~/m365x", "HOME": t, "USERPROFILE": t}):
                     self.assertEqual(paths.user_dir(), Path(t).resolve() / "m365x")
             finally:

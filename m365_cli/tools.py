@@ -152,6 +152,7 @@ class Workspace:
             if rel and self.read_roots and Path(rel).is_absolute():
                 p = Path(rel).resolve()
                 if any(p == r or r in p.parents for r in self.read_roots):
+                    self._refuse_user_dir(rel, p)      # a read root holding ~/.m365 must not open other stores
                     return p
                 raise ToolError(f"Đường dẫn '{rel}' nằm ngoài thư mục làm việc và các thư mục tham chiếu "
                                 f"({', '.join(str(r) for r in self.read_roots)}), bị chặn.")
@@ -178,12 +179,13 @@ class Workspace:
         if not base.is_dir():
             raise ToolError(f"'{path}' không phải thư mục.")
         depth = max(1, min(int(depth or 2), 6))
+        ud = paths.user_dir().resolve()
         # one full relative path per line: the chat UI collapses indentation, so no tree drawing
         lines = []
         for dirpath, dirnames, filenames in os.walk(base):
             d = Path(dirpath)
             level = len(d.relative_to(base).parts)
-            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and d / x != ud)   # never into ~/.m365
             if level + 1 >= depth:
                 for x in dirnames:
                     lines.append(self.rel(d / x) + "/ (chưa liệt kê)")
@@ -263,9 +265,10 @@ class Workspace:
         base = self.resolve_read(path or ".")
         files = [base] if base.is_file() else None
         out, hits = [], 0
+        ud = paths.user_dir().resolve()
         walker = ((str(base.parent), [], [base.name]),) if files else os.walk(base)
         for dirpath, dirnames, filenames in walker:
-            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS)
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_DIRS and Path(dirpath) / x != ud)
             for f in sorted(filenames):
                 if glob and not fnmatch.fnmatch(f, glob):
                     continue

@@ -107,7 +107,7 @@ D:\repos\cmcell> m365-cli
 
 ## Kho dữ liệu `~/.m365` (`M365_HOME`)
 
-Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi trường `M365_HOME` để đổi sang thư mục khác.
+Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi trường `M365_HOME` để đổi sang thư mục khác (đường dẫn tương đối tính từ thư mục người dùng, không bao giờ từ thư mục hiện tại).
 
 ```text
 ~/.m365/                       (hoặc $M365_HOME)
@@ -145,7 +145,7 @@ Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi tr�
 
 ### Job tự động (daemon)
 
-`python -m m365_cli daemon` chạy các job trong `testruns\queue\*.json`. Ngoài job agent (mặc định), có hai loại qua khóa `kind`:
+`python -m m365_cli daemon` chạy các job trong `testruns\queue\*.json` (`daemon`, `job`, `eval` chỉ chạy từ mã nguồn Python; `m365-cli.exe` từ chối với mã thoát 2). Ngoài job agent (mặc định), có hai loại qua khóa `kind`:
 
 | `kind` | Việc làm |
 |---|---|
@@ -218,7 +218,7 @@ m365-cli.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
 
 - *"Không tìm thấy ô nhập"*: giao diện đổi hoặc giao diện tiếng Việt → mở Edge (F12) và sửa `selectors.json`.
 - *"Không chọn được model"*: thông báo kèm danh sách model có sẵn; dùng đúng tên đó (`/model GPT-6`).
-- *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli.bat login`.
+- *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli login` (bản mã nguồn: `m365-cli.bat login`).
 - *"Không mở được trình duyệt"*: đóng cửa sổ Edge mà tool đã mở trước đó (một profile chỉ mở được một lần).
 - Copilot không theo định dạng: tool tự nhắc lại tối đa 2 lần; nếu vẫn lỗi, gõ `/new`.
 
