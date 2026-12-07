@@ -384,6 +384,17 @@ class EdgeMockTests(unittest.TestCase):
         out = b.send("hi")
         self.assertEqual(out.count("line "), 500)
 
+    def test_copy_writing_undefined_falls_back_to_the_real_reply(self):
+        b = self.backend("{copyUndefined: true, brain: () => 'Câu trả lời thật của Copilot.'}", timeout=30)
+        self.assertEqual(b.send("hi"), "Câu trả lời thật của Copilot.")
+
+    def test_usable_copy_text(self):
+        from m365_cli.backends.edge import usable_copy_text
+        for bad in (None, "", "  ", "undefined", " null\n", "[object Object]"):
+            self.assertFalse(usable_copy_text(bad), repr(bad))
+        for good in ("Xin chào", "the value is undefined in JS", "null pointer"):
+            self.assertTrue(usable_copy_text(good), repr(good))
+
     def _copy_text_case(self, raw):
         b = self.backend("{brain: () => " + json.dumps(raw) + "}", timeout=30)
         self.assertEqual(b.send("hi"), raw)   # the Copy text (markdown), not the rendered DOM text

@@ -43,6 +43,7 @@
 
 <script>
 window.MOCK = Object.assign({
+  copyUndefined: false,   // the Copy button calls writeText(undefined), like Copilot did once
   copyDelayMs: 0, pauseMs: 0,   // late Copy button; pause (Stop visible, text unchanged) after the first chunk
   noIds: false, removeOldest: false,   // virtualised-list simulation: no data-message-id, oldest reply dropped
   thinkMs: 300, chunkMs: 40, chunkChars: 80, collapseWhitespace: true,
@@ -215,7 +216,7 @@ document.getElementById('send').onclick = async () => {
     c.content.appendChild(md); renderReply(md, reply);
     MOCK.history.push({role: 'bot', text: reply});
     const copy = document.createElement('button'); copy.setAttribute('data-testid', 'CopyButtonTestId'); copy.textContent = 'Copy';
-    copy.onclick = () => navigator.clipboard.write([new ClipboardItem({
+    copy.onclick = () => MOCK.copyUndefined ? navigator.clipboard.writeText(undefined) : navigator.clipboard.write([new ClipboardItem({
       'text/plain': new Blob([reply], {type: 'text/plain'}),
       'text/html': new Blob(['<div>' + reply + '</div>'], {type: 'text/html'})})]);
     c.content.appendChild(copy);
@@ -268,7 +269,7 @@ document.getElementById('send').onclick = async () => {
   stop.remove();
   if (MOCK.copyDelayMs) await sleep(MOCK.copyDelayMs);
   const copy = document.createElement('button'); copy.setAttribute('data-testid', 'CopyButtonTestId'); copy.textContent = 'Copy';
-  copy.onclick = () => navigator.clipboard.write([new ClipboardItem({
+  copy.onclick = () => MOCK.copyUndefined ? navigator.clipboard.writeText(undefined) : navigator.clipboard.write([new ClipboardItem({
     'text/plain': new Blob([reply], {type: 'text/plain'}),
     'text/html': new Blob(['<div>' + reply + '</div>'], {type: 'text/html'})})]);
   wrap.appendChild(copy);

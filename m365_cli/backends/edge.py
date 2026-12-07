@@ -56,6 +56,14 @@ def is_limit_notice(text: str, patterns) -> bool:
     return any(q in low for q in (_norm_notice(p) for p in patterns if p) if q)
 
 
+def usable_copy_text(got) -> bool:
+    """A Copy-button result counts only if it is real text (not blank, not a stringified undefined/null/object)."""
+    if not isinstance(got, str):
+        return False
+    g = got.strip()
+    return bool(g) and g not in ("undefined", "null", "[object Object]")
+
+
 class _ModelDisabled(BackendError):
     """The model's menu item exists but is disabled (quota used up)."""
 
@@ -682,7 +690,7 @@ class EdgeBackend(Backend):
             except Exception:  # noqa: BLE001
                 got = None
             # a Copy text identical to the previous reply's is that reply's button, unless the replies really are alike
-            if got and got.strip() and not (got == self._prev_raw and text != self._prev_dom):
+            if usable_copy_text(got) and not (got == self._prev_raw and text != self._prev_dom):
                 raw = got
                 break
             if time.time() >= end:
@@ -690,6 +698,8 @@ class EdgeBackend(Backend):
             time.sleep(0.3)
         if not raw:
             raw = self.page.evaluate(js.DOM_TEXT_JS, self.sel["response"]) or ""
+        if not raw.strip():
+            raw = text or ""   # a visible reply is never lost
         if not raw.strip():
             raise BackendError("Copilot trả lời rỗng.")
         self._prev_raw, self._prev_dom = raw, text

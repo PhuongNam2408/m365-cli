@@ -9,9 +9,9 @@ CLIPBOARD_HOOK = r"""
   window.__ccliCap = null;
   const cb = navigator.clipboard;
   if (!cb) return;
-  cb.writeText = async (t) => { window.__ccliCap = String(t); };
+  cb.writeText = async (t) => { window.__ccliCap = (t === undefined || t === null) ? '' : String(t); };
   cb.write = async (items) => {
-    let plain = null;
+    let plain = '';
     for (const it of items) {
       if (it.types.includes('text/plain')) plain = await (await it.getType('text/plain')).text();
     }
