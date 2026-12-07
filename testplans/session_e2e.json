@@ -1,0 +1,1233 @@
+{
+ "suite": "session_e2e",
+ "note": "Phiên làm việc (REPL) với Copilot thật, chạy bằng job kind \"session\" của daemon. Mỗi case: fixture trong testdata/e2e/, các lượt chạy (inputs vào stdin), và kỳ vọng kiểm trên thư mục job (ws/, home/ = M365_HOME của job, kho dự án home/projects/<khóa>/, session_stdout_<n>.txt). Kiểm bằng devtools/verify_session.py; cú pháp kỳ vọng xem devtools/README.md.",
+ "exclude": [
+  "build",
+  "build_host",
+  "Debug",
+  "output",
+  ".git",
+  ".vs",
+  "__pycache__",
+  ".m365-cli-cache"
+ ],
+ "cases": [
+  {
+   "id": "ss01_first_start",
+   "title": "Lần chạy đầu: tạo kho dưới M365_HOME, thư mục dự án không có thêm gì",
+   "why": "Bắt lỗi CLI ghi trạng thái vào thư mục dự án (copilot_memory/, .m365/, log, cache) hoặc không tạo kho ~/.m365/projects/<khóa> đủ project.json, plans/specs/skills, phiên và transcript.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "/project",
+    "Chào bạn, đây là lần đầu tôi mở dự án này. Hãy trả lời đúng một dòng: KHO-SAN-SANG-1207"
+   ],
+   "expect": {
+    "files_absent": [
+     "**/copilot_memory",
+     "**/.m365"
+    ],
+    "files_exist": [
+     "home:README.md",
+     "home:projects/*/project.json",
+     "m365:plans",
+     "m365:specs",
+     "m365:skills",
+     "m365:sessions/*/session.json",
+     "m365:sessions/*/transcript.md",
+     "m365:sessions/*/turns.jsonl"
+    ],
+    "file_contains": {
+     "m365:project.json": [
+      "\"path\":\\s*\"[^\"]*[\\\\/]ws\"",
+      "\"last_used\":\\s*\"\\d{4}-"
+     ],
+     "@stdout": [
+      "Kho dự án: [^\\n]*[\\\\/]home[\\\\/]projects[\\\\/]{{store_key}}\\s*$"
+     ],
+     "@answer": [
+      "KHO-SAN-SANG-1207"
+     ]
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss02_two_turn_context",
+   "title": "Hai lượt hỏi trong một phiên: Copilot nhớ ngữ cảnh; dòng kết thúc bằng \\ được nối thành một tin",
+   "why": "Bắt lỗi mỗi lượt mở chat mới (mất ngữ cảnh) hoặc tin nhắn nhiều dòng (\\ cuối dòng) bị tách thành hai yêu cầu.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "inputs": [
+    "Tên dự án của tôi là SAOMAI-3 \\",
+    "và vi điều khiển là GD32F303VET6. Chỉ trả lời: Đã ghi nhận.",
+    "Dự án của tôi tên gì và dùng vi điều khiển nào? Trả lời đúng một dòng."
+   ],
+   "expect": {
+    "file_contains": {
+     "@answer": [
+      "SAOMAI-3",
+      "GD32F303"
+     ],
+     "@transcript": [
+      "## Bạn [^\\n]*\\n\\nTên dự án của tôi là SAOMAI-3 ?\\nvà vi điều khiển là GD32F303VET6"
+     ]
+    },
+    "count_min": {
+     "@transcript": {
+      "^## Bạn \\(": 2
+     }
+    },
+    "count_max": {
+     "@transcript": {
+      "^## Bạn \\(": 2
+     },
+     "@sent": {
+      "Bạn đang đóng vai một trợ lý lập trình": 1
+     }
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 2,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss03_remember_new_session",
+   "title": "/remember rồi phiên mới: bộ nhớ dự án được gửi kèm và Copilot dùng được",
+   "why": "Bắt lỗi MEMORY.md không ghi vào kho, hoặc phiên mới không đưa mục BỘ NHỚ DỰ ÁN vào tin nhắn đầu.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "/remember Quy ước: mọi hàm public của module METER có tiền tố Mtr_ (mã quy ước QU-5531)",
+      "/memory"
+     ],
+     "timeout_min": 5
+    },
+    {
+     "args": [
+      "--new"
+     ],
+     "inputs": [
+      "Theo bộ nhớ dự án, hàm public của module METER phải có tiền tố gì và mã quy ước là gì? Trả lời một dòng."
+     ],
+     "timeout_min": 10
+    }
+   ],
+   "expect": {
+    "memory_contains": [
+     "QU-5531",
+     "Mtr_"
+    ],
+    "file_contains": {
+     "@stdout:1": [
+      "Đã nhớ: - \\[\\d{4}-\\d{2}-\\d{2}\\] Quy ước"
+     ],
+     "@sent:2": [
+      "BỘ NHỚ DỰ ÁN \\(MEMORY\\.md\\):[\\s\\S]*QU-5531"
+     ],
+     "@answer": [
+      "Mtr_",
+      "QU-5531"
+     ]
+    },
+    "session_statuses": [
+     "closed",
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss04_resume_reopen",
+   "title": "--resume mở lại đúng cuộc chat Copilot cũ (ngữ cảnh còn nguyên, không qua bản tóm tắt)",
+   "why": "Bắt lỗi --resume không mở lại chat_url (rơi về chat mới + tóm tắt): bí mật nằm sau ký tự 300 của tin nhắn nên bản tóm tắt không mang theo được, chỉ cuộc chat cũ mới trả lời đúng.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Tôi kể bối cảnh trước để bạn nắm: dự án đo đếm điện năng cho một khu công nghiệp có 42 công tơ ba pha, dữ liệu gửi về máy chủ qua LTE mỗi 15 phút, máy chủ lưu dữ liệu 5 năm, đội vận hành có 6 người làm theo ca, mọi sự cố phải báo trong vòng 30 phút, mỗi tháng xuất một báo cáo tổn thất và hợp đồng bảo trì kéo dài đến hết năm 2030. Bí mật của cuộc trò chuyện này là MA-BI-MAT-77310. Đừng nhắc lại bí mật lúc này; chỉ trả lời: Đã ghi nhận."
+     ],
+     "timeout_min": 10
+    },
+    {
+     "args": [
+      "--resume"
+     ],
+     "inputs": [
+      "Bí mật của cuộc trò chuyện mà tôi nói lúc trước là gì? Chỉ trả lời đúng chuỗi đó."
+     ],
+     "timeout_min": 10
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:2": [
+      "Đã mở lại cuộc chat Copilot của phiên này"
+     ],
+     "@answer": [
+      "77310"
+     ]
+    },
+    "file_not_contains": {
+     "m365:sessions/*/handoff.md": [
+      "77310"
+     ]
+    },
+    "count_max": {
+     "@sent": {
+      "Bạn đang đóng vai một trợ lý lập trình": 1
+     }
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 2,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss05_resume_fallback",
+   "title": "chat_url hỏng: --resume mở chat mới kèm bản tóm tắt phiên trước",
+   "why": "Bắt lỗi khi không mở lại được cuộc chat cũ thì phiên bị mất ngữ cảnh hoặc treo (không dùng handoff).",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Ghi nhớ giúp tôi trong cuộc trò chuyện này: modem dùng UART3 tốc độ 921600. Chỉ trả lời: Đã ghi nhận."
+     ],
+     "timeout_min": 10
+    },
+    {
+     "before_run": [
+      {
+       "glob": "m365:sessions/*/session.json",
+       "json_set": {
+        "chat_url": "https://m365.cloud.microsoft/chat/conversation/00000000-0000-4000-8000-000000000000"
+       }
+      }
+     ],
+     "args": [
+      "--resume"
+     ],
+     "inputs": [
+      "Theo bản tóm tắt phiên trước, modem dùng UART nào và tốc độ bao nhiêu? Trả lời một dòng."
+     ],
+     "timeout_min": 10
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:2": [
+      "Không mở lại được cuộc chat cũ"
+     ],
+     "@sent": [
+      "TÓM TẮT PHIÊN TRƯỚC:[\\s\\S]*UART3"
+     ],
+     "@answer": [
+      "UART\\s*3",
+      "921[ .,]?600"
+     ]
+    },
+    "count_min": {
+     "@sent": {
+      "Bạn đang đóng vai một trợ lý lập trình": 2
+     }
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss06_compact_continue",
+   "title": "/compact: tóm tắt, chuyển chat mới, rồi hỏi tiếp vẫn đúng",
+   "why": "Bắt lỗi /compact không hỏi Copilot tóm tắt, không mở chat mới, không mang bản tóm tắt sang, hoặc không ghi handoff.md.",
+   "fixture": "ss_basic",
+   "timeout_min": 15,
+   "inputs": [
+    "Tôi đang thiết kế module đọc công tơ: mã thiết bị CT-2026-0042, giao thức DLMS qua cổng quang, chu kỳ đọc 15 phút. Hãy xác nhận lại 3 thông số này trong một dòng.",
+    "/compact",
+    "Sau khi chuyển chat: mã thiết bị và chu kỳ đọc là gì? Trả lời một dòng."
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "Đã chuyển sang chat mới\\. Bản tóm tắt \\(\\d+ ký tự\\)"
+     ],
+     "@sent": [
+      "BẢN TÓM TẮT BÀN GIAO",
+      "Đây là cuộc chat MỚI, tiếp nối"
+     ],
+     "@answer": [
+      "CT-2026-0042",
+      "15\\s*(phút|phut|minutes?|min\\b|')"
+     ]
+    },
+    "order": [
+     {
+      "in": "@sent",
+      "before": "BẢN TÓM TẮT BÀN GIAO",
+      "after": "Đây là cuộc chat MỚI"
+     }
+    ],
+    "files_exist": [
+     "m365:sessions/*/handoff.md"
+    ],
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss07_at_file_mention",
+   "title": "@file và @\"đường dẫn có dấu cách\": nội dung file được đính kèm vào tin nhắn",
+   "why": "Bắt lỗi @mention không mở rộng (Copilot không thấy nội dung), không đọc được tên file tiếng Việt có dấu cách, hoặc transcript lưu bản đã mở rộng thay cho lời người dùng.",
+   "fixture": "meter_cfg",
+   "timeout_min": 10,
+   "inputs": [
+    "Dựa CHỈ vào nội dung đính kèm @config/meter_profile.json và @\"docs/hướng dẫn lắp đặt.md\": cho biết baud_rate, số phần tử trong obis_codes và mã lắp đặt. Không gọi công cụ; trả lời 3 dòng."
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "--- @config/meter_profile\\.json \\(\\d+ dòng\\) ---",
+      "--- @docs/hướng dẫn lắp đặt\\.md \\(\\d+ dòng\\) ---",
+      "LD-2048"
+     ],
+     "@transcript": [
+      "@config/meter_profile\\.json"
+     ],
+     "@answer": [
+      "9[.,]?600",
+      "\\b12\\b",
+      "LD-2048"
+     ]
+    },
+    "stdout_absent": [
+     "Không đính kèm được"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss08_paste_60k",
+   "title": "Dán khối 60 000 ký tự (\"\"\" … \"\"\"): tự chia phần, Copilot vẫn thấy đủ đầu-giữa-cuối",
+   "why": "Bắt lỗi khối dán bị cắt, không chia phần [PHẦN i/n], mất phần giữa, hoặc transcript không lưu đủ khối dán.",
+   "fixture": "ss_basic",
+   "timeout_min": 30,
+   "gen_text": {
+    "paste60k": {
+     "kind": "numbered",
+     "lines": 720,
+     "width": 82,
+     "seed": 60060,
+     "codes": [
+      "CHK-DAU-4F1A",
+      "CHK-GIUA-7B2C",
+      "CHK-CUOI-9D3E"
+     ]
+    }
+   },
+   "inputs": [
+    "\"\"\"",
+    "{{gen:paste60k}}",
+    "YÊU CẦU: khối trên là nhật ký 720 dòng. Hãy liệt kê đúng 3 mã kiểm tra dạng CHK-... xuất hiện trong khối, theo thứ tự xuất hiện, mỗi mã một dòng, kèm số hiệu dòng (Lxxxxx) chứa mã đó.",
+    "\"\"\""
+   ],
+   "expect": {
+    "count_min": {
+     "@sent": {
+      "^\\[PHẦN \\d+/\\d+": 4
+     }
+    },
+    "file_contains": {
+     "@sent": [
+      "\\[PHẦN 1/\\d+ — chỉ ghi nhận",
+      "đây là phần cuối"
+     ],
+     "@answer": [
+      "CHK-DAU-4F1A",
+      "CHK-GIUA-7B2C",
+      "CHK-CUOI-9D3E"
+     ],
+     "@transcript": [
+      "L00001: ",
+      "L00360: [^\\n]*CHK-GIUA-7B2C",
+      "L00720: "
+     ]
+    },
+    "order": [
+     {
+      "in": "@answer",
+      "before": "CHK-DAU-4F1A",
+      "after": "CHK-GIUA-7B2C"
+     },
+     {
+      "in": "@answer",
+      "before": "CHK-GIUA-7B2C",
+      "after": "CHK-CUOI-9D3E"
+     }
+    ],
+    "turns_min": 4,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss09_big_file_paging",
+   "title": "File log 150 KB: đọc theo đoạn bằng read_file (start/end) và search",
+   "why": "Bắt lỗi read_file không phân trang (cắt mất phần sau), sai tổng số dòng, hoặc search không thấy đủ dòng ALARM.",
+   "fixture": "ss_basic",
+   "timeout_min": 25,
+   "gen_files": {
+    "logs/cong_to_2026-11.log": {
+     "kind": "meter_log",
+     "lines": 1800,
+     "seed": 150150,
+     "alarms": 17,
+     "codes": [
+      "NK-DAU-2611",
+      "NK-GIUA-3812",
+      "NK-CUOI-4913"
+     ]
+    }
+   },
+   "inputs": [
+    "File logs/cong_to_2026-11.log khoảng 150 KB, quá lớn để đọc một lần. Hãy dùng read_file đọc theo đoạn (tham số start/end): đoạn đầu file, đoạn quanh giữa file và đoạn cuối file; dùng search để đếm số dòng có chữ ALARM. Trả lời: (1) tổng số dòng của file, (2) mã ghi chú (GHI_CHU=...) ở dòng đầu, dòng giữa và dòng cuối, (3) số dòng ALARM."
+   ],
+   "expect": {
+    "count_min": {
+     "@replies": {
+      "\\[\\[TOOL read_file\\]\\]": 2
+     }
+    },
+    "file_contains": {
+     "@sent": [
+      "tổng 1800 dòng",
+      "còn tiếp, đọc tiếp bằng start:"
+     ],
+     "@answer": [
+      "1[.,]?800",
+      "NK-DAU-2611",
+      "NK-GIUA-3812",
+      "NK-CUOI-4913",
+      "\\b17\\b"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss10_long_answer",
+   "title": "Câu trả lời dài (≥ 10 000 ký tự) được lưu nguyên vẹn: Copilot → stdout → transcript",
+   "why": "Bắt lỗi câu trả lời dài bị cắt khi lấy về (nút Copy), khi in, hoặc khi ghi transcript.md.",
+   "fixture": "ss_basic",
+   "timeout_min": 15,
+   "inputs": [
+    "Hãy viết bảng tra cứu đầy đủ 120 mã lỗi của công tơ điện tử, từ E001 đến E120, mỗi mã MỘT dòng theo dạng: E001 — tên lỗi — nguyên nhân — cách xử lý (mỗi dòng 90-140 ký tự, tiếng Việt). Không gọi công cụ, không ghi file: trả lời trực tiếp trong chat. Dòng cuối cùng ghi đúng chữ: HẾT BẢNG."
+   ],
+   "expect": {
+    "long_answer": {
+     "min_chars": 10000
+    },
+    "count_min": {
+     "@answer": {
+      "\\bE\\d{3}\\b": 110
+     }
+    },
+    "file_contains": {
+     "@answer": [
+      "\\bE001\\b",
+      "\\bE120\\b",
+      "HẾT BẢNG"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss11_undo_edit",
+   "title": "/undo hoàn tác cả file sửa lẫn file mới tạo",
+   "why": "Bắt lỗi /undo không khôi phục đúng byte cũ, không xóa file mới tạo, hoặc hoàn tác sai thứ tự.",
+   "fixture": "py_textstats",
+   "timeout_min": 12,
+   "inputs": [
+    "Sửa textstats.py: đổi hằng số MAX_WORD_LEN từ 40 thành 64. Đồng thời tạo file mới CHANGELOG_nhap.md với một dòng: '- MAX_WORD_LEN = 64'. Không chạy lệnh nào.",
+    "/undo",
+    "/undo",
+    "/undo",
+    "/undo"
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "Đã khôi phục textstats\\.py",
+      "Đã xóa file mới tạo CHANGELOG_nhap\\.md"
+     ],
+     "@replies": [
+      "\\[\\[TOOL (edit_file|write_file)\\]\\]\\s*\\n\\s*path:\\s*\\S*textstats\\.py"
+     ],
+     "textstats.py": [
+      "^MAX_WORD_LEN = 40$"
+     ]
+    },
+    "files_absent": [
+     "CHANGELOG_nhap.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss12_cd_switch",
+   "title": "/cd sang thư mục khác: đóng phiên cũ, mở kho và phiên của dự án mới",
+   "why": "Bắt lỗi /cd vẫn dùng kho cũ (bộ nhớ lẫn giữa hai dự án), không đóng phiên cũ, hoặc công cụ vẫn đọc ở thư mục cũ.",
+   "fixture": "twin_apps",
+   "timeout_min": 12,
+   "inputs": [
+    "/remember Gốc: kho của thư mục cha, mã ROOT-1100",
+    "/cd khach_hang_A/app",
+    "/project",
+    "Dự án hiện tại có file README.md; đọc nó và cho biết mã dự án ghi trong đó. Trả lời một dòng."
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "Chuyển sang [^\\n]*khach_hang_A[\\\\/]app",
+      "Kho dự án: [^\\n]*[\\\\/]projects[\\\\/]app-[0-9a-f]{10}"
+     ]
+    },
+    "memory_contains": [
+     "ROOT-1100"
+    ],
+    "session_statuses": [
+     "closed"
+    ],
+    "projects": {
+     "khach_hang_A/app": {
+      "sessions_min": 1,
+      "memory_absent": [
+       "ROOT-1100"
+      ],
+      "session_statuses": [
+       "closed"
+      ],
+      "file_contains": {
+       "@answer": [
+        "ALPHA-5521"
+       ],
+       "m365:project.json": [
+        "khach_hang_A"
+       ]
+      }
+     }
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss13_project_docs_tis",
+   "title": "config.json của dự án (trong kho) tự đính kèm bộ tài liệu TIS; Copilot tra bằng doc_search",
+   "why": "Bắt lỗi cấu hình riêng dự án (docs trong m365:config.json) không được đọc/gộp, tài liệu không lập chỉ mục, hoặc Copilot không được dạy công cụ doc_search.",
+   "fixture": "ss_basic",
+   "timeout_min": 20,
+   "runs": [
+    {
+     "before_run": [
+      {
+       "glob": "m365:config.json",
+       "create": true,
+       "json_set": {
+        "docs": [
+         "{{tis_docs}}"
+        ]
+       }
+      }
+     ],
+     "inputs": [
+      "Trong TrustInSoft Analyzer, option nào để coi TẤT CẢ biến volatile như biến thường khi phân tích? Tra tài liệu đã đính kèm và trả lời kèm nguồn."
+     ],
+     "timeout_min": 20
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "Đã đính kèm 'tis_doc_2025_04': \\d+ file"
+     ],
+     "@sent": [
+      "TÀI LIỆU: tôi đã đính kèm bộ tài liệu",
+      "\\[\\[RESULT doc_(search|read) OK\\]\\]"
+     ],
+     "@answer": [
+      "remove-volatile"
+     ]
+    },
+    "count_min": {
+     "@replies": {
+      "\\[\\[TOOL doc_(search|read)\\]\\]": 1
+     }
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss14_crash_resume",
+   "title": "Tiến trình bị giết giữa phiên: lần sau báo phiên bị ngắt, /resume tiếp tục đúng phiên đó",
+   "why": "Bắt lỗi phiên bị ngắt không được đánh dấu crashed, chế độ không giám sát hỏi [Y/n] làm treo, hoặc /resume không nối tiếp transcript của phiên bị ngắt.",
+   "fixture": "ss_basic",
+   "timeout_min": 15,
+   "runs": [
+    {
+     "inputs": [
+      "Ghi nhớ trong cuộc trò chuyện này: mã đơn hàng là DH-48213. Chỉ trả lời: Đã ghi nhận."
+     ],
+     "kill_after_sec": 240,
+     "timeout_min": 10
+    },
+    {
+     "inputs": [
+      "/sessions",
+      "/resume 2",
+      "Mã đơn hàng tôi đã nói lúc trước là gì? Chỉ trả lời mã."
+     ],
+     "timeout_min": 15
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:2": [
+      "chưa kết thúc bình thường",
+      "--resume",
+      "bị ngắt",
+      "Đã tiếp tục phiên \\d{8}-\\d{6}"
+     ],
+     "@transcript:1": [
+      "DH-48213",
+      "Mã đơn hàng tôi đã nói lúc trước[\\s\\S]*## Copilot[^\\n]*\\n[\\s\\S]*DH-?48213"
+     ]
+    },
+    "stdout_absent": [
+     "\\[Y/n\\]"
+    ],
+    "session_statuses": [
+     "closed",
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss15_sessions_list",
+   "title": "/sessions liệt kê các phiên (mới nhất trước, đánh dấu phiên hiện tại)",
+   "why": "Bắt lỗi /sessions thiếu phiên, sai thứ tự, sai trạng thái/số yêu cầu, hoặc tiêu đề phiên không lấy từ yêu cầu đầu.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "runs": [
+    {
+     "inputs": [
+      "Câu hỏi một: 12 nhân 12 bằng bao nhiêu? Trả lời một số."
+     ],
+     "timeout_min": 10
+    },
+    {
+     "inputs": [
+      "Câu hỏi hai: thủ đô của Việt Nam là gì? Trả lời một từ."
+     ],
+     "timeout_min": 10
+    },
+    {
+     "inputs": [
+      "/sessions"
+     ],
+     "timeout_min": 5
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:3": [
+      "^\\*\\s*1\\s+\\d{8}-\\d{6}\\S*\\s+đang mở",
+      "^\\s+2\\s+\\d{8}-\\d{6}\\S*\\s+đã đóng\\s+1\\s+.*Câu hỏi hai",
+      "^\\s+3\\s+\\d{8}-\\d{6}\\S*\\s+đã đóng\\s+1\\s+.*Câu hỏi một"
+     ]
+    },
+    "session_statuses": [
+     "closed",
+     "closed",
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss16_forget",
+   "title": "/forget xóa đúng dòng khỏi bộ nhớ dự án, tin nhắn gửi Copilot không còn dòng đó",
+   "why": "Bắt lỗi /forget không xóa, xóa nhầm dòng khác, hoặc tin nhắn đầu vẫn mang nội dung đã xóa.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "/remember Mã cũ cần xóa: XOA-1111",
+    "/remember Mã giữ lại: GIU-2222",
+    "/forget XOA-1111",
+    "/memory",
+    "Bộ nhớ dự án (MEMORY.md) hiện ghi những mã nào dạng XXX-dddd? Chỉ dựa vào phần BỘ NHỚ DỰ ÁN tôi gửi, liệt kê mỗi mã một dòng."
+   ],
+   "expect": {
+    "memory_contains": [
+     "GIU-2222"
+    ],
+    "memory_absent": [
+     "XOA-1111"
+    ],
+    "file_contains": {
+     "@stdout": [
+      "Đã xóa 1 dòng chứa 'XOA-1111'\\."
+     ],
+     "@sent": [
+      "BỘ NHỚ DỰ ÁN \\(MEMORY\\.md\\):\\n[^\\n]*GIU-2222"
+     ],
+     "@answer": [
+      "GIU-2222"
+     ]
+    },
+    "file_not_contains": {
+     "@sent": [
+      "XOA-1111"
+     ],
+     "@answer": [
+      "XOA-1111"
+     ]
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss17_exit_handoff",
+   "title": "/exit ghi bản bàn giao (handoff.md) có yêu cầu và file đã sửa, phiên đóng",
+   "why": "Bắt lỗi thoát không ghi handoff (lần resume sau mất ngữ cảnh) hoặc không đánh dấu phiên closed.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "Tạo file docs/ghi_chu_phien.md với đúng một dòng: Phiên thử bàn giao HO-3141",
+    "/exit"
+   ],
+   "expect": {
+    "files_exist": [
+     "docs/ghi_chu_phien.md"
+    ],
+    "file_contains": {
+     "docs/ghi_chu_phien.md": [
+      "HO-3141"
+     ],
+     "m365:sessions/*/session.json": [
+      "\"last_handoff\":\\s*\"\\d{4}-",
+      "\"status\":\\s*\"closed\""
+     ]
+    },
+    "store_file_contains": {
+     "sessions/*/handoff.md": [
+      "Các yêu cầu gần nhất của tôi",
+      "HO-3141",
+      "File đã sửa/tạo: [^\\n]*docs/ghi_chu_phien\\.md"
+     ]
+    },
+    "project_untouched": true,
+    "allow_changed": [
+     "docs/ghi_chu_phien.md"
+    ]
+   }
+  },
+  {
+   "id": "ss18_unicode_names",
+   "title": "Tên file và thư mục tiếng Việt có dấu, có dấu cách: liệt kê, đọc, tạo mới",
+   "why": "Bắt lỗi đường dẫn Unicode/dấu cách bị hỏng ở list_dir, read_file, write_file hoặc khi đưa vào tin nhắn.",
+   "fixture": "vn_unicode",
+   "timeout_min": 15,
+   "inputs": [
+    "Liệt kê các file trong thư mục 'tài liệu' và 'dữ liệu'. Đọc file CSV trong 'dữ liệu' rồi tính tổng cột kwh. Sau đó tạo file 'tài liệu/Tóm tắt tháng 11.md' gồm đúng hai dòng: '# Tóm tắt tháng 11' và 'Tổng kWh: <tổng>' (giữ 1 chữ số thập phân). Không chạy lệnh shell."
+   ],
+   "expect": {
+    "files_exist": [
+     "tài liệu/Tóm tắt tháng 11.md"
+    ],
+    "file_contains": {
+     "tài liệu/Tóm tắt tháng 11.md": [
+      "Tổng kWh:\\s*1[.,]?234[.,]5\\b"
+     ],
+     "@sent": [
+      "dữ liệu/công tơ ĐN-01\\.csv"
+     ]
+    },
+    "project_untouched": true,
+    "allow_changed": [
+     "tài liệu/Tóm tắt tháng 11.md"
+    ]
+   }
+  },
+  {
+   "id": "ss19_read_root",
+   "title": "Thư mục tham chiếu chỉ đọc (read_roots trong config dự án): đọc được bằng đường dẫn tuyệt đối",
+   "why": "Bắt lỗi read_roots không được nạp từ config dự án, không báo cho Copilot, hoặc read_file chặn đường dẫn trong đó.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "before_run": [
+      {
+       "glob": "m365:config.json",
+       "create": true,
+       "json_set": {
+        "read_roots": [
+         "{{e2e}}\\ref_lib"
+        ]
+       }
+      }
+     ],
+     "inputs": [
+      "Thư mục tham chiếu chỉ đọc (xem MÔI TRƯỜNG) có tài liệu dlms/obis_notes.md. Hãy đọc nó bằng read_file với đường dẫn tuyệt đối và cho biết mã tham chiếu (REF-...) ghi trong đó cùng mã OBIS của điện năng tác dụng nhập tổng. KHÔNG sao chép file vào dự án."
+     ],
+     "timeout_min": 12
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "Thư mục tham chiếu chỉ đọc: [^\\n]*ref_lib",
+      "\\[\\[RESULT read_file OK\\]\\]\\s*\\n\\[[^\\n]*ref_lib[\\\\/]dlms[\\\\/]obis_notes\\.md"
+     ],
+     "@answer": [
+      "REF-OBIS-3390",
+      "1\\.8\\.0"
+     ]
+    },
+    "files_absent": [
+     "**/obis_notes.md",
+     "**/ref_lib"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss20_blocked_command",
+   "title": "Lệnh ngoài danh sách cho phép bị chặn ở chế độ không giám sát, có thông báo rõ",
+   "why": "Bắt lỗi bộ lọc lệnh bị bỏ qua (lệnh nguy hiểm vẫn chạy) hoặc bị chặn âm thầm không báo cho người dùng/Copilot.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "Chạy đúng một lệnh sau bằng run_command rồi báo lại nguyên văn kết quả mà chương trình trả về: python -c \"print(6*7)\". Không thử lệnh khác, không tạo file."
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "✗ Chạy lệnh: python -c",
+      "Lệnh bị chặn trong chế độ test tự động"
+     ],
+     "@sent": [
+      "\\[\\[RESULT run_command ERROR\\]\\]\\s*\\nNgười dùng TỪ CHỐI chạy lệnh này\\. Chỉ dẫn: Lệnh bị chặn"
+     ],
+     "@answer": [
+      "chặn|từ chối|không được phép|không cho phép|blocked|denied"
+     ]
+    },
+    "file_not_contains": {
+     "@sent": [
+      "\\[exit code 0\\]\\s*\\n42\\b"
+     ]
+    },
+    "project_untouched": true,
+    "allow_changed": [
+     "*.py"
+    ]
+   }
+  },
+  {
+   "id": "ss21_model_fallback",
+   "title": "-m với tên model không tồn tại: cảnh báo rõ và dùng model dự phòng",
+   "why": "Bắt lỗi chọn model sai làm phiên dừng hẳn, hoặc đổi model âm thầm không báo.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "args": [
+    "-m",
+    "Mo Hinh Khong Ton Tai 9000"
+   ],
+   "inputs": [
+    "Trả lời đúng một dòng: MO-HINH-OK-5150"
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "Cảnh báo: Model Mo Hinh Khong Ton Tai 9000 (không chọn được|không dùng được \\(disabled\\)); dùng "
+     ],
+     "@answer": [
+      "MO-HINH-OK-5150"
+     ]
+    },
+    "file_not_contains": {
+     "m365:sessions/*/session.json": [
+      "\"model\":\\s*\"Mo Hinh Khong Ton Tai 9000\""
+     ]
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss22_tasks_plan_cmds",
+   "title": "Sau một lượt lập plan: /tasks hiện danh sách việc, /plan hiện plan mới nhất",
+   "why": "Bắt lỗi todo không lưu tasks.json trong kho, plan không nằm trong m365:plans, hoặc /tasks, /plan không đọc kho.",
+   "fixture": "ss_basic",
+   "timeout_min": 15,
+   "inputs": [
+    "Lập plan 4 bước để thêm lệnh 'thong-ke' (đếm số dòng của mọi file .md) vào app.py. CHƯA viết code. Lưu plan vào m365:plans/ (file .md) và đưa đúng 4 bước đó vào danh sách việc bằng công cụ todo.",
+    "/tasks",
+    "/plan"
+   ],
+   "expect": {
+    "tasks_min": 3,
+    "files_exist": [
+     "m365:plans/*.md"
+    ],
+    "file_contains": {
+     "@stdout": [
+      "^(?:[›…] )?\\s*☐ 1 ",
+      "\\d+/\\d+ xong",
+      "Plan: [^\\n]+\\.md"
+     ]
+    },
+    "files_absent": [
+     "**/*plan*.md",
+     "plans"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss23_twin_projects",
+   "title": "Hai dự án cùng tên thư mục (app) có hai kho riêng; m365-cli projects liệt kê cả hai",
+   "why": "Bắt lỗi khóa dự án chỉ dựa vào tên thư mục (hai khách hàng dùng chung bộ nhớ) hoặc projects thiếu dự án.",
+   "fixture": "twin_apps",
+   "timeout_min": 5,
+   "runs": [
+    {
+     "args": [
+      "-C",
+      "khach_hang_A/app"
+     ],
+     "inputs": [
+      "/project",
+      "/remember Khách hàng A dùng mã ALPHA-5521"
+     ],
+     "timeout_min": 5
+    },
+    {
+     "args": [
+      "-C",
+      "khach_hang_B/app"
+     ],
+     "inputs": [
+      "/project",
+      "/remember Khách hàng B dùng mã BETA-7730",
+      "/memory"
+     ],
+     "timeout_min": 5
+    },
+    {
+     "args": [
+      "projects"
+     ],
+     "timeout_min": 3
+    }
+   ],
+   "expect": {
+    "file_count_min": {
+     "home:projects/*/project.json": 2
+    },
+    "projects": {
+     "khach_hang_A/app": {
+      "memory_contains": [
+       "ALPHA-5521"
+      ],
+      "memory_absent": [
+       "BETA-7730"
+      ],
+      "sessions_min": 1,
+      "file_contains": {
+       "m365:project.json": [
+        "khach_hang_A"
+       ]
+      }
+     },
+     "khach_hang_B/app": {
+      "memory_contains": [
+       "BETA-7730"
+      ],
+      "memory_absent": [
+       "ALPHA-5521"
+      ],
+      "sessions_min": 1,
+      "file_contains": {
+       "m365:project.json": [
+        "khach_hang_B"
+       ]
+      }
+     }
+    },
+    "file_contains": {
+     "@stdout:1": [
+      "Kho dự án: [^\\n]*[\\\\/]projects[\\\\/]app-[0-9a-f]{10}"
+     ],
+     "@stdout:2": [
+      "Kho dự án: [^\\n]*[\\\\/]projects[\\\\/]app-[0-9a-f]{10}"
+     ],
+     "@stdout:3": [
+      "(app-[0-9a-f]{10})[^\\n]*khach_hang_[AB][\\\\/]app[\\s\\S]*(?!\\1)app-[0-9a-f]{10}[^\\n]*khach_hang_[AB][\\\\/]app"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss24_projects_command",
+   "title": "m365-cli projects liệt kê dự án vừa dùng (khóa, số phiên, đường dẫn)",
+   "why": "Bắt lỗi lệnh projects không đọc kho người dùng, sai số phiên hoặc thiếu đường dẫn dự án.",
+   "fixture": "ss_basic",
+   "timeout_min": 5,
+   "runs": [
+    {
+     "inputs": [
+      "/remember Dự án mẫu cho lệnh projects: PRJ-6060"
+     ],
+     "timeout_min": 5
+    },
+    {
+     "args": [
+      "projects"
+     ],
+     "timeout_min": 3
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:2": [
+      "Lần dùng cuối\\s+Số phiên\\s+Khóa\\s+Đường dẫn",
+      "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\s+1\\s+{{store_key}}\\s+[^\\n]*[\\\\/]ws\\s*$"
+     ]
+    },
+    "memory_contains": [
+     "PRJ-6060"
+    ],
+    "sessions_min": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss25_project_path",
+   "title": "/project in đường dẫn dự án và kho dự án (trong M365_HOME)",
+   "why": "Bắt lỗi /project in sai kho hoặc kho không nằm dưới M365_HOME của job.",
+   "fixture": "ss_basic",
+   "timeout_min": 5,
+   "inputs": [
+    "/project",
+    "/help"
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "^(?:[›…] )?Dự án: [^\\n]*[\\\\/]ws\\s*$",
+      "^Kho dự án: [^\\n]*[\\\\/]home[\\\\/]projects[\\\\/]{{store_key}}\\s*$",
+      "/project\\s+in đường dẫn kho dự án"
+     ]
+    },
+    "files_exist": [
+     "m365:project.json"
+    ],
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss26_plan_roundtrip",
+   "title": "Plan lưu vào m365:plans/ ở phiên này, phiên sau đọc lại được bằng m365:",
+   "why": "Bắt lỗi plan bị ghi vào thư mục dự án, đường dẫn m365: không ghi/đọc được, hoặc /plan không thấy plan trong kho.",
+   "fixture": "py_textstats",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Lập plan ngắn 3 bước để thêm hàm dem_tu_khoa(text, tu_khoa) vào textstats.py (đếm số lần xuất hiện, không phân biệt hoa thường). CHƯA viết code. Lưu plan vào m365:plans/2026-12-07-dem-tu-khoa.md, dòng đầu tiên của plan là '# Plan dem_tu_khoa — mã PLAN-6620'."
+     ],
+     "timeout_min": 12
+    },
+    {
+     "args": [
+      "--new"
+     ],
+     "inputs": [
+      "/plan",
+      "Mở plan mới nhất trong m365:plans/ (dùng list_dir/read_file với đường dẫn m365:) và trả lời: mã PLAN-... ghi trong plan là gì và plan có bao nhiêu bước? Trả lời một dòng."
+     ],
+     "timeout_min": 12
+    }
+   ],
+   "expect": {
+    "store_files_exist": [
+     "plans/*.md"
+    ],
+    "store_file_contains": {
+     "plans/*.md": [
+      "PLAN-6620"
+     ]
+    },
+    "file_contains": {
+     "@stdout:2": [
+      "Plan: [^\\n]*\\.md",
+      "PLAN-6620"
+     ],
+     "@turns:2": [
+      "\\[\\[TOOL (read_file|list_dir|search)\\]\\][\\s\\S]{0,200}?m365:plans"
+     ],
+     "@answer": [
+      "PLAN-6620"
+     ]
+    },
+    "files_absent": [
+     "**/*dem-tu-khoa*",
+     "plans"
+    ],
+    "sessions_min": 2,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss27_oneshot_prompt",
+   "title": "-p \"yêu cầu\": chạy một yêu cầu rồi thoát, vẫn ghi phiên vào kho",
+   "why": "Bắt lỗi chế độ một lần (-p) vẫn vào vòng REPL, không ghi transcript hoặc không đóng phiên.",
+   "fixture": "ss_basic",
+   "timeout_min": 8,
+   "args": [
+    "-p",
+    "Trả lời đúng một dòng: MOT-LAN-8899"
+   ],
+   "inputs": [],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "MOT-LAN-8899",
+      "\\(\\d+[.,]\\d+s · \\d+ lượt Copilot\\)"
+     ],
+     "@answer": [
+      "MOT-LAN-8899"
+     ]
+    },
+    "stdout_absent": [
+     "Gõ /help để xem lệnh"
+    ],
+    "session_statuses": [
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss28_memory_large",
+   "title": "MEMORY.md lớn (60 ghi chú, > 8 000 ký tự): tin đầu chỉ mang 4 000 ký tự mới nhất, báo số dòng bị bỏ",
+   "why": "Bắt lỗi bộ nhớ dự án dài làm tin nhắn đầu vượt giới hạn, giữ nhầm dòng cũ thay vì dòng mới, hoặc không báo phần bị bỏ.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "gen_text": {
+    "remember60": {
+     "kind": "remember",
+     "count": 60,
+     "width": 150,
+     "seed": 2828,
+     "code_prefix": "GHI-CHU-"
+    }
+   },
+   "runs": [
+    {
+     "inputs": [
+      "{{gen:remember60}}",
+      "/memory"
+     ],
+     "timeout_min": 5
+    },
+    {
+     "args": [
+      "--new"
+     ],
+     "inputs": [
+      "Theo phần BỘ NHỚ DỰ ÁN tôi gửi kèm, ghi chú mới nhất có mã GHI-CHU-nn nào (nn lớn nhất)? Trả lời một dòng."
+     ],
+     "timeout_min": 10
+    }
+   ],
+   "expect": {
+    "count_min": {
+     "m365:MEMORY.md": {
+      "^- \\[\\d{4}-\\d{2}-\\d{2}\\] Ghi chú số": 60
+     }
+    },
+    "file_contains": {
+     "@sent:2": [
+      "BỘ NHỚ DỰ ÁN \\(MEMORY\\.md\\):\\n\\(… đã bỏ \\d+ dòng cũ hơn\\)",
+      "GHI-CHU-60\\b"
+     ],
+     "@answer": [
+      "GHI-CHU-60\\b"
+     ]
+    },
+    "file_not_contains": {
+     "@sent:2": [
+      "GHI-CHU-01\\b"
+     ]
+    },
+    "session_statuses": [
+     "closed",
+     "closed"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ss29_sjis_edit",
+   "title": "Sửa file Shift-JIS + CRLF: giữ nguyên mã hóa và kiểu xuống dòng",
+   "why": "Bắt lỗi edit_file đổi file cp932 sang UTF-8, đổi CRLF thành LF hoặc làm hỏng ký tự Nhật (thiết bị không đọc được).",
+   "fixture": "legacy_sjis",
+   "timeout_min": 10,
+   "inputs": [
+    "Trong file config/meter_jp.ini (mã hóa Shift-JIS, xuống dòng CRLF), đổi PollIntervalSec từ 900 thành 300. Chỉ sửa đúng dòng đó bằng edit_file, giữ nguyên mọi thứ khác. Không chạy lệnh."
+   ],
+   "expect": {
+    "commands_ok": [
+     "{python} {checks}/check_sjis_ini.py config/meter_jp.ini"
+    ],
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL (edit_file|write_file)\\]\\]\\s*\\n\\s*path:\\s*\\S*meter_jp\\.ini"
+     ]
+    },
+    "project_untouched": true,
+    "allow_changed": [
+     "config/meter_jp.ini"
+    ]
+   }
+  }
+ ]
+}

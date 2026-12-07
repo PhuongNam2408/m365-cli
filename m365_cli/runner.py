@@ -615,7 +615,9 @@ def workspace_snapshot(ws: Path) -> dict:
 def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
     """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy; a glob starting
     with `m365:` is relative to the job's project store instead). Returns how many files were changed.
-    A glob that leaves the workspace (or the store) raises ValueError."""
+    With "create": true and a plain path (no wildcard) that matches nothing, the file is created with the keys
+    (e.g. the project's m365:config.json before the first run). A glob that leaves the workspace (or the store)
+    raises ValueError."""
     changed = 0
     for step in steps or []:
         pat = str(step.get("glob", ""))
@@ -624,6 +626,14 @@ def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
             pat, base = pat[5:], store
         if not pat or Path(pat).is_absolute() or re.match(r"^([a-zA-Z]:|[\\/])", pat) or ".." in re.split(r"[\\/]", pat):
             raise ValueError(f"before_run: glob phải là đường dẫn tương đối trong workspace ({pat!r})")
+        if step.get("create") and (re.search(r"[*?\[]", pat) or ":" in pat):
+            raise ValueError(f"before_run: create cần một đường dẫn cụ thể trong workspace hoặc kho dự án ({pat!r})")
+        if step.get("create") and not (base / pat).exists():
+            target = base / pat
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(step.get("json_set") or {}, ensure_ascii=False, indent=2), encoding="utf-8")
+            changed += 1
+            continue
         for f in sorted(base.glob(pat)):
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))

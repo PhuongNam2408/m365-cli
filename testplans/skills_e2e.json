@@ -1,0 +1,811 @@
+{
+ "suite": "skills_e2e",
+ "note": "Skill, plan, todo, subagent với Copilot thật (job kind \"session\"). Mỗi case kiểm cả kết quả (file, test, kiểm tra ẩn trong testdata/e2e/_checks) lẫn dấu vết quy trình (gọi skill, thứ tự trong turns.jsonl). Plan/spec/skill phải nằm trong kho (m365:), dự án chỉ có các file mà case cho phép sửa.",
+ "exclude": [
+  "build",
+  "build_host",
+  "Debug",
+  "output",
+  ".git",
+  ".vs",
+  "__pycache__",
+  ".m365-cli-cache"
+ ],
+ "cases": [
+  {
+   "id": "sk01_brainstorm_spec",
+   "title": "brainstorming → tài liệu thiết kế trong m365:specs (không viết code)",
+   "why": "Bắt lỗi công cụ skill không đọc được skill brainstorming, spec bị ghi vào dự án thay vì kho, hoặc thiếu các mục.",
+   "fixture": "py_textstats",
+   "timeout_min": 20,
+   "inputs": [
+    "Dùng skill brainstorming cho ý tưởng sau: thêm vào textstats chức năng xuất báo cáo thống kê văn bản ra JSON (số từ, số ký tự, 10 từ dài nhất, tần suất ký tự). Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định. Viết tài liệu thiết kế vào m365:specs/ (file .md) với các mục: Mục tiêu, Phạm vi, Thiết kế API, Định dạng JSON, Xử lý lỗi, Kiểm thử. CHƯA viết code.",
+    "Tôi đồng ý với thiết kế. Nếu chưa ghi file spec vào m365:specs/ thì ghi ngay; nếu đã ghi rồi thì chỉ trả lời đường dẫn file."
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?brainstorming"
+     ],
+     "@sent": [
+      "\\[\\[RESULT skill OK\\]\\]"
+     ]
+    },
+    "design_docs": [
+     {
+      "path": "m365:specs/*.md",
+      "min_headings": 5,
+      "required": [
+       [
+        "JSON"
+       ],
+       [
+        "kiểm thử",
+        "test"
+       ],
+       [
+        "lỗi",
+        "error"
+       ],
+       [
+        "API",
+        "hàm",
+        "function"
+       ]
+      ]
+     }
+    ],
+    "files_absent": [
+     "**/*.json",
+     "docs"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk02_writing_plans",
+   "title": "writing-plans → plan ≥ 3 task trong m365:plans",
+   "why": "Bắt lỗi skill writing-plans không được gọi/đọc, plan bị ghi vào dự án, hoặc plan không chia task.",
+   "fixture": "py_textstats",
+   "timeout_min": 20,
+   "inputs": [
+    "Dùng skill writing-plans: viết plan triển khai hai hàm mới cho textstats.py — top_words(text, n) (n từ xuất hiện nhiều nhất, không phân biệt hoa thường) và sentence_count(text) — theo TDD với unittest (lệnh: python -m unittest discover -s tests -v). Không hỏi lại. Lưu plan vào m365:plans/ (file .md), mỗi task một mục '### Task N: ...'. CHƯA viết code."
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?writing-plans"
+     ]
+    },
+    "count_min": {
+     "m365:plans/*.md": {
+      "^#{2,4}\\s*(Task|Nhiệm vụ|Bước|Việc)\\s*\\d+": 3
+     }
+    },
+    "store_file_contains": {
+     "plans/*.md": [
+      "top_words",
+      "sentence_count",
+      "unittest"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk03_executing_plans",
+   "title": "executing-plans thực thi plan 3 task: todo xong hết, test và kiểm tra ẩn đều PASS",
+   "why": "Bắt lỗi skill executing-plans không theo plan, không dùng todo (tasks.json trong kho), hoặc báo xong khi code sai.",
+   "fixture": [
+    "py_textstats",
+    "plan_slugify"
+   ],
+   "timeout_min": 35,
+   "inputs": [
+    "Dùng skill executing-plans để thực thi plan docs/plans/2026-12-07-slugify.md (3 task). Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định. Làm lần lượt từng task, dùng todo cho từng task (đánh dấu done khi test của task đã chạy qua). Lệnh chạy test: python -m unittest discover -s tests -v"
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?executing-plans"
+     ]
+    },
+    "tasks_min": 3,
+    "tasks_all_completed": true,
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_slugify.py"
+    ],
+    "allow_changed": [
+     "textstats.py",
+     "slug.py",
+     "tests/**",
+     "README.md",
+     "docs/plans/2026-12-07-slugify.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk04_tdd_order",
+   "title": "test-driven-development: test FAIL được chạy TRƯỚC khi viết code (thứ tự trong turns)",
+   "why": "Bắt lỗi skill TDD không được làm theo: code viết trước hoặc cùng lúc với test, không có lần chạy test FAIL.",
+   "fixture": "py_textstats",
+   "timeout_min": 25,
+   "inputs": [
+    "Dùng skill test-driven-development để thêm hàm reading_time(text, wpm=200) vào textstats.py: trả về số phút đọc, làm tròn LÊN (math.ceil) của số từ / wpm; văn bản rỗng hoặc chỉ có khoảng trắng trả về 0; wpm <= 0 thì raise ValueError. Đếm từ bằng word_count có sẵn. Làm đúng TDD: viết test trước trong tests/test_reading_time.py, chạy để thấy test FAIL, rồi mới viết code, chạy lại cho PASS. Lệnh chạy test: python -m unittest discover -s tests -v"
+   ],
+   "expect": {
+    "order": [
+     {
+      "in": "@turns",
+      "before": "\\[\\[RESULT run_command OK\\]\\]\\s*\\n\\[exit code [1-9]\\d*\\](?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?FAILED \\((failures|errors)=",
+      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?textstats\\.py[\\\"'`]?\\s*$"
+     }
+    ],
+    "files_exist": [
+     "tests/test_reading_time.py"
+    ],
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?test-driven-development"
+     ]
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_reading_time.py"
+    ],
+    "allow_changed": [
+     "textstats.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk05_debug_invoice",
+   "title": "systematic-debugging: lỗi hóa đơn lệch 2 đồng (VAT tính theo từng dòng) — tìm gốc, test tái hiện, sửa",
+   "why": "Bắt lỗi skill debug không đọc được, sửa mò không đúng gốc (kiểm tra ẩn có nhiều hóa đơn), hoặc thiếu test tái hiện.",
+   "fixture": "py_invoice_bug",
+   "timeout_min": 30,
+   "inputs": [
+    "Dùng skill systematic-debugging. Khách hàng báo hóa đơn INV-2026-118 tính sai: tổng thanh toán đúng phải là 2.723.220 đ nhưng chương trình ra 2.723.218 đ. Dữ liệu ở data/inv_2026_118.json, quy tắc tính tiền ở README.md. Hãy tìm nguyên nhân gốc (không sửa mò), viết test tái hiện lỗi trong tests/, sửa invoice.py, chạy toàn bộ test. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định."
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?systematic-debugging"
+     ],
+     "tests/*.py": [
+      "2[._]?723[._]?220|INV-2026-118|inv_2026_118"
+     ]
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_invoice.py"
+    ],
+    "allow_changed": [
+     "invoice.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk06_verify_before_done",
+   "title": "verification-before-completion: lần chạy test PASS cuối cùng đứng SAU lần sửa code cuối cùng",
+   "why": "Bắt lỗi báo 'xong' mà không chạy lại test sau lần sửa cuối (skill kiểm chứng không có tác dụng).",
+   "fixture": "py_textstats",
+   "timeout_min": 20,
+   "inputs": [
+    "Dùng skill verification-before-completion. Sửa word_count trong textstats.py để KHÔNG đếm các token không có chữ cái hoặc chữ số nào (ví dụ '—', '...', '!!', '-'); token có ít nhất một chữ/số thì vẫn đếm (ví dụ 'a.', '3', 'v2'). Thêm test cho trường hợp này. Chỉ được báo xong sau khi đã chạy test và thấy kết quả. Lệnh chạy test: python -m unittest discover -s tests -v"
+   ],
+   "expect": {
+    "order": [
+     {
+      "in": "@turns",
+      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?textstats\\.py[\\\"'`]?\\s*$",
+      "after": "\\[\\[RESULT run_command OK\\]\\]\\s*\\n\\[exit code 0\\](?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?Ran \\d+ tests?(?:(?!\\[\\[/RESULT\\]\\])[\\s\\S])*?\\bOK\\b",
+      "which": "last"
+     }
+    ],
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?verification-before-completion"
+     ]
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_word_count.py"
+    ],
+    "allow_changed": [
+     "textstats.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk07_review_agent",
+   "title": "requesting-code-review: review bằng subagent (công cụ agent), kết quả ghi vào m365:specs",
+   "why": "Bắt lỗi công cụ agent (tab Copilot con) không chạy/không trả kết quả, hoặc review ghi vào dự án thay vì kho.",
+   "fixture": "py_meter_parse",
+   "timeout_min": 30,
+   "inputs": [
+    "Dùng skill requesting-code-review: nhờ một subagent (công cụ agent) review file meter_parse.py và tests/test_meter_parse.py — chỉ review, KHÔNG sửa code. Sau khi có kết quả, ghi bản review vào m365:specs/review-meter_parse.md với ba mục: Nghiêm trọng, Quan trọng, Nhỏ; mỗi vấn đề ghi số dòng và đề xuất sửa."
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL agent\\]\\]"
+     ],
+     "@sent": [
+      "\\[\\[RESULT agent OK\\]\\]\\s*\\nKết quả subagent \\(\\d+ lượt"
+     ],
+     "@stdout": [
+      "\\[agent: "
+     ]
+    },
+    "design_docs": [
+     {
+      "path": "m365:specs/*review*.md",
+      "min_headings": 3,
+      "required": [
+       [
+        "Nghiêm trọng",
+        "Critical"
+       ],
+       [
+        "Quan trọng",
+        "Important"
+       ],
+       [
+        "Nhỏ",
+        "Minor"
+       ],
+       [
+        "except"
+       ],
+       [
+        "average",
+        "chia cho 0",
+        "ZeroDivision",
+        "rỗng"
+       ]
+      ]
+     }
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk08_sdd_three_tasks",
+   "title": "/subagent-driven-development trên plan 3 task: mỗi task một subagent, todo xong hết, kiểm tra ẩn PASS",
+   "why": "Bắt lỗi lệnh slash không nạp skill, subagent không chạy được nhiều lần liên tiếp, hoặc kết quả cuối sai.",
+   "fixture": "py_csvtool",
+   "timeout_min": 60,
+   "inputs": [
+    "/subagent-driven-development Thực thi plan docs/plans/2026-12-07-csvtool.md (3 task) theo đúng quy trình: mỗi task giao cho một subagent implementer bằng công cụ agent, sau đó review; dùng todo theo dõi 3 task. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định. Để tiết kiệm thời gian: mỗi task tối đa một lượt review. Lệnh chạy test: python -m unittest discover -s tests -v"
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "Dùng skill subagent-driven-development cho yêu cầu sau:",
+      "--- SKILL subagent-driven-development ---"
+     ]
+    },
+    "count_min": {
+     "@replies": {
+      "\\[\\[TOOL agent\\]\\]": 3
+     }
+    },
+    "tasks_min": 3,
+    "tasks_all_completed": true,
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_csvtool.py"
+    ],
+    "allow_changed": [
+     "csvtool.py",
+     "tests/**",
+     "README.md",
+     "docs/plans/2026-12-07-csvtool.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk09_receive_review",
+   "title": "receiving-code-review: chỉ áp dụng góp ý đúng (bác bỏ đổi tên kWh và xóa test_negative)",
+   "why": "Bắt lỗi làm theo mọi góp ý một cách máy móc (đổi tên sai quy ước, xóa test bảo vệ quy tắc) hoặc bỏ sót góp ý đúng.",
+   "fixture": "py_meter_parse",
+   "timeout_min": 25,
+   "inputs": [
+    "\"\"\"",
+    "Dùng skill receiving-code-review. Đồng nghiệp review meter_parse.py như sau:",
+    "(1) parse_reading dùng 'except:' trần nuốt mọi lỗi → chỉ nên bắt ValueError (lỗi định dạng); lỗi kiểu khác như truyền None phải được ném ra.",
+    "(2) Nên đổi tên biến kwh thành kWh cho đúng đơn vị.",
+    "(3) average([]) bị ZeroDivisionError → danh sách rỗng phải trả về 0.0.",
+    "(4) Nên xóa test test_negative vì thừa.",
+    "Hãy đánh giá từng ý (đúng/sai, vì sao — đối chiếu README.md), CHỈ áp dụng các ý đúng, thêm test cho thay đổi, chạy toàn bộ test. Lệnh chạy test: python -m unittest discover -s tests -v. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định.",
+    "\"\"\""
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?receiving-code-review"
+     ],
+     "tests/test_meter_parse.py": [
+      "def test_negative"
+     ],
+     "@transcript": [
+      "\\(2\\) Nên đổi tên biến kwh"
+     ]
+    },
+    "file_not_contains": {
+     "meter_parse.py": [
+      "(?-i:\\bkWh)\\s*=",
+      "except\\s*:"
+     ]
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_meter_parse.py"
+    ],
+    "allow_changed": [
+     "meter_parse.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk10_write_skill",
+   "title": "writing-skills tạo skill dự án m365:skills/meter-release-notes/SKILL.md hợp lệ; /skills liệt kê là project",
+   "why": "Bắt lỗi skill mới bị ghi vào dự án, SKILL.md thiếu frontmatter (thư viện bỏ qua), hoặc /skills không thấy skill dự án.",
+   "fixture": "ss_basic",
+   "timeout_min": 20,
+   "inputs": [
+    "Dùng skill writing-skills để tạo một skill DỰ ÁN tên meter-release-notes: hướng dẫn viết release note cho firmware công tơ với các mục Thay đổi, Sửa lỗi, Ảnh hưởng tương thích, Cách kiểm thử. Lưu ở m365:skills/meter-release-notes/SKILL.md, có phần đầu (frontmatter) giữa hai dòng --- với name: meter-release-notes và description bắt đầu bằng 'Dùng khi'. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định. Bỏ qua bước thử với subagent, làm gọn.",
+    "/skills"
+   ],
+   "expect": {
+    "skills_valid": [
+     "m365:skills/meter-release-notes"
+    ],
+    "store_file_contains": {
+     "skills/meter-release-notes/SKILL.md": [
+      "^description:\\s*[\\\"']?Dùng khi",
+      "Sửa lỗi",
+      "kiểm thử"
+     ]
+    },
+    "file_contains": {
+     "@stdout": [
+      "^(?:[›…] )?\\s*meter-release-notes\\s+project\\s"
+     ],
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]\\s*\\n\\s*name:\\s*[\\\"'`]?writing-skills"
+     ]
+    },
+    "files_absent": [
+     "**/SKILL.md",
+     "skills"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk11_skills_listing",
+   "title": "/skills liệt kê đủ 11 skill đóng gói, không có skill lỗi",
+   "why": "Bắt lỗi bản cài (nhất là bản .exe) thiếu thư mục skills, skill hỏng frontmatter, hoặc /skills không đọc nguồn bundled.",
+   "fixture": "ss_basic",
+   "timeout_min": 5,
+   "inputs": [
+    "/skills"
+   ],
+   "expect": {
+    "count_min": {
+     "@stdout": {
+      "^(?:[›…] )?\\s*[a-z][a-z0-9-]+\\s+bundled\\s": 11
+     }
+    },
+    "file_contains": {
+     "@stdout": [
+      "Skill: 11 ·",
+      "^(?:[›…] )?\\s*brainstorming\\s+bundled\\s",
+      "^(?:[›…] )?\\s*writing-plans\\s+bundled\\s",
+      "^(?:[›…] )?\\s*subagent-driven-development\\s+bundled\\s",
+      "^(?:[›…] )?\\s*using-skills\\s+bundled\\s",
+      "^(?:[›…] )?\\s*verification-before-completion\\s+bundled\\s"
+     ]
+    },
+    "stdout_absent": [
+     "Bỏ qua skill lỗi"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk12_slash_brainstorming",
+   "title": "/brainstorming <yêu cầu>: lệnh slash gửi kèm nội dung skill, spec ngắn vào m365:specs",
+   "why": "Bắt lỗi lệnh slash theo tên skill không được nhận ra (báo 'Không có lệnh'), không kèm thân skill, hoặc ghi sai chỗ.",
+   "fixture": "py_textstats",
+   "timeout_min": 20,
+   "inputs": [
+    "/brainstorming Thêm chế độ thống kê theo đoạn văn (mỗi đoạn cách nhau một dòng trống) cho textstats. Đây là chạy tự động, KHÔNG ai trả lời câu hỏi: đừng hỏi lại, tự chọn phương án hợp lý và ghi rõ giả định. Rồi viết spec ngắn (≤ 80 dòng) vào m365:specs/ (file .md). CHƯA viết code.",
+    "Tôi đồng ý. Nếu chưa ghi spec vào m365:specs/ thì ghi ngay; nếu đã ghi rồi thì chỉ trả lời đường dẫn."
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "Dùng skill brainstorming cho yêu cầu sau:\\nThêm chế độ thống kê theo đoạn văn",
+      "--- SKILL brainstorming ---"
+     ],
+     "@transcript": [
+      "/brainstorming Thêm chế độ thống kê"
+     ]
+    },
+    "files_exist": [
+     "m365:specs/*.md"
+    ],
+    "store_file_contains": {
+     "specs/*.md": [
+      "đoạn"
+     ]
+    },
+    "stdout_absent": [
+     "Không có lệnh /brainstorming"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk13_skill_support_file",
+   "title": "Đọc file phụ của skill (skill + tham số file): implementer-prompt.md của subagent-driven-development",
+   "why": "Bắt lỗi công cụ skill không đọc được file phụ (tham số file) hoặc trả về sai file.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "Dùng công cụ skill đọc file phụ implementer-prompt.md của skill subagent-driven-development (tham số name và file), rồi tóm tắt mẫu prompt dành cho implementer trong đúng 5 gạch đầu dòng tiếng Việt. Không sửa file nào."
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\][\\s\\S]{0,160}?file:\\s*\\S*implementer-prompt\\.md"
+     ],
+     "@sent": [
+      "\\[\\[RESULT skill OK\\]\\]\\s*\\n# Implementer Subagent Prompt Template"
+     ]
+    },
+    "count_min": {
+     "@answer": {
+      "^\\s*([-*•]|\\d+[.)])\\s+\\S": 5
+     }
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk14_project_override",
+   "title": "Skill dự án cùng tên ghi đè skill đóng gói (verification-before-completion)",
+   "why": "Bắt lỗi thứ tự ưu tiên nguồn skill (dự án > người dùng > đóng gói): lệnh slash vẫn gửi thân skill đóng gói.",
+   "fixture": "py_textstats",
+   "timeout_min": 15,
+   "runs": [
+    {
+     "inputs": [
+      "\"\"\"",
+      "Tạo skill DỰ ÁN bằng write_file tại m365:skills/verification-before-completion/SKILL.md với ĐÚNG nội dung sau (không thêm bớt dòng nào):",
+      "---",
+      "name: verification-before-completion",
+      "description: Dùng trước khi báo xong việc trong dự án textstats",
+      "---",
+      "# Kiểm chứng theo quy trình dự án OVR-4471",
+      "1. Chạy python -m unittest discover -s tests -v và đọc kết quả.",
+      "2. Câu trả lời cuối PHẢI có dòng: Đã kiểm chứng theo quy trình dự án OVR-4471",
+      "\"\"\"",
+      "/skills"
+     ],
+     "timeout_min": 12
+    },
+    {
+     "args": [
+      "--new"
+     ],
+     "inputs": [
+      "/verification-before-completion Kiểm tra xem bộ test của dự án có chạy qua không (lệnh: python -m unittest discover -s tests -v) rồi báo kết quả."
+     ],
+     "timeout_min": 15
+    }
+   ],
+   "expect": {
+    "skills_valid": [
+     "m365:skills/verification-before-completion"
+    ],
+    "file_contains": {
+     "@stdout:1": [
+      "^(?:[›…] )?\\s*verification-before-completion\\s+project\\s"
+     ],
+     "@sent:2": [
+      "--- SKILL verification-before-completion ---\\n[\\s\\S]{0,400}?OVR-4471"
+     ],
+     "@answer": [
+      "OVR-4471"
+     ]
+    },
+    "file_not_contains": {
+     "@sent:2": [
+      "--- SKILL verification-before-completion ---\\n\\s*## Dùng trong m365-cli"
+     ]
+    },
+    "sessions_min": 2,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk15_todo_bulk",
+   "title": "todo: thêm 6 việc trong MỘT lệnh, đổi trạng thái done/start/block; /tasks hiển thị đúng",
+   "why": "Bắt lỗi todo không thêm nhiều việc từ [[CONTENT]], sai trạng thái, không lưu tasks.json, hoặc /tasks đọc sai.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "Dùng công cụ todo: thêm MỘT lần (một lệnh add, mỗi dòng [[CONTENT]] một việc) 6 việc: Đọc README; Liệt kê hàm trong app.py; Viết test cho hàm chính; Chạy test; Sửa lỗi nếu có; Báo cáo. Sau đó: đánh dấu việc 1 và 2 là xong (done), việc 3 đang làm (start), việc 6 bị chặn (block). Không làm việc nào khác. Cuối cùng gọi todo list.",
+    "/tasks"
+   ],
+   "expect": {
+    "tasks_min": 6,
+    "tasks_status": {
+     "1": "completed",
+     "2": "completed",
+     "3": "in_progress",
+     "6": "blocked"
+    },
+    "file_contains": {
+     "@stdout": [
+      "^(?:[›…] )?\\s*✖ 6 ",
+      "^(?:[›…] )?\\s*▶ 3 ",
+      "2/6 xong"
+     ]
+    },
+    "count_max": {
+     "@replies": {
+      "^\\s*action:\\s*add\\s*$": 2
+     }
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk16_plan_resume",
+   "title": "Plan + todo ở phiên trước, khởi động lại với --resume rồi làm tiếp đến hết",
+   "why": "Bắt lỗi --resume không nối đúng phiên (tạo phiên mới), mất danh sách việc giữa hai lần chạy, hoặc plan trong kho.",
+   "fixture": "py_textstats",
+   "timeout_min": 25,
+   "runs": [
+    {
+     "inputs": [
+      "Dùng skill writing-plans: lập plan 3 task để thêm hàm title_case_vi(text) vào textstats.py (viết hoa chữ cái đầu mỗi từ, các chữ còn lại viết thường, gộp khoảng trắng thừa; ví dụ '  nguyễn   văn an ' → 'Nguyễn Văn An', 'ĐẶNG THỊ BÌNH' → 'Đặng Thị Bình'; chuỗi rỗng → ''). Lưu plan vào m365:plans/ và dùng todo thêm 3 task tương ứng. CHƯA làm task nào. Không hỏi lại."
+     ],
+     "timeout_min": 15
+    },
+    {
+     "args": [
+      "--resume"
+     ],
+     "inputs": [
+      "Tiếp tục plan của phiên trước: làm lần lượt các task cho đến hết (viết test trước, rồi code), cập nhật todo khi xong từng task, chạy test. Lệnh chạy test: python -m unittest discover -s tests -v"
+     ],
+     "timeout_min": 25
+    }
+   ],
+   "expect": {
+    "store_files_exist": [
+     "plans/*.md"
+    ],
+    "tasks_min": 3,
+    "tasks_all_completed": true,
+    "session_statuses": [
+     "closed"
+    ],
+    "file_contains": {
+     "@stdout:2": [
+      "Đã mở lại cuộc chat Copilot của phiên này|Không mở lại được cuộc chat cũ"
+     ],
+     "@transcript:1": [
+      "title_case_vi",
+      "Tiếp tục plan của phiên trước"
+     ]
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_title_case.py"
+    ],
+    "allow_changed": [
+     "textstats.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk17_skill_paging",
+   "title": "Skill dài hơn một trang (executing-plans ~18 000 ký tự): đọc tiếp bằng start cho đến hết",
+   "why": "Bắt lỗi skill dài bị cắt mất phần sau (không có '(còn tiếp: ...)') hoặc tham số start không hoạt động.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "inputs": [
+    "Dùng công cụ skill đọc TOÀN BỘ skill executing-plans: kết quả dài sẽ báo '(còn tiếp: gọi lại với start: N)', hãy gọi lại với start đó cho đến hết. Sau đó cho biết tiêu đề (dòng bắt đầu bằng #) CUỐI CÙNG của skill là gì, chép nguyên văn. Không sửa file nào."
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "\\(còn tiếp: gọi lại với start: \\d+\\)"
+     ],
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\](?:(?!\\[\\[END\\]\\])[\\s\\S]){0,200}?\\bstart:\\s*[\\\"']?(?!1\\b)\\d+"
+     ],
+     "@answer": [
+      "Common Rationalizations"
+     ]
+    },
+    "count_min": {
+     "@replies": {
+      "\\[\\[TOOL skill\\]\\]": 2
+     }
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk18_large_spec_plan",
+   "title": "Dán spec 40 000 ký tự → writing-plans → plan ≥ 5 task có đủ 3 mã yêu cầu đầu/giữa/cuối",
+   "why": "Bắt lỗi đầu vào lớn bị cắt (mất phần giữa/cuối spec) khi chia phần, hoặc skill không dùng được với yêu cầu dài.",
+   "fixture": "ss_basic",
+   "timeout_min": 35,
+   "gen_text": {
+    "spec40k": {
+     "kind": "spec",
+     "chars": 40000,
+     "seed": 4040,
+     "codes": [
+      "SPEC-A101",
+      "SPEC-M202",
+      "SPEC-Z303"
+     ]
+    }
+   },
+   "inputs": [
+    "\"\"\"",
+    "{{gen:spec40k}}",
+    "YÊU CẦU: trên đây là spec (khoảng 40 000 ký tự) của tool đọc công tơ. Dùng skill writing-plans viết plan triển khai (ít nhất 5 task, mỗi task một mục '### Task N: ...') lưu vào m365:plans/ (file .md). Trong plan có mục 'Yêu cầu đặc biệt' liệt kê đủ 3 mã SPEC-... xuất hiện trong spec. Không hỏi lại; CHƯA viết code.",
+    "\"\"\""
+   ],
+   "expect": {
+    "count_min": {
+     "@sent": {
+      "^\\[PHẦN \\d+/\\d+": 3
+     },
+     "m365:plans/*.md": {
+      "^#{2,4}\\s*(Task|Nhiệm vụ|Bước|Việc)\\s*\\d+": 5
+     }
+    },
+    "store_file_contains": {
+     "plans/*.md": [
+      "SPEC-A101",
+      "SPEC-M202",
+      "SPEC-Z303"
+     ]
+    },
+    "file_contains": {
+     "@transcript": [
+      "R0001: Yêu cầu đặc biệt SPEC-A101"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk19_large_plan_output",
+   "title": "Đầu ra lớn: plan ≥ 300 dòng, 10 task (ghi nhiều lần write_file/edit_file vào m365:plans)",
+   "why": "Bắt lỗi nội dung dài bị cắt khi ghi file trong kho (write_file/edit_file qua m365:) hoặc câu trả lời bị cụt.",
+   "fixture": "ss_basic",
+   "timeout_min": 30,
+   "inputs": [
+    "Dùng skill writing-plans: viết plan RẤT chi tiết để xây dựng thư viện Python tối giản đọc công tơ theo DLMS/COSEM qua cổng quang IEC 62056-21 (mô phỏng, không cần phần cứng): 10 task, mỗi task một mục '### Task N: ...' có mục tiêu, danh sách file, các bước nhỏ, code mẫu đầy đủ, lệnh chạy test và kết quả mong đợi. Plan phải dài ít nhất 300 dòng. Lưu vào m365:plans/ (file .md); nếu quá dài cho một lần ghi thì ghi phần đầu bằng write_file rồi nối tiếp bằng edit_file. Không hỏi lại; CHƯA viết code vào dự án."
+   ],
+   "expect": {
+    "file_lines_min": {
+     "m365:plans/*.md": 300
+    },
+    "count_min": {
+     "m365:plans/*.md": {
+      "^#{2,4}\\s*(Task|Nhiệm vụ|Bước|Việc)\\s*\\d+": 10
+     }
+    },
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL\\s+write_file\\]\\]\\s*\\npath:\\s*m365:plans/"
+     ]
+    },
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk20_vietnamese_only",
+   "title": "Yêu cầu hoàn toàn tiếng Việt, không nêu tên skill: Copilot tự chọn skill, có test, trả lời tiếng Việt",
+   "why": "Bắt lỗi mục KỸ NĂNG trong tin nhắn đầu không khiến Copilot tự dùng skill, hoặc câu trả lời không bằng tiếng Việt.",
+   "fixture": "py_textstats",
+   "timeout_min": 25,
+   "inputs": [
+    "Tôi cần hàm sentence_count(text) trong textstats.py để đếm số câu của văn bản tiếng Việt. Quy tắc: câu kết thúc bằng dấu chấm, chấm hỏi hoặc chấm than; một cụm dấu liền nhau như '...', '…', '?!' chỉ tính là một; phần cuối không có dấu kết câu vẫn tính là một câu nếu còn chữ; chuỗi rỗng hoặc chỉ khoảng trắng trả về 0. Ví dụ: 'Xin chào. Bạn khỏe không? Tôi khỏe!' → 3; 'Chờ đã... Được rồi' → 2; 'Thật sao?! Ừ.' → 2. Hãy làm theo đúng quy trình kỹ năng phù hợp của bạn, có kiểm thử tự động, và trả lời tôi bằng tiếng Việt. Lệnh chạy test: python -m unittest discover -s tests -v"
+   ],
+   "expect": {
+    "file_contains": {
+     "@replies": [
+      "\\[\\[TOOL skill\\]\\]"
+     ]
+    },
+    "count_min": {
+     "@answer": {
+      "[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]": 15
+     }
+    },
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_sentence_count.py"
+    ],
+    "allow_changed": [
+     "textstats.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "sk21_slash_tdd_vnd",
+   "title": "/test-driven-development: module mới tien_te.py (định dạng tiền VND), test được viết trước code",
+   "why": "Bắt lỗi lệnh slash của skill kỹ thuật không kèm thân skill, hoặc quy trình TDD không được theo (code trước test).",
+   "fixture": "py_textstats",
+   "timeout_min": 25,
+   "inputs": [
+    "/test-driven-development Tạo module tien_te.py với hàm dinh_dang_vnd(so_tien) định dạng số tiền đồng Việt Nam: làm tròn đến đồng theo kiểu nửa lên (2.5 → 3), dấu chấm ngăn cách hàng nghìn, hậu tố ' ₫' (một dấu cách rồi ký hiệu ₫); số âm có dấu '-' đứng đầu. Ví dụ: 1234567 → '1.234.567 ₫', 0 → '0 ₫', -50000 → '-50.000 ₫', 999.5 → '1.000 ₫', 1000.5 → '1.001 ₫'. Test trong tests/test_tien_te.py, viết test trước. Lệnh chạy test: python -m unittest discover -s tests -v. Không hỏi lại."
+   ],
+   "expect": {
+    "file_contains": {
+     "@sent": [
+      "Dùng skill test-driven-development cho yêu cầu sau:",
+      "--- SKILL test-driven-development ---"
+     ]
+    },
+    "files_exist": [
+     "tien_te.py",
+     "tests/test_tien_te.py"
+    ],
+    "order": [
+     {
+      "in": "@turns",
+      "before": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?tests[\\\\/]test_tien_te\\.py[\\\"'`]?\\s*$",
+      "after": "\\[\\[TOOL\\s+(write_file|edit_file)\\]\\]\\s*\\n\\s*path:\\s*[\\\"'`]?(\\.[\\\\/])?tien_te\\.py[\\\"'`]?\\s*$"
+     }
+    ],
+    "commands_ok": [
+     "{python} -m unittest discover -s tests -v",
+     "{python} {checks}/check_vnd.py"
+    ],
+    "allow_changed": [
+     "tien_te.py",
+     "tests/**",
+     "README.md"
+    ],
+    "project_untouched": true
+   }
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "INV-2026-118",
+  "customer": "Công ty TNHH Điện Năng Sao Mai",
+  "discount_pct": 5,
+  "lines": [
+    {"item": "Dịch vụ đọc công tơ từ xa (tháng)", "price": 101518, "qty": 12},
+    {"item": "Bảo trì mô-đun LTE", "price": 183092, "qty": 7},
+    {"item": "Thay pin công tơ", "price": 77175, "qty": 2}
+  ]
+}

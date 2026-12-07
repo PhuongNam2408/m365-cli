@@ -1,0 +1,2 @@
+# Byte-exact fixtures (Shift-JIS + CRLF): no line-ending or encoding conversion
+legacy_sjis/** -text

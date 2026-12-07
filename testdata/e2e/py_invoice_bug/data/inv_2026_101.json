@@ -1,0 +1,9 @@
+{
+  "id": "INV-2026-101",
+  "customer": "Trạm biến áp Phú Mỹ",
+  "discount_pct": 0,
+  "lines": [
+    {"item": "Dịch vụ đọc công tơ từ xa (tháng)", "price": 100000, "qty": 2},
+    {"item": "Bảo trì mô-đun LTE", "price": 250000, "qty": 1}
+  ]
+}
