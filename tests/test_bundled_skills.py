@@ -70,6 +70,22 @@ class BundledSkillsTest(unittest.TestCase):
                     if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])", line):
                         self.assertIn("file:", line, f"{p.relative_to(SKILLS)}:{n} mentions {name} without `skill` + file:")
 
+    def test_no_old_names_or_layout(self):
+        for p in sorted(f for f in SKILLS.rglob("*") if f.is_file()):
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                if p.name == "NOTICE.md" and "Jesse Vincent" in line:
+                    continue
+                for tok in ("copilot_memory", "copilot-cli", "copilot_cli"):
+                    self.assertNotIn(tok, line, f"{p.relative_to(SKILLS)}:{n}")
+
+    def test_store_paths_use_known_folders(self):
+        seen = 0
+        for p in md_files():
+            for m in re.finditer(r"m365:([A-Za-z0-9_./<>-]+)", p.read_text(encoding="utf-8")):
+                seen += 1
+                self.assertRegex(m.group(1), r"^(plans|specs|skills)(/|$)", f"{p.relative_to(SKILLS)}: m365:{m.group(1)}")
+        self.assertGreater(seen, 10)
+
     def test_notice(self):
         text = (SKILLS / "NOTICE.md").read_text(encoding="utf-8")
         for needle in ("MIT", "Jesse Vincent", "Copyright (c) 2025 Jesse Vincent", "7.0.2"):

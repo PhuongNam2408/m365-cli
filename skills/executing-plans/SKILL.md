@@ -5,7 +5,7 @@ description: Use when executing an implementation plan in the current session as
 
 ## Dùng trong m365-cli
 
-- Tự thực hiện plan trong phiên này, không giao từng task cho subagent. Mỗi task của plan là một mục `todo` (add/start/done); sổ theo dõi (ledger) nằm ở `copilot_memory/plans/<plan-stem>.sdd/progress.md` (plan-stem = tên file plan bỏ đuôi .md).
+- Tự thực hiện plan trong phiên này, không giao từng task cho subagent. Mỗi task của plan là một mục `todo` (add/start/done); sổ theo dõi (ledger) nằm ở `m365:plans/<plan-stem>.sdd/progress.md` (plan-stem = tên file plan bỏ đuôi .md; ghi bằng `write_file`/`edit_file`, `run_command` không thấy `m365:`).
 - Các "script" của bản gốc (tạo workspace, task-start, task-done, review-package) KHÔNG có: làm bằng tay với `run_command` / `read_file` / `write_file` như mô tả trong skill. `run_command` là PowerShell 5.1: không dùng `&&`/`||`.
 - Review cuối cùng: tool `agent` + mẫu `code-reviewer.md` của skill requesting-code-review (đọc bằng `skill` với `file:`). Nếu không có `agent` thì tự review và ghi rõ vào ledger.
 - Git worktree và commit chỉ áp dụng nếu dự án dùng git và người dùng đồng ý.
@@ -98,9 +98,10 @@ The workspace and ledger are shared with subagent-driven-development
 and the new one resumes from the same ledger.
 
 - Each plan owns a workspace: at skill start, create the directory
-  `copilot_memory/plans/<plan-stem>.sdd/` (`<plan-stem>` is the plan file
-  name without `.md`) with `run_command`
-  (`New-Item -ItemType Directory -Force copilot_memory/plans/<plan-stem>.sdd`).
+  `m365:plans/<plan-stem>.sdd/` (`<plan-stem>` is the plan file
+  name without `.md`); the first `write_file` into it (e.g. the ledger)
+  creates it. `run_command` cannot see `m365:` paths: use `write_file`,
+  `read_file`, `edit_file` and `list_dir` for everything in the workspace.
   It is home to every artifact for THIS plan: ledger, briefs, review
   packages. Another plan's directory is never yours to read or write.
 - Check for this plan's ledger at `<workspace>/progress.md`. If its first
@@ -199,10 +200,10 @@ the claim. If any item is missing, the task is not complete: finish it.
 ### 4. Complete the task
 
 Run the test command the brief names for the whole task with `run_command`,
-sending the full output to a file in the workspace and printing only the tail,
-for example
-`<test command> *> copilot_memory/plans/<plan-stem>.sdd/task-<N>-test.log; Get-Content copilot_memory/plans/<plan-stem>.sdd/task-<N>-test.log -Tail 30`
-(PowerShell 5.1; also check the exit code with `$LASTEXITCODE`). Only if the
+printing only the tail of the output, for example
+`<test command> *> $env:TEMP\task-<N>-test.log; Get-Content $env:TEMP\task-<N>-test.log -Tail 30`
+(PowerShell 5.1; also check the exit code with `$LASTEXITCODE`). If the log is
+worth keeping, save its tail with `write_file` to `m365:plans/<plan-stem>.sdd/task-<N>-test.log`. Only if the
 tests pass, append the completion line to the ledger (`edit_file` or
 `write_file` on `<workspace>/progress.md`):
 
@@ -214,9 +215,10 @@ mark the `todo` item done (`todo` action done) and take the next task.
 ## Final Review
 
 Build a review package in the workspace: with git, `run_command`
-`git diff MERGE_BASE..HEAD > copilot_memory/plans/<plan-stem>.sdd/review.diff`
-(MERGE_BASE = the commit the work started from, e.g. `git merge-base main HEAD`)
-and `git log --oneline MERGE_BASE..HEAD > …/review-log.txt`; without git, write
+`git diff MERGE_BASE..HEAD` and `git log --oneline MERGE_BASE..HEAD`
+(MERGE_BASE = the commit the work started from, e.g. `git merge-base main HEAD`),
+then save the output with `write_file` as `m365:plans/<plan-stem>.sdd/review.diff`
+and `review-log.txt`; without git, write
 a list of the changed files with `write_file`. Review from those files.
 
 **With the `agent` tool:** dispatch the reviewer (`agent`: description +
@@ -276,8 +278,9 @@ line under "Deferred minors". Both lists are exhaustive. Your final
 message is the only place the decisions you took on your human partner's
 behalf — and the findings you chose not to act on — reach them.
 
-When the final review is clean and its fixes are committed, delete this
-plan's workspace directory (`Remove-Item -Recurse copilot_memory/plans/<plan-stem>.sdd`) — the git history, if any, is the record now. Without git, keep the ledger. Sibling
+When the final review is clean and its fixes are committed, you may
+leave this plan's workspace `m365:plans/<plan-stem>.sdd/` as it is: it lives in the project store, not in the repo, and
+cannot be deleted from `m365:` anyway — the git history, if any, is the record. Sibling
 directories belong to other plans; leave them alone.
 
 If the project uses git, the work is done when your human partner has decided how to integrate it; otherwise just report.

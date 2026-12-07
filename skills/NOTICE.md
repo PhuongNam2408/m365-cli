@@ -3,7 +3,7 @@
 The 11 bundled skills in this folder are adapted from superpowers v7.0.2
 (https://github.com/obra/superpowers), MIT licensed. Adaptations: tool names
 mapped to m365-cli tools (`skill`, `todo`, `agent`, `run_command`, ...),
-paths moved to `copilot_memory/`, scripts and harness-specific files removed,
+paths moved to the `m365:` project store, scripts and harness-specific files removed,
 and a Vietnamese "Dùng trong m365-cli" block added to each SKILL.md.
 
 Adapted skills:

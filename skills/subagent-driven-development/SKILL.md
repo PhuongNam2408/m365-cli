@@ -6,8 +6,8 @@ description: Use when executing implementation plans with independent tasks in t
 ## Dùng trong m365-cli
 
 - Mỗi task của plan do một subagent mới thực hiện qua tool `agent` (description + prompt trong `[[CONTENT]]`, chạy ở tab Copilot mới, cùng workspace, không lồng được); sau mỗi task có một subagent reviewer khác. `agent` là một lần gọi, không "resume" được: vòng sửa lỗi gọi lại một implementer mới kèm brief và danh sách lỗi.
-- Mỗi task của plan là một mục `todo`; sổ ledger và các file brief/report/review nằm trong `copilot_memory/plans/<plan-stem>.sdd/` (plan-stem = tên file plan bỏ đuôi .md). Tạo thư mục bằng `run_command`.
-- Các "script" của bản gốc (sdd-workspace, task-brief, review-package, sdd-repo) KHÔNG có: làm bằng tay bằng `read_file`, `write_file`, `run_command` như skill mô tả (ví dụ review package = `git diff BASE..HEAD > file`). `run_command` là PowerShell 5.1: không dùng `&&`/`||`.
+- Mỗi task của plan là một mục `todo`; sổ ledger và các file brief/report/review nằm trong `m365:plans/<plan-stem>.sdd/` (plan-stem = tên file plan bỏ đuôi .md). Thư mục tự được tạo khi `write_file` ghi file đầu tiên vào đó (`run_command` không thấy đường dẫn `m365:`).
+- Các "script" của bản gốc (sdd-workspace, task-brief, review-package, sdd-repo) KHÔNG có: làm bằng tay bằng `read_file`, `write_file`, `run_command` như skill mô tả (ví dụ review package = chạy `git diff BASE..HEAD` rồi lưu kết quả bằng `write_file` vào `m365:plans/<plan-stem>.sdd/`). `run_command` là PowerShell 5.1: không dùng `&&`/`||`.
 - Các mẫu prompt (implementer-prompt.md, task-reviewer-prompt.md, re-review-prompt.md) và thư mục references/ đọc bằng `skill` với `name: subagent-driven-development` và `file:`.
 - Git, worktree và commit chỉ áp dụng nếu dự án dùng git và người dùng đồng ý. Subagent dùng cùng chuỗi model với phiên chính.
 
@@ -77,9 +77,10 @@ sequences — the single most expensive failure observed. Track progress in
 a ledger file, not only in the `todo` list.
 
 - Each plan owns a workspace: at skill start, create the directory
-  `copilot_memory/plans/<plan-stem>.sdd/` (`<plan-stem>` = the plan file
-  name without `.md`) with `run_command`
-  (`New-Item -ItemType Directory -Force copilot_memory/plans/<plan-stem>.sdd`).
+  `m365:plans/<plan-stem>.sdd/` (`<plan-stem>` = the plan file
+  name without `.md`); the first `write_file` into it (e.g. the ledger)
+  creates it. `run_command` cannot see `m365:` paths: use `write_file`,
+  `read_file`, `edit_file` and `list_dir` for everything in the workspace.
   It is home to every artifact for THIS plan: ledger, briefs, reports,
   review packages. Another plan's directory is never yours to read or write.
 - Check for this plan's ledger at `<workspace>/progress.md`. If one exists,

@@ -1,6 +1,6 @@
 # m365-cli
 
-> Đổi tên: trước đây là `copilot-cli`. Gói `copilot_cli` và `copilot.bat` còn lại như lớp chuyển tiếp sang `m365_cli` / `m365-cli.bat` và sẽ bỏ.
+> Đổi tên: trước đây là `copilot-cli`. Gói `copilot_cli` (`python -m copilot_cli`) và `copilot.bat` chỉ còn là lớp chuyển tiếp (shim) sang `m365_cli` / `m365-cli.bat`, **sẽ bỏ** — hãy dùng `m365-cli.bat` (chạy từ mã nguồn) hoặc `m365-cli.exe`.
 
 Agent dòng lệnh kiểu Claude Code (hỏi đáp, đọc code, sửa file, chạy lệnh), "bộ não" là
 **Microsoft 365 Copilot** của tài khoản công ty (mặc định model **Opus 5.5**), điều khiển qua Microsoft Edge (Playwright).
@@ -21,7 +21,7 @@ m365-cli.bat login
 ```
 
 - Không cần `playwright install`: tool dùng Edge có sẵn trên máy (`"browser_channel": "msedge"`).
-- `login` mở Edge để anh tự đăng nhập + MFA; profile lưu trong `.edge-profile\` (dùng lại cho các lần sau).
+- `login` mở Edge để anh tự đăng nhập + MFA; profile lưu trong `~/.m365/edge-profile\` (hoặc `.edge-profile\` cạnh chương trình nếu đã có; dùng lại cho các lần sau).
 
 ## Sử dụng
 
@@ -89,14 +89,50 @@ Script cài PyInstaller rồi build, kết quả là thư mục `dist\m365-cli\`
 Copy cả thư mục `dist\m365-cli\` sang máy khác, thêm vào PATH rồi chạy **trong thư mục dự án**:
 
 ```bat
-D:\repos\cmcell> copilot
+D:\repos\cmcell> m365-cli
 ```
 
-- Đây chính là phiên tương tác (REPL) ở trên: mỗi thư mục dự án có `copilot_memory\` (bộ nhớ `MEMORY.md`, các phiên, plan, việc cần làm, skill riêng của dự án).
-- Lệnh trong phiên: `/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/cd`, `/yes`, `/stats`, `/exit`.
-- **Skill:** `/skills` liệt kê các skill (của dự án, của người dùng, và 11 skill đi kèm); `/<tên skill> [yêu cầu]` chạy yêu cầu theo skill đó.
-- Cấu hình dùng chung cho mọi dự án nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`, hoặc thư mục trong biến môi trường `M365_HOME`): `config.json`, `edge-profile\` lưu đăng nhập, `skills\`. Nếu có `config.json` cạnh `m365-cli.exe` thì file đó được ưu tiên; mẫu: `config.example.json`. Cấu hình riêng của dự án: `copilot_memory\config.json`.
-- Lần đầu: `copilot login` để đăng nhập Edge (một lần; dùng lại cho các lần sau).
+- Đây chính là phiên tương tác (REPL) ở trên (`m365-cli.bat` từ mã nguồn hoặc `m365-cli.exe` đều như nhau). Tool **không tạo file nào trong thư mục dự án**: mọi trạng thái nằm trong kho riêng của người dùng, xem mục "Kho dữ liệu" dưới đây.
+- Lần đầu: `m365-cli login` để đăng nhập Edge (một lần; dùng lại cho các lần sau).
+- Cấu hình dùng chung nằm ở `~/.m365\config.json`. Nếu có `config.json` cạnh `m365-cli.exe` thì file đó được ưu tiên; mẫu: `config.example.json`. Cấu hình riêng của dự án: `config.json` trong kho dự án.
+
+## Kho dữ liệu `~/.m365` (`M365_HOME`)
+
+Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi trường `M365_HOME` để đổi sang thư mục khác.
+
+```text
+~/.m365/                       (hoặc $M365_HOME)
+  README.md                    giải thích bố cục
+  config.json                  cấu hình chung
+  edge-profile/                hồ sơ Edge (đăng nhập)
+  skills/                      skill của người dùng, dùng cho mọi dự án
+  .m365-cli-cache/             chỉ mục tài liệu (--docs)
+  projects/
+    <tên-thư-mục>-<băm>/       khóa dự án (băm từ đường dẫn thư mục)
+      project.json             đường dẫn thật, tên, created, last_used
+      config.json              cấu hình riêng của dự án (docs, read_roots, model, ...)
+      MEMORY.md                bộ nhớ dự án (công cụ remember / forget)
+      tasks.json               danh sách việc (công cụ todo)
+      plans/  specs/  skills/  plan, thiết kế, skill riêng của dự án
+      sessions/<id>/           session.json, transcript.md, turns.jsonl, handoff.md
+```
+
+- `m365-cli projects`: liệt kê các dự án đã biết (đường dẫn, khóa, lần dùng cuối, số phiên).
+- `/project` (trong phiên): in đường dẫn kho của dự án hiện tại.
+- Copilot truy cập kho qua đường dẫn ảo `m365:` trong các công cụ file (`read_file`, `write_file`, `edit_file`, `list_dir`, `search`):
+  `m365:plans/<file>`, `m365:specs/<file>`, `m365:skills/<tên>/SKILL.md`. Đọc được mọi thứ trong kho (kể cả `m365:sessions/...`);
+  chỉ ghi được dưới `plans/`, `specs/`, `skills/`. `MEMORY.md` chỉ đổi qua `remember`/`forget`, `tasks.json` chỉ qua `todo`.
+- Nếu thấy thư mục `copilot_memory\` cũ trong dự án, tool chỉ in một dòng nhắc (không đọc, không xóa, không chuyển dữ liệu).
+
+### Lệnh trong phiên (REPL)
+
+`/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/project`, `/cd`, `/yes`, `/stats`, `/exit`.
+
+### Skill
+
+- `/skills` liệt kê các skill; `/<tên skill> [yêu cầu]` chạy yêu cầu theo skill đó.
+- Thứ tự ưu tiên (cao xuống thấp): skill của dự án trong `m365:skills/<tên>/SKILL.md` (thực chất `~/.m365/projects/<khóa>/skills/`), skill người dùng trong `~/.m365/skills/<tên>/SKILL.md` (mọi dự án), rồi 11 skill đi kèm trong thư mục `skills/` của repo (adapted từ superpowers, MIT; xem `skills/NOTICE.md`).
+- Copilot tự tạo/sửa skill dự án bằng `write_file` vào `m365:skills/...`.
 
 ### Job tự động (daemon)
 

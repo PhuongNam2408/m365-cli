@@ -5,11 +5,11 @@ description: Use when creating new skills, editing existing skills, or verifying
 
 ## Dùng trong m365-cli
 
-- Dùng để tạo hoặc sửa skill: skill dự án đặt ở `copilot_memory/skills/<tên>/SKILL.md`, skill người dùng ở `~/.m365/skills\<tên>\SKILL.md`. Tạo file bằng `write_file`; SKILL.md cần frontmatter `name` (trùng tên thư mục) và `description`.
+- Dùng để tạo hoặc sửa skill: skill dự án đặt ở `m365:skills/<tên>/SKILL.md`, skill người dùng ở `~/.m365/skills\<tên>\SKILL.md`. Tạo file bằng `write_file`; SKILL.md cần frontmatter `name` (trùng tên thư mục) và `description`.
 - "Kiểm thử bằng subagent" = tool `agent` (description + [[CONTENT]]): chạy tình huống áp lực KHÔNG có skill (baseline), rồi CÓ skill. Subagent dùng cùng chuỗi model với phiên chính.
 - Mỗi mục checklist tạo skill → một mục `todo`. File phụ (references/*.md) đọc bằng `skill` với `name: writing-skills` và `file:`.
 - Copilot không chạy được file trong thư mục skill (không có script, không render sơ đồ graphviz); sơ đồ nếu cần chỉ để dạng văn bản.
-- Quy ước riêng của dự án (không phải kỹ thuật dùng lại được) thì ghi vào `copilot_memory/MEMORY.md` bằng `remember`, đừng tạo skill.
+- Quy ước riêng của dự án (không phải kỹ thuật dùng lại được) thì ghi vào bộ nhớ dự án bằng công cụ `remember`, đừng tạo skill.
 
 # Writing Skills
 
@@ -17,7 +17,7 @@ description: Use when creating new skills, editing existing skills, or verifying
 
 **Writing skills IS Test-Driven Development applied to process documentation.**
 
-**Where skills live in m365-cli:** project skills in `copilot_memory/skills/<name>/SKILL.md` (highest priority), user skills in `~/.m365/skills\<name>\SKILL.md`, bundled skills in the repo's `skills/` folder. Create files with `write_file`.
+**Where skills live in m365-cli:** project skills in `m365:skills/<name>/SKILL.md` (highest priority), user skills in `~/.m365/skills\<name>\SKILL.md`, bundled skills in the repo's `skills/` folder. Create files with `write_file`.
 
 You write test cases (pressure scenarios with subagents), watch them fail (baseline behavior), write the skill (documentation), watch tests pass (agents comply), and refactor (close loopholes).
 
@@ -61,7 +61,7 @@ The entire skill creation process follows RED-GREEN-REFACTOR.
 **Don't create for:**
 - One-off solutions
 - Standard practices well-documented elsewhere
-- Project-specific conventions (put in copilot_memory/MEMORY.md with `remember`)
+- Project-specific conventions (put in project memory with the `remember` tool)
 - Mechanical constraints (if it's enforceable with regex/validation, automate it—save documentation for judgment calls)
 
 ## Skill Types
@@ -387,7 +387,7 @@ Deploying untested skills = deploying untested code. It's a violation of quality
 - [ ] Supporting files only for tools or heavy reference
 
 **Deployment:**
-- [ ] Save the skill under `copilot_memory/skills/<name>/` (or the user skills folder) and check it appears in the KỸ NĂNG list
+- [ ] Save the skill under `m365:skills/<name>/` (or the user skills folder) and check it appears in the KỸ NĂNG list
 
 ## Discovery Workflow
 

@@ -1,5 +1,7 @@
 # Thiết kế: phiên làm việc bền vững (copilot_memory), skill / plan / execute, và bản .exe
 
+> Đã được sửa đổi bởi `2026-12-07-m365-rename-and-user-store-design.md` (đổi tên m365, kho `~/.m365` thay cho `copilot_memory/`, đường dẫn `m365:`).
+
 Ngày: 2026-12-06 · Người yêu cầu: anh Nam (CMCELL, FPT Software) · Trạng thái: thiết kế do Claude tự quyết theo chỉ
 thị "cứ làm, tự tung tự tác"; các lựa chọn là quyết định của Claude, ghi rõ ở mục 9.
 

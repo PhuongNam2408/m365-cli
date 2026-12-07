@@ -5,9 +5,9 @@ description: Use when you have a spec or requirements for a multi-step task, bef
 
 ## Dùng trong m365-cli
 
-- Lưu plan vào `copilot_memory/plans/YYYY-MM-DD-<tên>.md` bằng `write_file`; spec tương ứng ở `copilot_memory/specs/`. Tên file (bỏ đuôi .md) là "plan-stem" mà các skill thực thi dùng để đặt thư mục theo dõi `copilot_memory/plans/<plan-stem>.sdd/`.
+- Lưu plan vào `m365:plans/YYYY-MM-DD-<tên>.md` bằng `write_file`; spec tương ứng ở `m365:specs/`. Tên file (bỏ đuôi .md) là "plan-stem" mà các skill thực thi dùng để đặt thư mục theo dõi `m365:plans/<plan-stem>.sdd/`.
 - Khi viết xong, đưa đường dẫn plan cho người dùng đọc và hỏi cách thực thi: subagent-driven-development (mỗi task một subagent qua tool `agent`) hoặc executing-plans (tự làm trong phiên này).
-- Các bước "Commit" và "git worktree" chỉ áp dụng nếu dự án dùng git và người dùng đồng ý. Lệnh chạy bằng `run_command` (PowerShell 5.1, không dùng `&&`/`||`).
+- Các bước "Commit" và "git worktree" chỉ áp dụng nếu dự án dùng git và người dùng đồng ý. Chỉ commit code của dự án; plan/spec nằm trong kho (`m365:`), ngoài repo, nên không commit. Lệnh chạy bằng `run_command` (PowerShell 5.1, không dùng `&&`/`||`).
 - Khi thực thi, mỗi task trong plan nên thành một mục `todo`.
 - Subagent dùng cùng chuỗi model với phiên chính.
 
@@ -21,7 +21,7 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 **Context:** An isolated git worktree is optional: only when the project uses git and your human partner agrees.
 
-**Save plans to:** `copilot_memory/plans/YYYY-MM-DD-<feature-name>.md`
+**Save plans to:** `m365:plans/YYYY-MM-DD-<feature-name>.md`
 - (User preferences for plan location override this default)
 
 ## Scope Check
@@ -194,7 +194,7 @@ them to review the plan and choose an execution method before implementation.
 
 **When no execution method has already been supplied:**
 
-**"Plan complete and saved to `copilot_memory/plans/<filename>.md`. Please review the plan. Which execution approach would you prefer?**
+**"Plan complete and saved to `m365:plans/<filename>.md`. Please review the plan. Which execution approach would you prefer?**
 
 - **Subagent-driven** - A fresh subagent implements each task and a fresh reviewer checks it before the next one starts, then a whole-branch review at the end. Most thorough; costs a fresh context per task and per review.
 - **Native** - I implement every task myself in this session, the way this harness runs work, then one fresh reviewer (an `agent` subagent) checks the whole change. Cheapest and fastest; no independent review until the end. The plan carries the design.
@@ -203,7 +203,7 @@ them to review the plan and choose an execution method before implementation.
 
 **When an execution method has already been supplied:**
 
-**"Plan complete and saved to `copilot_memory/plans/<filename>.md`. Please review the plan. Does it capture what you want?"**
+**"Plan complete and saved to `m365:plans/<filename>.md`. Please review the plan. Does it capture what you want?"**
 
 **If Subagent-driven chosen:**
 - **REQUIRED SUB-SKILL:** Use the subagent-driven-development skill

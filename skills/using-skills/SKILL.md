@@ -7,7 +7,7 @@ description: Use when starting any conversation - establishes how to find and us
 
 - Skill này là "luật chung": trước khi trả lời hoặc hành động, kiểm tra danh sách KỸ NĂNG trong system prompt và đọc skill phù hợp bằng tool `skill` (name, tùy chọn file/start).
 - Danh sách việc cần làm của skill → tool `todo`; giao việc cho subagent → tool `agent` (description + [[CONTENT]]).
-- Quy ước của dự án (thay cho CLAUDE.md/AGENTS.md) nằm trong `copilot_memory/MEMORY.md`; spec ở `copilot_memory/specs/`, plan ở `copilot_memory/plans/`.
+- Quy ước của dự án (thay cho CLAUDE.md/AGENTS.md) nằm trong bộ nhớ dự án (ghi bằng công cụ `remember`); spec ở `m365:specs/`, plan ở `m365:plans/`.
 - Không chạy được file nằm trong thư mục skill; chỉ đọc chúng bằng `skill` với `file:`.
 - Nếu bạn là subagent được giao một việc cụ thể thì bỏ qua skill này.
 - Yêu cầu trực tiếp của người dùng luôn được ưu tiên hơn skill.
@@ -69,11 +69,11 @@ Skills were written for other agent harnesses. In m365-cli, read their tool name
 | "dispatch a subagent" | the `agent` tool (`description` + a `[[CONTENT]]` prompt); one level only, no nesting; it returns the subagent's final answer |
 | Read / Write / Edit | `read_file`, `write_file`, `edit_file` |
 | Bash / shell | `run_command` (Windows PowerShell 5.1: no `&&` or `||`) |
-| CLAUDE.md / AGENTS.md / GEMINI.md | `copilot_memory/MEMORY.md` (write with `remember`) |
-| specs and plans | `copilot_memory/specs/` and `copilot_memory/plans/` |
+| CLAUDE.md / AGENTS.md / GEMINI.md | project memory (write with the `remember` tool) |
+| specs and plans | `m365:specs/` and `m365:plans/` |
 
 You cannot execute files that live inside a skill folder. If a skill mentions a helper script, do what the script did with `run_command` and `read_file`.
 
 ## User Instructions
 
-User instructions (copilot_memory/MEMORY.md, direct requests) take precedence over skills, which in turn override default behavior. Only skip skill workflows or instructions when your human partner has explicitly told you to.
+User instructions (project memory, direct requests) take precedence over skills, which in turn override default behavior. Only skip skill workflows or instructions when your human partner has explicitly told you to.

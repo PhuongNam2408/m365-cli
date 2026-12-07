@@ -5,10 +5,10 @@ description: "You MUST use this before any creative work - creating features, bu
 
 ## Dùng trong m365-cli
 
-- Brainstorming là bước TRƯỚC khi viết code: hỏi từng câu một, trình bày các cách làm, rồi viết tài liệu thiết kế vào `copilot_memory/specs/YYYY-MM-DD-<chủ đề>-design.md` bằng `write_file`. Chỉ khi người dùng duyệt mới chuyển sang skill writing-plans.
+- Brainstorming là bước TRƯỚC khi viết code: hỏi từng câu một, trình bày các cách làm, rồi viết tài liệu thiết kế vào `m365:specs/YYYY-MM-DD-<chủ đề>-design.md` bằng `write_file`. Chỉ khi người dùng duyệt mới chuyển sang skill writing-plans.
 - Không có "visual companion" (trình duyệt mockup): minh họa bằng sơ đồ chữ/bảng, hoặc tạo file HTML tạm cho người dùng tự mở.
 - "Builder check" = gọi tool `agent` với nội dung `builder-check-prompt.md` (đọc bằng `skill`, name: brainstorming, file: builder-check-prompt.md); subagent chạy cùng workspace, không lồng được.
-- Các mục cần làm trong cuộc trao đổi ghi bằng `todo`; quyết định quan trọng, lâu dài ghi bằng `remember` (copilot_memory/MEMORY.md).
+- Các mục cần làm trong cuộc trao đổi ghi bằng `todo`; quyết định quan trọng, lâu dài ghi bằng `remember` (bộ nhớ dự án).
 - Subagent dùng cùng chuỗi model với phiên chính.
 
 # Brainstorming
@@ -247,8 +247,8 @@ For a small change, the short design covers the same points in a line
 or two each and goes straight to your human partner, without the
 builder check.
 
-**Where it goes:** `copilot_memory/specs/YYYY-MM-DD-<topic>-design.md`
-(committed too, if the project uses git). If that does not fit the work, pick a sensible place and say where. Your human partner's
+**Where it goes:** `m365:specs/YYYY-MM-DD-<topic>-design.md`
+(not committed: it lives in the project store, outside the repo). If that does not fit the work, pick a sensible place and say where. Your human partner's
 preferences override both.
 
 **Builder check** (for a project): call the `agent` tool with the prompt in

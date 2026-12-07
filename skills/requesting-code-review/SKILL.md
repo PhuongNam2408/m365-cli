@@ -8,7 +8,7 @@ description: Use when completing tasks, implementing major features, or before m
 - Để nhờ review: gọi tool `agent` (description ngắn + prompt trong `[[CONTENT]]`); subagent chạy ở tab Copilot mới, cùng workspace, không lồng được, và trả về câu trả lời cuối cùng.
 - Đọc mẫu prompt bằng `skill` (name: requesting-code-review, file: code-reviewer.md) rồi điền các placeholder.
 - Nếu dự án dùng git: lấy BASE/HEAD bằng `run_command` (PowerShell 5.1, không dùng `&&`/`||`). Không dùng git thì mô tả danh sách file đã đổi.
-- Việc cần sửa sau review ghi vào `todo`; spec/plan nằm ở `copilot_memory/specs|plans`.
+- Việc cần sửa sau review ghi vào `todo`; spec/plan nằm ở `m365:specs/`, `m365:plans/`.
 - Subagent dùng cùng chuỗi model với phiên chính.
 
 # Requesting Code Review
@@ -65,7 +65,7 @@ $HEAD_SHA = git rev-parse HEAD
 
 [Call the agent tool with the filled template from `skill` name: requesting-code-review, file: code-reviewer.md]
   DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
-  PLAN_OR_REQUIREMENTS: Task 2 from copilot_memory/plans/deployment-plan.md
+  PLAN_OR_REQUIREMENTS: Task 2 from m365:plans/deployment-plan.md
   BASE_SHA: a7981ec
   HEAD_SHA: 3df7661
 
