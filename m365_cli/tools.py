@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import paths
 from .protocol import decode_indent
 
 ERROR_LINE_RE = re.compile(r"(?i:\berror\b|\bfatal\b|undefined reference|multiple definition|no such file|cannot find|ld returned)|FAILED:|\*\*\*|Error \d+")
@@ -106,14 +107,24 @@ class Workspace:
         parts = [x for x in sub.split("/") if x not in ("", ".")]
         if ".." in parts:
             raise ToolError(f"Đường dẫn '{rel}': không được dùng '..' để thoát ra ngoài kho dự án.")
+        if any(":" in x for x in parts):   # C:x, C:/x inside a path: older pathlib drops what precedes it
+            raise ToolError(f"Đường dẫn '{rel}': không được có dấu ':' sau m365:.")
         if write and (len(parts) < 2 or parts[0] not in STORE_WRITABLE):
             raise ToolError(f"Không được ghi '{rel}': chỉ ghi được file dưới "
                             + ", ".join(f"m365:{d}/" for d in STORE_WRITABLE)
                             + " (MEMORY.md qua remember/forget, danh sách việc qua todo).")
         p = self.store.joinpath(*parts).resolve()
-        if p != self.store and self.store not in p.parents:
-            raise ToolError(f"Đường dẫn '{rel}' trỏ ra ngoài kho dự án, bị chặn.")
+        limit = (self.store / parts[0]).resolve() if write else self.store
+        if p != limit and limit not in p.parents:
+            raise ToolError(f"Đường dẫn '{rel}' trỏ ra ngoài vùng cho phép của kho dự án, bị chặn.")
         return p
+
+    @staticmethod
+    def _refuse_user_dir(rel: str, p: Path) -> None:
+        ud = paths.user_dir().resolve()
+        if p == ud or ud in p.parents:
+            raise ToolError(f"Đường dẫn '{rel}' nằm trong thư mục dữ liệu của m365-cli ({ud}); "
+                            "hãy dùng đường dẫn m365: (m365:plans/..., m365:specs/..., m365:skills/...).")
 
     def resolve(self, rel: str) -> Path:
         if not rel:
@@ -126,6 +137,7 @@ class Workspace:
         p = p.resolve()
         if p != self.root and self.root not in p.parents:
             raise ToolError(f"Đường dẫn '{rel}' nằm ngoài thư mục làm việc, bị chặn.")
+        self._refuse_user_dir(rel, p)
         return p
 
     def resolve_read(self, rel: str) -> Path:

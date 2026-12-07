@@ -155,6 +155,49 @@ class M365PathsTest(unittest.TestCase):
         # a plain path in the project still works and is shown relative
         self.assertEqual(self.ws.rel(self.proj / "a.c"), "a.c")
 
+    def test_m365_write_cannot_reach_outside_its_folder(self):
+        for bad in ("m365:plans/C:/MEMORY.md", "m365:plans/C:MEMORY.md", "m365:plans/C:x", "m365:plans/../MEMORY.md",
+                    "m365:plans/x/../../tasks.json", "m365:\\\\server\\share\\x", "m365:plans\\C:\\x",
+                    "m365:specs/D:/project.json"):
+            with self.assertRaises(ToolError, msg=bad):
+                self.ws.resolve(bad)
+            with self.assertRaises(ToolError, msg=bad):
+                self.ws.prepare_write(bad, "x")
+        # a hypothetical join that drops the leading segments (old pathlib on Windows) is caught by the final check
+        real = Path.joinpath
+        with mock.patch.object(Path, "joinpath", lambda self_, *a: real(self_, *a[1:]) if a and a[0] == "plans" else real(self_, *a)):
+            with self.assertRaises(ToolError):
+                self.ws._store_path("m365:plans/x.md", write=True)
+
+    def test_plain_paths_cannot_reach_the_store(self):
+        home = self.proj / "inner-home"          # M365_HOME inside the project folder
+        with mock.patch.dict(os.environ, {"M365_HOME": str(home)}):
+            ws = Workspace(str(self.proj), store=paths.project_store(self.proj))
+            ws.store.mkdir(parents=True)
+            (ws.store / "MEMORY.md").write_text("- m\n", encoding="utf-8")
+            for bad in ("inner-home/projects", str(ws.store / "MEMORY.md"), "inner-home"):
+                with self.assertRaises(ToolError, msg=bad) as cm:
+                    ws.resolve(bad)
+                self.assertIn("m365:", str(cm.exception))
+                with self.assertRaises(ToolError, msg=bad):
+                    ws.resolve_read(bad)
+            self.assertEqual(ws.resolve_read("m365:MEMORY.md"), ws.store / "MEMORY.md")
+            self.assertEqual(ws.resolve("m365:plans/a.md"), ws.store / "plans" / "a.md")
+            (self.proj / "a.c").write_text("x", encoding="utf-8")
+            self.assertEqual(ws.resolve("a.c"), self.proj / "a.c")
+
+    def test_m365_home_is_absolute(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as t:
+            try:
+                os.chdir(t)
+                with mock.patch.dict(os.environ, {"M365_HOME": "rel-home"}):
+                    self.assertEqual(paths.user_dir(), Path(t).resolve() / "rel-home")
+                with mock.patch.dict(os.environ, {"M365_HOME": "~/m365x", "HOME": t, "USERPROFILE": t}):
+                    self.assertEqual(paths.user_dir(), Path(t).resolve() / "m365x")
+            finally:
+                os.chdir(cwd)
+
     def test_store_symlink_cannot_escape(self):
         if not hasattr(os, "symlink"):
             self.skipTest("no symlinks")

@@ -48,7 +48,7 @@ def resource_dir() -> Path:
 def user_dir() -> Path:
     """Per-user store (M365_HOME, else ~/.m365) shared by every project; created on demand."""
     base = os.environ.get("M365_HOME")
-    d = Path(base) if base else Path.home() / ".m365"
+    d = Path(os.path.expanduser(base)).resolve() if base else Path.home() / ".m365"
     d.mkdir(parents=True, exist_ok=True)
     readme = d / "README.md"
     if not readme.exists():
