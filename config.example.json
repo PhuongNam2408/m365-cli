@@ -12,5 +12,6 @@
   "max_tool_output_chars": 12000,
   "reply_timeout_sec": 300,
   "reply_hard_cap_sec": 2400,
+  "job_gap_sec": 20,
   "profile_dir": ""
 }

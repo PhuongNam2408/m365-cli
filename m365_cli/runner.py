@@ -947,6 +947,29 @@ def _reject_job(jf: Path, job, why: str) -> None:
     jf.replace(RUNS / "done" / (jf.name + ".invalid"))
 
 
+DEFAULT_JOB_GAP_SEC = 20
+
+
+def _gap_before_next(job: dict, queue_not_empty: bool, cfg: dict) -> float:
+    """Seconds the daemon waits after `job` before starting the next one: only after Copilot jobs (agent,
+    session), only when another job is waiting; `job_gap_sec` in config.json (default 20, 0 disables)."""
+    if not queue_not_empty or job.get("kind", "agent") not in ("agent", "session"):
+        return 0
+    try:
+        return max(0.0, float(cfg.get("job_gap_sec", DEFAULT_JOB_GAP_SEC)))
+    except (TypeError, ValueError):
+        return DEFAULT_JOB_GAP_SEC
+
+
+def _sleep_gap(secs: float, interrupted) -> None:
+    """Sleep `secs` in short slices; return early as soon as `interrupted()` is true (STOP file, reload)."""
+    left = secs
+    while left > 0 and not interrupted():
+        step = min(1.0, left)
+        time.sleep(step)
+        left -= step
+
+
 def daemon(poll_secs: float = 5.0) -> int:
     start_time = time.time()
     try:
@@ -1011,3 +1034,12 @@ def daemon(poll_secs: float = 5.0) -> int:
                                  poll=poll_secs)
         print(time.strftime("%H:%M:%S"), "■", jid, "rc =", rc)
         running.replace(RUNS / "done" / jf.name)
+        try:
+            from .main import load_config
+            gap = _gap_before_next(job, bool(list((RUNS / "queue").glob("*.json"))), load_config(paths.config_path()))
+        except (OSError, ValueError):
+            gap = 0
+        if gap:
+            print(time.strftime("%H:%M:%S"), f"chờ {gap:g} giây trước job kế tiếp")
+            _heartbeat("idle", tools=tools)
+            _sleep_gap(gap, lambda: (RUNS / "STOP").exists() or should_reload(start_time, _source_mtimes(), last_reload, time.time()))

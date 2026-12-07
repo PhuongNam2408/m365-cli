@@ -242,8 +242,14 @@ class EdgeBackend(Backend):
         Never types a password or code: if one is asked for, stop and tell the user to run `login`."""
         deadline = time.time() + timeout
         self.login_log = []
-        while time.time() < deadline:
+        picks = 0                 # clicks so far: the wait after each doubles (3, 6, 12, ... capped at 30 s)
+        just_picked = False       # one more check after the last click, even when the deadline has passed
+        while time.time() < deadline or just_picked:
+            final = just_picked and time.time() >= deadline
+            just_picked = False
             if self._find("input"):
+                return
+            if final:
                 return
             if not self._on_login_page():
                 time.sleep(1)
@@ -272,7 +278,9 @@ class EdgeBackend(Backend):
                 if tile is not None:
                     tile.click(timeout=5000)                 # trusted mouse click, not el.click()
                     self.login_log.append(f"picked {self.account}")
-                    time.sleep(3)
+                    time.sleep(min(30, 3 * 2 ** picks))
+                    picks += 1
+                    just_picked = True
                     self.debug_dump("after_pick")
                     continue
             except BackendError:

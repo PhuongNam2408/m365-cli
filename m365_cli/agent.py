@@ -30,7 +30,10 @@ MAX_HANDOFF_CHARS = 3000
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
                           "too many requests", "reached the limit", "Đã xảy ra lỗi",
                           "Rất tiếc, đã xảy ra lỗi", "Rất tiếc, tôi không thể phản hồi",
-                          "try again later"]
+                          "try again later", "volume of requests", "temporarily unable to respond"]
+THROTTLE_WAITS = (30, 60, 120)        # seconds before each re-send of a throttled reply (patchable in tests)
+THROTTLE_MARKERS = ("volume of requests", "too many requests", "temporarily unable to respond",
+                    "try again later", "quá nhiều yêu cầu")
 
 
 CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lại với phạm vi nhỏ hơn]"
@@ -354,14 +357,27 @@ class Agent:
         # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
         return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|store|agent|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
 
+    @staticmethod
+    def _is_throttle(reply: str) -> bool:
+        low = reply.lower()
+        return any(m in low for m in THROTTLE_MARKERS)
+
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
         t = time.time()
         reply = self.backend.send(msg, progress=self.ui.progress)
         if self.is_error_reply(reply):
-            self.ui.status("Copilot báo lỗi, thử lại…")
-            time.sleep(self.retry_wait)
-            reply = self.backend.send(msg, progress=self.ui.progress)
+            if self._is_throttle(reply):
+                for i, wait in enumerate(THROTTLE_WAITS, 1):
+                    self.ui.status(f"Copilot đang giới hạn tần suất; chờ {wait} giây rồi thử lại ({i}/{len(THROTTLE_WAITS)})…")
+                    time.sleep(wait)
+                    reply = self.backend.send(msg, progress=self.ui.progress)
+                    if not self.is_error_reply(reply):
+                        break
+            else:
+                self.ui.status("Copilot báo lỗi, thử lại…")
+                time.sleep(self.retry_wait)
+                reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
                 raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])
         secs = time.time() - t

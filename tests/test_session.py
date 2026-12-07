@@ -281,7 +281,7 @@ class SelectorsTest(unittest.TestCase):
         import json
         sel = json.loads((Path(__file__).resolve().parents[1] / "selectors.json").read_text(encoding="utf-8"))
         self.assertIn("Something went wrong", sel["error_patterns"])
-        self.assertEqual(len(sel["error_patterns"]), 9)
+        self.assertEqual(len(sel["error_patterns"]), 11)
         self.assertNotIn("Rất tiếc", sel["error_patterns"])
 
     def test_notice_and_limit_keys_present(self):
