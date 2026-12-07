@@ -45,6 +45,9 @@ class TerminalUI:
     def progress(self, p) -> None:
         if not self.live:
             return
+        if p.stage == "reasoning":   # one note a minute from the backend: why the wait is long
+            self.status(f"Copilot vẫn đang suy nghĩ… ({p.elapsed / 60:.0f} phút)")
+            return
         self._spin = (self._spin + 1) % len(SPIN)
         who = self.model_name() or "Copilot"
         if p.stage == "waiting":

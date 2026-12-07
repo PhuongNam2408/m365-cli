@@ -186,7 +186,8 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 | `max_steps` | 25 | số vòng công cụ tối đa mỗi yêu cầu |
 | `max_message_chars` | 15000 | tin nhắn dài hơn bị cắt |
 | `max_tool_output_chars` | 12000 | output mỗi công cụ bị cắt |
-| `reply_timeout_sec` | 300 | |
+| `reply_timeout_sec` | 300 | hết thời gian khi Copilot không có tiến triển nào (văn bản/khối suy luận không đổi) trong chừng này giây |
+| `reply_hard_cap_sec` | 2400 | trần tuyệt đối cho một câu trả lời, kể cả khi Copilot vẫn đang làm việc |
 | `docs` | `[]` | danh sách thư mục tài liệu tự đính kèm khi khởi động |
 
 ## Test

@@ -14,7 +14,7 @@ class ModelLimitError(BackendError):
 
 @dataclass
 class Progress:
-    stage: str        # "waiting" (no reply yet) | "writing" (reply growing) | "copying"
+    stage: str        # "waiting" (no reply yet) | "reasoning" (still working, a note at most once a minute) | "writing" (reply growing) | "copying"
     elapsed: float    # seconds since the message was sent
     chars: int        # characters of the reply so far
 

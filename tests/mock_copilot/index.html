@@ -26,6 +26,8 @@
   article is OUTSIDE lastChatMessage, which sits inside loading-message and holds the text; there is no markdown-reply.
   window.mockInnerLoading = true: a normal reply in that layout; the slot shows "Generating response…" while Stop is
   visible, then the markdown-reply appears.
+  MOCK.reasoningMs = N: before the markdown reply, a Copilot article with a "Reasoning" block (no markdown-reply, Stop visible)
+  whose text grows every second for N ms (MOCK.reasoningFrozen: text never changes; MOCK.reasoningForever: never ends).
   MOCK.sendIgnore = true (ignore every Send click) or N (ignore the first N clicks).
   window.mockDisabled = ["Opus 5.5"] renders those model options with aria-disabled="true" and ignores clicks.
 -->
@@ -235,6 +237,16 @@ document.getElementById('send').onclick = async () => {
     art.appendChild(content); art.appendChild(fb); art.appendChild(retry);
     last.appendChild(art); document.getElementById('list').appendChild(last);
     return;
+  }
+  if (MOCK.reasoningMs || MOCK.reasoningForever) {
+    const art = document.createElement('div'); art.setAttribute('role', 'article'); art.className = 'fai-CopilotMessage';
+    document.getElementById('list').appendChild(art);
+    const until = performance.now() + (MOCK.reasoningMs || 0);
+    for (let i = 0; MOCK.reasoningForever || performance.now() < until; i++) {
+      art.textContent = 'Copilot said: Reasoning ' + (MOCK.reasoningFrozen ? 'frozen' : 'step ' + i);
+      await sleep(1000);
+    }
+    art.remove();
   }
   let reply = await MOCK.brain(text, MOCK.history);
   await sleep(MOCK.thinkMs);

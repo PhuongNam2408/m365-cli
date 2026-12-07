@@ -91,6 +91,7 @@ def make_backend(cfg: dict, args):
         headless=args.headless if args.headless is not None else cfg.get("headless", False),
         selectors_path=str(paths.resource_dir() / "selectors.json"),
         reply_timeout=cfg.get("reply_timeout_sec", 300),
+        reply_hard_cap=cfg.get("reply_hard_cap_sec", 2400),
         max_message_chars=cfg.get("max_message_chars", 15000),
         model=args.model if args.model is not None else cfg.get("model", ""),
         channel=cfg.get("browser_channel", "msedge"),

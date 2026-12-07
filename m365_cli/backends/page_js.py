@@ -198,7 +198,14 @@ STATE_JS = r"""
     notice = content ? content.innerText.trim()
                      : card.innerText.replace(/^\s*Copilot said:\s*\n?/i, '').trim();
   }
-  return {reply, stop, copies, notice};
+  // activity signature of the newest Copilot message (reasoning blocks grow before any markdown reply exists)
+  let activity = null;
+  const arts = document.querySelectorAll('[role=article].fai-CopilotMessage');
+  if (arts.length) {
+    const t = arts[arts.length - 1].innerText;
+    activity = t.length + ':' + t.slice(-120);
+  }
+  return {reply, stop, copies, notice, activity};
 }
 """
 

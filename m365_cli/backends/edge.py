@@ -45,7 +45,7 @@ class _ModelDisabled(BackendError):
 
 class EdgeBackend(Backend):
     def __init__(self, url: str, profile_dir: str, headless: bool, selectors_path: str,
-                 reply_timeout: int = 300, max_message_chars: int = 15000, stable_secs: float = 0.8,
+                 reply_timeout: int = 300, reply_hard_cap: int = 2400, max_message_chars: int = 15000, stable_secs: float = 0.8,
                  model: str = "", channel: str = "msedge", window: str = "normal", poll_secs: float = 0.25,
                  account: str = "", fallback_models: list | None = None, send_verify_secs: float = 10.0,
                  open_chat_wait: float = 20.0, _sel: dict | None = None):
@@ -54,10 +54,12 @@ class EdgeBackend(Backend):
         self.headless = headless
         self.sel = _sel if _sel is not None else json.loads(Path(selectors_path).read_text(encoding="utf-8"))
         self.reply_timeout = reply_timeout
+        self.reply_hard_cap = reply_hard_cap
         self.max_message_chars = max_message_chars
         self.stable_secs = stable_secs
         self.poll = poll_secs
         self.send_verify_secs = send_verify_secs
+        self.reasoning_note_secs = 60.0   # at most one 'still reasoning' progress note per minute
         self.open_chat_wait = open_chat_wait
         self.model = model
         self.fallback_models = [m for m in (fallback_models or []) if m]
@@ -115,7 +117,7 @@ class EdgeBackend(Backend):
         current model. The child has its own model-chain position; closing it closes only its tab."""
         self.start()
         child = EdgeBackend(self.url, self.profile_dir, self.headless, "", self.reply_timeout,
-                            self.max_message_chars, self.stable_secs, self.model, self.channel,
+                            self.reply_hard_cap, self.max_message_chars, self.stable_secs, self.model, self.channel,
                             self.window, self.poll, self.account, self.fallback_models, self.send_verify_secs,
                             self.open_chat_wait, _sel=self.sel)
         child._chain = list(self._chain)
@@ -476,13 +478,17 @@ class EdgeBackend(Backend):
                                                     self.sel.get("notice_content", []),
                                                     self.sel.get("scroll_sentinel", [])])
         except Exception:  # noqa: BLE001 - page re-rendering
-            return {"reply": None, "stop": False, "copies": 0, "notice": False}   # notice False = unknown
+            return {"reply": None, "stop": False, "copies": 0, "notice": False,
+                    "activity": None}   # notice False = unknown
 
     def _wait_reply(self, before_id, progress=None, before_copies: int = 0, before_notice=None,
                     before_text: str = "", notice_cleared: bool = False) -> str:
         t0 = time.time()
         deadline = t0 + self.reply_timeout
-        hard_cap = t0 + 3 * self.reply_timeout
+        hard_cap = t0 + self.reply_hard_cap
+        last_sig = [None, None, False]   # (reply text, activity, stop) at the last poll
+        moved = [False]                  # activity signature changed at least once
+        last_note = [t0]                 # when the "still reasoning" note was last sent
         seen_notice = [None, 0.0]   # notice text being watched, since when
 
         def is_new(st) -> bool:
@@ -501,8 +507,30 @@ class EdgeBackend(Backend):
             return None
 
         def extend():
+            """Progress: the deadline moves to reply_timeout from now, never past the absolute cap."""
             nonlocal deadline
             deadline = min(max(deadline, time.time() + self.reply_timeout), hard_cap)
+
+        def watch(st):
+            """Copilot visibly keeps working: new reply text, a changed newest-message signature, Stop newly
+            visible, or Stop visible while nothing has rendered yet (no Copilot message element)."""
+            text = st["reply"]["text"] if st.get("reply") else None
+            act = st.get("activity")
+            changed = (text != last_sig[0] or act != last_sig[1] or (st["stop"] and not last_sig[2])
+                       or (st["stop"] and act is None))
+            if last_sig[1] is not None and act != last_sig[1]:
+                moved[0] = True   # the newest message really changed since we started waiting
+            last_sig[:] = [text, act, st["stop"]]
+            if changed:
+                extend()
+            if act is not None and not is_new(st) and time.time() - last_note[0] >= self.reasoning_note_secs and progress:
+                last_note[0] = time.time()
+                progress(Progress("reasoning", time.time() - t0, 0))
+
+        def give_up_tag(st):
+            if time.time() >= hard_cap and moved[0]:
+                return "hard_cap"
+            return "stale" if st["reply"] and st["reply"]["text"] == before_text else "no_reply"
 
         tick = lambda stage, chars: progress and progress(Progress(stage, time.time() - t0, chars))
         # 1) wait for a new reply element
@@ -514,13 +542,12 @@ class EdgeBackend(Backend):
                     raise KeyboardInterrupt
             if is_new(st):
                 break
-            if st["stop"]:   # Copilot is still working: keep waiting (up to the hard cap)
-                extend()
+            watch(st)   # Copilot is still working: keep waiting (up to the absolute cap)
             n = steady_notice(st)
             if n:
                 return self._notice_reply(n)
             if time.time() > deadline:
-                self.debug_dump("stale" if st["reply"] and st["reply"]["text"] == before_text else "no_reply")
+                self.debug_dump(give_up_tag(st))
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
             tick("waiting", 0)
             time.sleep(self.poll)
@@ -538,13 +565,12 @@ class EdgeBackend(Backend):
                 if not fresh or not text.strip():
                     self.debug_dump("stale" if not fresh else "no_text")
                     raise BackendError("Copilot không trả lời (hết thời gian chờ).")
-                if deadline >= hard_cap:
+                if time.time() >= hard_cap:
                     self.debug_dump("hard_cap")
                 break
             time.sleep(self.poll)
             st = self._state()
-            if st["stop"]:
-                extend()
+            watch(st)
             fresh = is_new(st)
             if not fresh:   # the newest element is the previous reply (or nothing): maybe a notice card
                 n = steady_notice(st)

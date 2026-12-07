@@ -266,7 +266,8 @@ class UnattendedUI:
         self.log.flush()
 
     def progress(self, p):
-        pass
+        if p.stage == "reasoning":
+            self._w("status", f"Copilot vẫn đang suy nghĩ… ({p.elapsed / 60:.0f} phút)")
 
     def prose(self, text):
         self._w("prose", text.replace("\n", " ")[:500])

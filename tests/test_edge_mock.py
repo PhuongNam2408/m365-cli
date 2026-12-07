@@ -70,12 +70,12 @@ class EdgeMockTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def backend(self, mock: str = "{}", model: str = "", timeout: int = 30, fallback_models=None, pre: str = "", verify: float = 10.0,
-                debug_dir=None):
+                debug_dir=None, hard_cap=None):
         """mock: JS object literal merged into window.MOCK (may contain a brain function)."""
         from m365_cli.backends.edge import EdgeBackend
         b = EdgeBackend(url=self.url, profile_dir=str(Path(self.tmp.name) / f"profile{len(self.backends)}"),
                         headless=True, selectors_path=str(ROOT / "selectors.json"),
-                        reply_timeout=timeout, model=model, channel=CHANNEL, fallback_models=fallback_models, send_verify_secs=verify)
+                        reply_timeout=timeout, reply_hard_cap=hard_cap or 3 * timeout, model=model, channel=CHANNEL, fallback_models=fallback_models, send_verify_secs=verify)
         b.debug_dir = debug_dir
         self.backends.append(b)
         b.start()
@@ -281,6 +281,37 @@ class EdgeMockTests(unittest.TestCase):
         with self.assertRaises(BackendError):
             b.send("hi")
         self.assertLess(time.time() - t, 20)
+
+    def test_long_reasoning_is_waited_for(self):
+        b = self.backend("{}", timeout=3, hard_cap=30)
+        self.assertEqual(b.send("a"), "ECHO:\na")
+        self.mock(b, "MOCK.reasoningMs = 10000")
+        notes = []
+        t = time.time()
+        b.reasoning_note_secs = 4
+        self.assertEqual(b.send("b", progress=lambda p: p.stage == "reasoning" and notes.append(p.elapsed)), "ECHO:\nb")
+        self.assertGreater(time.time() - t, 9)   # old code gave up at ~3 s of silence from the reply element
+        self.assertTrue(1 <= len(notes) <= 3, notes)
+
+    def test_no_progress_still_times_out(self):
+        b = self.backend("{reasoningMs: 60000, reasoningFrozen: true}", timeout=3, hard_cap=30)
+        t = time.time()
+        with self.assertRaises(BackendError):
+            b.send("hi")
+        took = time.time() - t
+        self.assertGreaterEqual(took, 2.5)
+        self.assertLess(took, 12)
+
+    def test_absolute_cap(self):
+        d = tempfile.mkdtemp(dir=self.tmp.name)
+        b = self.backend("{reasoningForever: true}", timeout=3, hard_cap=8, debug_dir=d)
+        t = time.time()
+        with self.assertRaises(BackendError):
+            b.send("hi")
+        took = time.time() - t
+        self.assertGreaterEqual(took, 7.5)
+        self.assertLess(took, 16)
+        self.assertTrue(list(Path(d).glob("debug_hard_cap_*.json")))
 
     LIMIT = ("You've used your available priority access to the Opus model for today. You can choose another "
              "available model or wait until tomorrow to use the Opus model again.")
