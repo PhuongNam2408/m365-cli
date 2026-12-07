@@ -114,6 +114,16 @@ class ReplBase(unittest.TestCase):
         return self.store(work).list_sessions()   # newest first
 
 
+class ModelWarningTest(ReplBase):
+    def test_fallback_warning_has_no_default_model_suffix(self):
+        be = FakeBackend(["ok"])
+        be.model_warning = "Model Opus 5.5 không dùng được (disabled); dùng GPT-6.2 Sol"
+        rc, _ = self.run_cli(["xin chào"], be)
+        self.assertEqual(rc, 0)
+        self.assertIn("Cảnh báo: Model Opus 5.5 không dùng được (disabled); dùng GPT-6.2 Sol.\n", self.out)
+        self.assertNotIn("đang dùng model mặc định", self.out)
+
+
 class SessionLifecycleTest(ReplBase):
     def test_default_command_starts_session_and_creates_memory(self):
         rc, be = self.run_cli(["xin chào"], FakeBackend(["chào anh"]))

@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -618,6 +619,17 @@ class EdgeMockTests(unittest.TestCase):
         self.assertIn("→→s += a[i];", received[1])          # tabs reached Copilot as visible markers
         self.assertIn("build-ok", received[2])
         self.assertEqual(len(agent.stats[0].turns), 3)
+
+    def test_unreachable_url_raises_backend_error_not_playwright_error(self):
+        from m365_cli.backends import edge
+        from m365_cli.backends.edge import EdgeBackend
+        b = EdgeBackend(url="http://127.0.0.1:9/", profile_dir=str(Path(self.tmp.name) / "profile-dead"),
+                        headless=True, selectors_path=str(ROOT / "selectors.json"), channel=CHANNEL)
+        self.backends.append(b)
+        with mock.patch.object(edge, "_GOTO_RETRY_DELAYS", (0, 0, 0)):
+            with self.assertRaises(BackendError) as cm:
+                b.new_chat()
+        self.assertIn("lỗi mạng", str(cm.exception))
 
 
 if __name__ == "__main__":

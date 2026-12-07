@@ -29,6 +29,9 @@ BROWSER_ARGS = [
 ]
 
 
+_GOTO_RETRY_DELAYS = (2, 5, 10)    # seconds before retries 1..3 of a failed navigation (tests patch this)
+_NET_ERR_RE = re.compile(r"net::ERR_[A-Z0-9_]+")
+
 _CONV_QUERY_RE = re.compile(r"[?&]conv=([^&#]+)")
 _CONV_UUID_RE = re.compile(r"/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?=[/?#]|$)")
 
@@ -202,10 +205,29 @@ class EdgeBackend(Backend):
         except Exception:  # noqa: BLE001
             return False
 
+    def _goto(self, url: str) -> None:
+        """page.goto with retries on transient network / timeout errors; always fails as a BackendError."""
+        attempts = len(_GOTO_RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            try:
+                self.page.goto(url)
+                return
+            except Exception as ex:  # noqa: BLE001 - Playwright's classes are not imported (py3.9 without playwright)
+                text = str(ex)
+                m = _NET_ERR_RE.search(text)
+                timed_out = type(ex).__name__ == "TimeoutError" or "Timeout" in text
+                if not (m or timed_out):
+                    raise BackendError(f"Không mmở được Copilot: {ex}") from ex
+                if attempt == attempts - 1:
+                    what = m.group(0) if m else "hết thời gian chờ"
+                    raise BackendError(f"Không mở được Copilot: lỗi mạng ({what}) sau {attempts} lần thử. "
+                                       "Kiểm tra kết nối mạng / VPN rồi thử lại.") from ex
+                time.sleep(_GOTO_RETRY_DELAYS[attempt])
+
     # ---------------------------------------------------------------- API
     def login(self) -> None:
         self.start()
-        self.page.goto(self.url)
+        self._goto(self.url)
         print("Hãy đăng nhập tài khoản công ty trong cửa sổ trình duyệt vừa mở (kể cả MFA).")
         print("Tool sẽ tự nhận ra khi anh vào được trang chat Copilot (chờ tối đa 10 phút)...")
         if self._find("input", timeout=600) is None:
@@ -261,7 +283,7 @@ class EdgeBackend(Backend):
 
     def new_chat(self) -> None:
         self.start()
-        self.page.goto(self.url)
+        self._goto(self.url)
         if self._on_login_page() or not self._find("input", timeout=5):
             self._pass_account_picker()
         if self._find("input", timeout=60) is None:
@@ -290,7 +312,7 @@ class EdgeBackend(Backend):
                         wanted_disabled = isinstance(ex, _ModelDisabled)
                     # disabled or failed for any other reason: walk the rest of the chain
                     if not self.use_next_model():   # exhausted (or the chain reaches the page default)
-                        self.model_warning = f"Model {wanted} {why()}; dùng mặc định"
+                        self.model_warning = f"Model {wanted} {why()}; dùng model mặc định của Copilot"
                         break
 
     @property
@@ -311,7 +333,7 @@ class EdgeBackend(Backend):
             return False
         try:
             self.start()
-            self.page.goto(url)
+            self._goto(url)
             if self._on_login_page() or not self._find("input", timeout=5):
                 self._pass_account_picker()
             def shown() -> bool:

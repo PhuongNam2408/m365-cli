@@ -703,7 +703,7 @@ class SessionRepl:
             return 1
         self.ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
         if getattr(backend, "model_warning", None):
-            print(c(f"Cảnh báo: {backend.model_warning} — đang dùng model mặc định của Copilot.", "33"))
+            print(c(f"Cảnh báo: {backend.model_warning}.", "33"))
         self.banner(previous)
         self.guard = StopOnCtrlC(backend)
         try:
