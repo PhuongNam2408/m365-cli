@@ -77,6 +77,19 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def keep_newest_lines(lines: list, limit_chars: int) -> str:
+    """The newest (last) lines that fit in limit_chars, one per line. When older lines are left out, a first line
+    says how many: "(… đã bỏ N dòng cũ hơn)"; with no room even for that, the note cut to the limit."""
+    if sum(len(l) + 1 for l in lines) - 1 <= limit_chars:
+        return "\n".join(lines)
+    for dropped in range(1, len(lines) + 1):
+        kept = lines[dropped:]
+        head = f"(… đã bỏ {dropped} dòng cũ hơn)"
+        if len(head) + sum(len(l) + 1 for l in kept) <= limit_chars:
+            return "\n".join([head] + kept)
+    return f"(… đã bỏ {len(lines)} dòng cũ hơn)"[:limit_chars]
+
+
 def _append(path: Path, text: str) -> None:
     # newline="" keeps "\n" as is on every OS; closing the file flushes it to disk right away
     with open(path, "a", encoding="utf-8", newline="") as f:
@@ -240,15 +253,7 @@ class SessionStore:
             text = self.memory_file.read_text(encoding="utf-8")
         except OSError:
             return ""
-        lines = [l for l in text.splitlines() if l.strip()]
-        if sum(len(l) + 1 for l in lines) - 1 <= limit_chars:
-            return "\n".join(lines)
-        for dropped in range(1, len(lines) + 1):
-            kept = lines[dropped:]
-            head = f"(… đã bỏ {dropped} dòng cũ hơn)"
-            if len(head) + sum(len(l) + 1 for l in kept) <= limit_chars:
-                return "\n".join([head] + kept)
-        return f"(… đã bỏ {len(lines)} dòng cũ hơn)"[:limit_chars]
+        return keep_newest_lines([l for l in text.splitlines() if l.strip()], limit_chars)
 
     def remember(self, text: str, source: str = "user") -> str:
         text = " ".join(str(text).split())

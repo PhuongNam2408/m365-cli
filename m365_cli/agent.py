@@ -15,6 +15,7 @@ from .inputs import make_recap, part_prefix, split_message
 from .protocol import (AGENT_PROMPT, STORE_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
                        SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
+from .session import keep_newest_lines
 from .subagent import run_subagent
 from .skills import SkillError, SkillLibrary
 from .tasks import TaskList
@@ -27,6 +28,11 @@ KNOWN_TOOLS = READ_TOOLS + ("write_file", "edit_file", "run_command", "remember"
 MAX_MEMORY_CHARS = 4000
 MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
+MEMORY_HEAD = "BỘ NHỚ DỰ ÁN (MEMORY.md):\n"
+HANDOFF_OUTRO = "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n"
+HANDOFF_TRIM_NOTE = "[… đã lược bớt phần cũ của bản bàn giao]"
+REQUEST_RESERVE = 1000      # first message of a chat: room kept for the request when MEMORY and the handoff are sized
+MIN_SECTIONS_ROOM = 1000    # less room than this for MEMORY + handoff: both stay whole, the message goes out in parts
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
                           "too many requests", "reached the limit", "Đã xảy ra lỗi",
                           "Rất tiếc, đã xảy ra lỗi", "Rất tiếc, tôi không thể phản hồi",
@@ -283,17 +289,32 @@ class Agent:
         listing = "\n".join(f"- {c.name}: {c.files} file, {c.chunks} chunk" for c in self.docs.collections)
         return DOCS_PROMPT.replace("{collections}", listing)
 
-    def _memory_prompt(self) -> str:
+    def _memory_lines(self) -> list:
+        """MEMORY.md as its non-empty lines ([[TOOL]] markers defused); [] without project memory."""
         if not self.memory_text:
-            return ""
-        text = (self.memory_text() or "").strip()
-        if not text:
-            return ""
-        if len(text) > MAX_MEMORY_CHARS:   # keep the newest lines
-            text = text[-MAX_MEMORY_CHARS:]
-            text = text[text.find("\n") + 1:] if "\n" in text else text
-        text = re.sub(r"\[(?=\[)", "[ ", text)   # defuse [[TOOL]] markers stored in memory
-        return "BỘ NHỚ DỰ ÁN (MEMORY.md):\n" + text + "\n\n"
+            return []
+        text = re.sub(r"\[(?=\[)", "[ ", self.memory_text() or "")   # defuse [[TOOL]] markers stored in memory
+        return [l for l in text.splitlines() if l.strip()]
+
+    @staticmethod
+    def _memory_section(lines: list, limit: int) -> str:
+        """The BỘ NHỚ DỰ ÁN section with at most `limit` characters of notes: read_memory's own trimming (the
+        newest lines, after a line saying how many older ones were left out)."""
+        return MEMORY_HEAD + keep_newest_lines(lines, limit) + "\n\n" if lines else ""
+
+    @staticmethod
+    def _trim_handoff(text: str, limit: int) -> str:
+        """The handoff in about `limit` characters: its head, cut at a line boundary, then a note that the old part
+        was left out (an exit handoff puts the earlier runs last, after "Trước đó:"). Never less than the note."""
+        if len(text) <= limit:
+            return text
+        room = limit - len(HANDOFF_TRIM_NOTE) - 1
+        if room <= 0:
+            return HANDOFF_TRIM_NOTE
+        cut = text[:room]
+        if "\n" in cut[room // 2:]:
+            cut = cut[:cut.rfind("\n")]
+        return cut.rstrip() + "\n" + HANDOFF_TRIM_NOTE
 
     def _skill_cap(self) -> int:
         """Largest skill page: within the tool output limit and the message limit, minus the result wrapper."""
@@ -346,16 +367,36 @@ class Agent:
             self.ui.tasks(text)
         return text
 
-    def _first_message(self, request: str) -> str:
-        if self.handoff:
-            request = HANDOFF_INTRO + self.handoff + "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n" + request
+    def _first_builder(self):
+        """build(request) for the first message of a new chat, sized once (every call has the same overhead).
+        MEMORY and the handoff share what the other sections leave, minus REQUEST_RESERVE: MEMORY first (up to its
+        cap, oldest lines dropped with a note), then the handoff (its old part dropped with a note). With less room
+        than MIN_SECTIONS_ROOM both stay whole and _plan sends the message in parts; nothing is cut silently."""
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
-                  "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(), "memory": self._memory_prompt(),
-                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(), "store": self._store_prompt(), "agent": AGENT_PROMPT if self.allow_agent else "",
-                  "request": request}
-        # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
-        return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|store|agent|request)\}", lambda m: values[m.group(1)], SYSTEM_PROMPT)
+                  "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(),
+                  "skills": self._skills_prompt(), "tasks": self._tasks_prompt(), "store": self._store_prompt(),
+                  "agent": AGENT_PROMPT if self.allow_agent else ""}
+
+        def compose(request: str, memory: str, handoff: str) -> str:
+            if handoff:
+                request = HANDOFF_INTRO + handoff + HANDOFF_OUTRO + request
+            v = dict(values, memory=memory, request=request)
+            # one pass (not str.format: the prompt contains C braces; not sequential: values may contain placeholders)
+            return re.sub(r"\{(cwd|os_name|shell|env|docs|memory|skills|tasks|store|agent|request)\}",
+                          lambda m: v[m.group(1)], SYSTEM_PROMPT)
+
+        lines, handoff = self._memory_lines(), self.handoff
+        memory = self._memory_section(lines, MAX_MEMORY_CHARS)
+        fixed = len(compose("", "", "")) + (len(HANDOFF_INTRO) + len(HANDOFF_OUTRO) if handoff else 0)
+        room = self.backend.max_message_chars - fixed - REQUEST_RESERVE
+        if len(memory) + len(handoff) > room >= MIN_SECTIONS_ROOM:
+            memory = self._memory_section(lines, min(MAX_MEMORY_CHARS, room - len(MEMORY_HEAD) - 2))
+            handoff = self._trim_handoff(handoff, room - len(memory))
+        return lambda request: compose(request, memory, handoff)
+
+    def _first_message(self, request: str) -> str:
+        return self._first_builder()(request)
 
     @staticmethod
     def _is_throttle(reply: str) -> bool:
@@ -394,7 +435,8 @@ class Agent:
     def _plan(self, request: str, build, recap: str = "") -> tuple:
         """(leading messages, last message): a request that does not fit one Copilot message (counting the
         overhead `build` adds) is split into parts; the first carries the overhead, the last restates the request.
-        When the overhead leaves too little room, it is sent alone as part 1 (nothing is truncated)."""
+        When the overhead leaves too little room, it is sent alone as part 1; when it does not fit one message by
+        itself, the whole message is split at line boundaries. Nothing is truncated."""
         limit = self.backend.max_message_chars
         msg = build(request)
         if len(msg) <= limit:
@@ -407,7 +449,11 @@ class Agent:
                 return [], msg
             return [build(parts[0])] + parts[1:-1], parts[-1]
         parts = split_message(request, limit, recap, lead=1)
-        return [build(part_prefix(1, len(parts) + 1))] + parts[:-1], parts[-1]
+        head = build(part_prefix(1, len(parts) + 1))
+        if len(head) <= limit:
+            return [head] + parts[:-1], parts[-1]
+        parts = split_message(msg, limit, recap)
+        return parts[:-1], parts[-1]
 
     def _send_leading(self, leading: list, stat: AskStat) -> None:
         """Send the leading parts of a long request; their replies are ignored (tool calls are not run)."""
@@ -434,7 +480,7 @@ class Agent:
         self.stats.append(stat)
         t_start = time.time()
         if not self.started:
-            build = self._first_message
+            build = self._first_builder()
         elif self._docs_pending:
             build = lambda r: self._docs_prompt() + "YÊU CẦU CỦA TÔI:\n" + r
         else:
@@ -474,7 +520,7 @@ class Agent:
                     switches += 1
                     self.ui.status(f"{ex}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
                     self.compact(ask_summary=False)   # never ask the exhausted chat: automatic summary
-                    leading, msg = self._plan(request, self._first_message, recap)
+                    leading, msg = self._plan(request, self._first_builder(), recap)
                     self.started = True
                     continue            # a model switch does not use up a step
                 steps += 1

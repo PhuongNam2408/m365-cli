@@ -25,7 +25,6 @@ from .ui import TerminalUI
 APP_DIR = paths.app_dir()
 DEFAULT_CONFIG = APP_DIR / "config.json"
 SKILL_BODY_CHARS = 8000    # skill body inlined by /<skill>; the rest is read with the skill tool
-MEMORY_CHARS = 4000        # MEMORY.md characters put into the first message of a chat
 RESUME_EXCHANGES = 10      # exchanges summarised from transcript.md when a session has no handoff.md
 RESUME_CHARS = 300
 STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt"}
@@ -290,7 +289,7 @@ class SessionRepl:
         self.skills = SkillLibrary(default_dirs(self.store.memory_dir / "skills"))
         return Agent(self.backend, self.ws, self.ui, max_steps=self.cfg.get("max_steps", 25),
                      env_facts=self.env_facts_for(self.ws, self.env, self.found),
-                     on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(MEMORY_CHARS),
+                     on_turn=self.on_turn, memory_text=lambda: self.store.read_memory(10 ** 9),   # the agent sizes it
                      remember_fn=lambda text: self.store.remember(text, "copilot"), skills=self.skills,
                      tasks=TaskList(self.store.memory_dir / "tasks.json"), **agent_options(self.cfg))
 
