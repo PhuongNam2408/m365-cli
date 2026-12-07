@@ -241,9 +241,9 @@ class AgentFeatures(unittest.TestCase):
     def test_long_message_is_truncated_to_backend_limit(self):
         (self.root / "huge.txt").write_text("y" * 50000)
         b = ScriptedBackend(["[[TOOL read_file]]\npath: huge.txt\n[[END]]", "ok"])
-        b.max_message_chars = 3000
+        b.max_message_chars = 4000
         Agent(b, Workspace(str(self.root), max_output=100000), quiet_ui(), allow_agent=False).ask("đọc")
-        self.assertLessEqual(len(b.sent[1]), 3000)
+        self.assertLessEqual(len(b.sent[1]), 4000)
         self.assertIn("đã cắt", b.sent[1])
 
     def test_always_answer_skips_later_prompts(self):

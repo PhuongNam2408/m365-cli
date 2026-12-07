@@ -81,3 +81,28 @@ class InlineEdits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CollapsedMultiLine(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.ws = Workspace(str(self.root), shell="bash")
+        (self.root / "n.h").write_text(
+            "struct {\n    if (a) {\n        int8_t act;     /* c */\n    }\n};\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _edit(self, old, new):
+        _, tf, _ = self.ws.prepare_edit("n.h", old, new)
+        return tf.text
+
+    def test_nested_aligned_line_unchanged(self):
+        out = self._edit("if (a) {\nint8_t act; /* c */\n}", "if (a) {\nint8_t act; /* c */\nint8_t b;\n}")
+        self.assertEqual(out, "struct {\n    if (a) {\n        int8_t act;     /* c */\n"
+                              "        int8_t b;\n    }\n};\n")
+
+    def test_nested_aligned_line_changed(self):
+        out = self._edit("if (a) {\nint8_t act; /* c */\n}", "if (a) {\nint8_t act; /* d */\n}")
+        self.assertEqual(out, "struct {\n    if (a) {\n        int8_t act; /* d */\n    }\n};\n")

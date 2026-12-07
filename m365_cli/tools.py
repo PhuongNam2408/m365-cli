@@ -381,13 +381,18 @@ class Workspace:
                             "(nhớ viết thụt lề đầu dòng và mọi chuỗi từ hai dấu cách trở lên trong dòng bằng '·').")
         i = matches[0]
         if key is not str.rstrip:  # indentation was lost: rebuild it from the file
-            file_indent = {l.strip(): l[: len(l) - len(l.lstrip())] for l in lines[i:i + n] if l.strip()}
+            block = lines[i:i + n]
+            file_line = {key(l): l for l in block if l.strip()}   # same key that matched
             base = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
             fixed, prev = [], base
-            for l in nlines:
+            for j, l in enumerate(nlines):
                 if l and l == l.lstrip():  # line came without indentation
-                    ind = file_indent.get(l.strip(), prev)
-                    l = ind + l
+                    if key(l) in file_line:   # unchanged line: keep the file's own text
+                        l = file_line[key(l)]
+                    elif len(nlines) == n and block[j].strip():   # changed line: indent of the line it replaces
+                        l = block[j][: len(block[j]) - len(block[j].lstrip())] + l
+                    else:
+                        l = prev + l
                 prev = l[: len(l) - len(l.lstrip())] if l.strip() else prev
                 fixed.append(l)
             nlines = fixed
