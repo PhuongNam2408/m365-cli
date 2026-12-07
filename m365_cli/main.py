@@ -16,7 +16,7 @@ from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
-from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, pid_alive
+from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, claim, pid_alive
 from .skills import SkillLibrary, default_dirs
 from .tasks import TaskList
 from .tools import Workspace
@@ -318,11 +318,23 @@ class SessionRepl:
         self.safe(self.store.touch, self.info)
 
     def live_elsewhere(self, info: SessionInfo) -> bool:
-        return info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid() and pid_alive(info.pid)
+        return (info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid()
+                and pid_alive(info.pid, info.pid_start))
+
+    def may_take_over(self, info: SessionInfo) -> bool:
+        """The session looks open in another window (its process still runs): continue it here anyway?
+        Default No; under M365_CLI_UNATTENDED=1 nobody can answer, so never."""
+        if os.environ.get("M365_CLI_UNATTENDED") == "1":
+            return False
+        try:
+            ans = read_input(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
+        except EOFError:
+            ans = ""
+        return ans.strip().lower() in ("c", "có", "co", "y", "yes")
 
     def start_new_session(self) -> None:
         self.info = self.store.new_session()
-        self.info.pid = os.getpid()
+        claim(self.info)
         self.info.model = self.backend.current_model or ""
         self.store.save(self.info)
         self.seen_handoff = self.agent.handoff
@@ -337,7 +349,7 @@ class SessionRepl:
     def resume(self, info: SessionInfo) -> None:
         """Make `info` the open session: reopen its Copilot chat, else a new chat that starts with the handoff."""
         self.info = info
-        info.status, info.pid = ACTIVE, os.getpid()
+        claim(info)
         reopened = False
         if info.chat_url:
             try:
@@ -372,7 +384,7 @@ class SessionRepl:
         text = self.exit_handoff()
         if text:
             self.safe(self.store.write_handoff, self.info, text)
-        self.info.status, self.info.pid = CLOSED, 0
+        self.info.status, self.info.pid, self.info.pid_start = CLOSED, 0, 0
         self.sync_info()
 
     # ------------------------------------------------------------ running requests
@@ -496,7 +508,7 @@ class SessionRepl:
             print(c(f"Không tìm thấy phiên '{arg}'. Gõ /sessions để xem danh sách.", "33"))
         elif target.id == self.info.id:
             print("Đang ở đúng phiên này rồi.")
-        elif self.live_elsewhere(target):
+        elif self.live_elsewhere(target) and not self.may_take_over(target):
             print(c(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}); "
                     "đóng cửa sổ đó trước rồi hãy tiếp tục.", "33"))
         else:
@@ -638,7 +650,7 @@ class SessionRepl:
                 target = next((i for i in infos if i.id == self.args.resume), None)
                 if target is None:
                     raise ValueError(f"Không có phiên '{self.args.resume}' (gõ /sessions trong chương trình để xem).")
-            if self.live_elsewhere(target):
+            if self.live_elsewhere(target) and not self.may_take_over(target):
                 raise ValueError(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}).")
             return target
         if self.args.new or self.args.prompt:
