@@ -45,6 +45,12 @@ def resource_dir() -> Path:
     return app_dir()
 
 
+def write_text_lf(path: Path, text: str) -> None:
+    """UTF-8 write that keeps LF as is on every OS (Path.write_text(newline=) only exists from Python 3.10)."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
 def user_dir() -> Path:
     """Per-user store (M365_HOME, else ~/.m365) shared by every project; created on demand."""
     base = os.environ.get("M365_HOME")
@@ -53,7 +59,7 @@ def user_dir() -> Path:
     readme = d / "README.md"
     if not readme.exists():
         try:
-            readme.write_text(USER_README, encoding="utf-8", newline="")
+            write_text_lf(readme, USER_README)
         except OSError:
             pass
     return d

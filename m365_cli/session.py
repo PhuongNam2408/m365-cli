@@ -9,6 +9,8 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .paths import write_text_lf
+
 SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED = "active", "closed", "crashed"
 
@@ -124,7 +126,7 @@ class SessionStore:
             return
         data.setdefault("created", now)
         data.update(path=want_path, name=self.project_path.name or want_path, last_used=now)
-        p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+        write_text_lf(p, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         self._used_marked = True
 
     @staticmethod
@@ -172,8 +174,8 @@ class SessionStore:
 
     def save(self, info: SessionInfo) -> None:
         info.dir.mkdir(parents=True, exist_ok=True)
-        (info.dir / "session.json").write_text(
-            json.dumps(info.to_json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+        write_text_lf(info.dir / "session.json",
+                      json.dumps(info.to_json(), ensure_ascii=False, indent=2) + "\n")
 
     def load(self, session_id: str) -> SessionInfo:
         d = self.sessions_dir / session_id
@@ -228,7 +230,7 @@ class SessionStore:
                 f"## Copilot ({hhmm}, {turns} lượt, {secs:.1f} s)\n\n{tool_line}{answer}\n\n")
 
     def write_handoff(self, info: SessionInfo, text: str) -> None:
-        (info.dir / "handoff.md").write_text(text, encoding="utf-8", newline="")
+        write_text_lf(info.dir / "handoff.md", text)
         info.last_handoff = _stamp(_now())
         self.save(info)
 
@@ -264,7 +266,7 @@ class SessionStore:
         keep = [l for l in lines if pattern not in l]
         removed = len(lines) - len(keep)
         if removed:
-            self.memory_file.write_text("".join(l + "\n" for l in keep), encoding="utf-8", newline="")
+            write_text_lf(self.memory_file, "".join(l + "\n" for l in keep))
         return removed
 
     # ---------------------------------------------------------------- config
