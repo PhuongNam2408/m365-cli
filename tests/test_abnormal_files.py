@@ -249,6 +249,7 @@ class StoreFailureTest(FilesCase):
         out = child.output()
         self.assertIn("xong sau 3 giây", out)
         self.assertEqual(out.count("đã bị xóa"), 1, out)
+        self.assertIn("); phiên này tiếp tục nhưng không lưu được lịch sử/bộ nhớ.", out)
         self.assertNotIn("Traceback", out)
         self.assertTrue((self.store_dir() / "project.json").is_file())
         folders = list(self.store_dir().glob("sessions/*"))
@@ -288,7 +289,10 @@ class StoreFailureTest(FilesCase):
                 mock.patch.object(session, "write_text_lf", side_effect=err), \
                 mock.patch.object(session, "_append", side_effect=err):
             store.save(info)
-            self.assertIn("Permission denied", store.store_warning())
+            warning = store.store_warning()
+            self.assertTrue(warning.startswith("Không ghi được vào kho dự án (save: [Errno 13] Permission denied"), warning)
+            self.assertTrue(warning.endswith(f"{store.memory_dir}); phiên này tiếp tục nhưng không lưu được lịch sử/bộ nhớ."),
+                            warning)
             self.assertEqual(store.store_warning(), "")                      # once
             store.touch(info)
             store.append_turn(info, "a", "b", 0.1)

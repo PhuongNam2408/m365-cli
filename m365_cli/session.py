@@ -18,6 +18,10 @@ SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED, BROKEN = "active", "closed", "crashed", "broken"
 
 
+STORE_FAILED = "Không ghi được vào kho dự án"
+STORE_FAILED_TAIL = "; phiên này tiếp tục nhưng không lưu được lịch sử/bộ nhớ."
+
+
 class SessionBusy(Exception):
     """The session is open in another m365-cli process that is still running."""
 
@@ -245,8 +249,7 @@ class SessionStore:
             self._store_warning = text
 
     def _failed(self, what: str, ex: Exception) -> None:
-        self._warn_store(f"Không ghi được vào kho dự án ({what}: {ex}); chat vẫn tiếp tục nhưng phiên này có thể "
-                         f"không được lưu đầy đủ ({self.memory_dir}). Chỉ báo một lần.")
+        self._warn_store(f"{STORE_FAILED} ({what}: {ex}; {self.memory_dir}){STORE_FAILED_TAIL}")
 
     def store_warning(self) -> str:
         """The warning that a store write failed (or the store was deleted), once (then empty)."""
@@ -274,8 +277,8 @@ class SessionStore:
         """A store write finds its folder gone (the user deleted the store while we run): make it again, once warned."""
         if folder.is_dir():
             return
-        self._warn_store(f"Kho dự án {self.memory_dir} (hoặc thư mục phiên) đã bị xóa khi đang chạy; đã tạo lại "
-                         "thư mục phiên, nội dung cũ (MEMORY.md, danh sách việc, các phiên khác) không còn. Chỉ báo một lần.")
+        self._warn_store(f"{STORE_FAILED} (thư mục đã bị xóa khi đang chạy, đã tạo lại; nội dung cũ không còn: "
+                         f"{self.memory_dir}){STORE_FAILED_TAIL}")
         if not self.memory_dir.is_dir():
             self._used_marked = False
             self.ensure()
