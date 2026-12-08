@@ -124,7 +124,7 @@ class CompactTest(Base):
         a.ask("một")
         a.compact()
         self.assertNotIn("[[TOOL", a.handoff)
-        self.assertIn("đã cắt", a.handoff)
+        self.assertIn("[… đã lược bớt", a.handoff)          # the cap says where it cut
         a.ask("YÊU CẦU CUỐI")
         first = self.be.sent[-1]
         self.assertLessEqual(len(first), self.be.max_message_chars)

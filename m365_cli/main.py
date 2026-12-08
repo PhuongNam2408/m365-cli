@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import paths
-from .agent import Agent
+from .agent import EARLIER_HEAD, HANDOFF_HEADER, TRANSCRIPT_HEAD, Agent, strip_handoff_header
 from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
@@ -242,19 +242,8 @@ def pick_workspace(args) -> str:
     return str(cwd)
 
 
-HANDOFF_HEADER = "TÓM TẮT PHIÊN TRƯỚC:"
-
-
-def strip_handoff_header(text: str) -> str:
-    """Remove the header(s) a previous fallback resume put in front of a handoff, so it is never nested."""
-    text = text.lstrip()
-    while text.startswith(HANDOFF_HEADER):
-        text = text[len(HANDOFF_HEADER):].lstrip()
-    return text
-
-
 def transcript_summary(info: SessionInfo) -> str:
-    """Summary built from transcript.md: the last exchanges, RESUME_CHARS characters of each."""
+    """Summary built from transcript.md: the last exchanges (oldest first), RESUME_CHARS characters of each."""
     try:
         text = (info.dir / "transcript.md").read_text(encoding="utf-8")
     except OSError:
@@ -266,7 +255,7 @@ def transcript_summary(info: SessionInfo) -> str:
         answer = rest.partition(")\n")[2] if rest else ""
         line = " ".join((user.strip() + " → " + answer.strip()).split())
         lines.append("- " + line[:RESUME_CHARS])
-    return "Các trao đổi gần nhất:\n" + "\n".join(lines) if lines else ""
+    return TRANSCRIPT_HEAD + "\n" + "\n".join(lines) if lines else ""
 
 
 def session_line(n: int, info: SessionInfo, current: bool) -> str:
@@ -286,7 +275,6 @@ class SessionRepl:
         self.backend = self.ui = self.guard = None
         self.last_ctrl_c = 0.0
         self.seen_handoff = ""
-        self.carried = ""          # the handoff this session came in with (kept for the exit handoff)
         self.skills = SkillLibrary([])
         from . import runner
         self.env, _dirs, self.found = runner.tool_env()
@@ -360,7 +348,7 @@ class SessionRepl:
         self.info.model = self.backend.current_model or ""
         self.store.save(self.info)
         self.seen_handoff = self.agent.handoff
-        self.carried = ""
+        self.agent.earlier = ""
 
     def handoff_for(self, info: SessionInfo) -> str:
         try:
@@ -380,27 +368,27 @@ class SessionRepl:
             except BackendError:
                 reopened = False
         self.agent.stats = []
-        self.carried = self.handoff_for(info)
+        self.agent.earlier = self.handoff_for(info)      # what came before this run (exit and automatic handoffs)
         if reopened:
-            self.agent.resume_chat()       # Copilot has the context; the handoff is kept only for the exit handoff
+            self.agent.resume_chat()       # Copilot has the context; the handoff is not sent again
             self.ui.status("Đã mở lại cuộc chat Copilot của phiên này; ngữ cảnh còn nguyên.")
         else:
             self.agent.new_chat()
-            if self.carried:
-                self.agent.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + strip_handoff_header(self.carried))
+            if self.agent.earlier:
+                self.agent.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n"
+                                                          + strip_handoff_header(self.agent.earlier))
             self.ui.status("Không mở lại được cuộc chat cũ: mở chat mới, tin đầu mang theo bản tóm tắt phiên trước.")
         self.seen_handoff = self.agent.handoff
         self.sync_info()
 
     def exit_handoff(self) -> str:
-        """This run's work first (the cap keeps the head), then what the session carried in: the chat's handoff
-        (a fallback resume or a compaction), else the one it came in with (a reopened chat has none)."""
+        """This run's work first, then what came before it (agent.earlier: the handoff the session came in with, or
+        the summary Copilot wrote since); the cap drops the oldest runs first."""
         parts = []
         if self.agent.stats:
             parts.append(self.agent._fallback_summary(asked=False))     # Copilot is not asked on exit
-        earlier = self.agent.handoff or self.carried
-        if earlier:
-            parts.append(("Trước đó:\n" if parts else "") + strip_handoff_header(earlier))
+        if self.agent.earlier:
+            parts.append((EARLIER_HEAD + "\n" if parts else "") + strip_handoff_header(self.agent.earlier))
         return Agent._clean_summary("\n\n".join(parts)) if parts else ""
 
     def close_session(self) -> None:

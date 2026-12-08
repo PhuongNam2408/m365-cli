@@ -30,9 +30,22 @@ MAX_ERROR_LEN = 300
 MAX_HANDOFF_CHARS = 3000
 MEMORY_HEAD = "BỘ NHỚ DỰ ÁN (MEMORY.md):\n"
 HANDOFF_OUTRO = "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n"
-HANDOFF_TRIM_NOTE = "[… đã lược bớt phần cũ của bản bàn giao]"
 REQUEST_RESERVE = 1000      # first message of a chat: room kept for the request when MEMORY and the handoff are sized
 MIN_SECTIONS_ROOM = 1000    # less room than this for MEMORY + handoff: both stay whole, the message goes out in parts
+MEMORY_FLOOR = 400          # MEMORY gives way to the handoff down to this (its dropped-lines note and newest notes)
+
+# How a handoff is laid out, so that trimming follows its order (see trim_handoff)
+HANDOFF_HEADER = "TÓM TẮT PHIÊN TRƯỚC:"           # a fallback resume puts this line first
+EARLIER_HEAD = "Trước đó:"                         # exit/automatic handoffs: this run, then what came before
+EARLIER_SEP = "\n\n" + EARLIER_HEAD + "\n"
+TRANSCRIPT_HEAD = "Các trao đổi gần nhất:"          # summary of transcript.md: the last exchanges, oldest first
+SUMMARY_FAILED = "(Copilot không tóm tắt được; đây là bản tóm tắt tự động.)"
+SUMMARY_AUTO = "(Bản tóm tắt tự động do m365-cli lập.)"
+OLDEST_FIRST = (SUMMARY_FAILED, SUMMARY_AUTO, TRANSCRIPT_HEAD)   # first lines of lists that grow at their end
+HANDOFF_TRIM_NOTE = "[… đã lược bớt phần cũ của bản bàn giao]"
+HANDOFF_MID_NOTE = "[… đã lược bớt phần giữa của bản bàn giao]"
+HANDOFF_END_NOTE = "[… đã lược bớt phần cuối của bản bàn giao]"
+LAST_SECTION_RES = (re.compile(r"việc còn dở", re.I), re.compile(r"\(\s*4\s*\)"), re.compile(r"bước tiếp theo", re.I))
 DEFAULT_ERROR_PATTERNS = ["Something went wrong", "I'm sorry, I can't respond", "wasn't able to respond",
                           "too many requests", "reached the limit", "Đã xảy ra lỗi",
                           "Rất tiếc, đã xảy ra lỗi", "Rất tiếc, tôi không thể phản hồi",
@@ -121,6 +134,93 @@ def fit_results(results: list, limit: int) -> str:
     return _drop_line(results)[:limit]
 
 
+def strip_handoff_header(text: str) -> str:
+    """Remove the header(s) a previous fallback resume put in front of a handoff, so it is never nested."""
+    text = text.lstrip()
+    while text.startswith(HANDOFF_HEADER):
+        text = text[len(HANDOFF_HEADER):].lstrip()
+    return text
+
+
+def _head(text: str, limit: int) -> str:
+    """text in at most limit chars, cut at a line boundary when one is in the second half."""
+    if len(text) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    cut = text[:limit]
+    if "\n" in cut[limit // 2:]:
+        cut = cut[:cut.rfind("\n")]
+    return cut.rstrip()
+
+
+def _last_section_start(text: str):
+    """Where the last section of a summary Copilot wrote begins ("(4) việc còn dở / bước tiếp theo"), else its
+    last paragraph; None when neither is found."""
+    lines = text.split("\n")
+    for rx in LAST_SECTION_RES:
+        for i, line in enumerate(lines[1:], 1):
+            if rx.search(line):
+                return len("\n".join(lines[:i])) + 1
+    i = text.rfind("\n\n")
+    return i + 2 if i > 0 else None
+
+
+def _trim_summary(text: str, limit: int) -> str:
+    """A summary Copilot wrote keeps its head and its last section (what is left to do); the middle goes."""
+    start = _last_section_start(text)
+    tail = text[start:].strip("\n") if start else ""
+    if not tail.strip():                             # no last section found: keep the head
+        return _head(text, limit - len(HANDOFF_END_NOTE) - 1) + "\n" + HANDOFF_END_NOTE
+    if len(tail) > limit // 2:                       # a very long last section keeps its beginning
+        tail = _head(tail, limit // 2 - len(HANDOFF_END_NOTE) - 1) + "\n" + HANDOFF_END_NOTE
+    head = _head(text[:start].rstrip("\n"), limit - len(tail) - len(HANDOFF_MID_NOTE) - 2)
+    return (head + "\n" if head else "") + HANDOFF_MID_NOTE + "\n" + tail
+
+
+def _trim_oldest_first(text: str, limit: int) -> str:
+    """A list that grows at its end (automatic or transcript summary): its oldest items ("- ...") go first and the
+    note takes their place; with no item left to drop, the end (the newest) is kept."""
+    lines = text.split("\n")
+    items = [i for i, l in enumerate(lines) if l.startswith("- ")]
+    for k in range(1, len(items) + 1):
+        drop = set(items[:k])
+        out = []
+        for i, l in enumerate(lines):
+            if i == items[0]:
+                out.append(HANDOFF_TRIM_NOTE)
+            if i not in drop:
+                out.append(l)
+        if len("\n".join(out)) <= limit:
+            return "\n".join(out)
+    keep = max(limit - len(HANDOFF_TRIM_NOTE) - 1, 0)
+    end = text[len(text) - keep:] if keep else ""
+    if "\n" in end[:keep // 2]:
+        end = end[end.find("\n") + 1:]
+    return HANDOFF_TRIM_NOTE + ("\n" + end if end else "")
+
+
+def trim_handoff(text: str, limit: int) -> str:
+    """The handoff in at most `limit` characters, cut according to its own order, with a note where it was cut:
+    - this run + "Trước đó:" + older runs (exit and automatic handoffs): the oldest runs go first;
+    - a list that grows at its end (automatic summary, transcript summary): its oldest items go first;
+    - a summary Copilot wrote: its head and its last section stay, the middle goes.
+    A leading "TÓM TẮT PHIÊN TRƯỚC:" line (fallback resume) always stays."""
+    if len(text) <= limit:
+        return text
+    prefix = HANDOFF_HEADER + "\n" if text.startswith(HANDOFF_HEADER + "\n") else ""
+    blocks = text[len(prefix):].split(EARLIER_SEP)          # the newest run first
+    budget = limit - len(prefix)
+    for keep in range(len(blocks) - 1, 0, -1):
+        out = EARLIER_SEP.join(blocks[:keep]) + EARLIER_SEP + HANDOFF_TRIM_NOTE
+        if len(out) <= budget:
+            return prefix + out
+    mark = EARLIER_SEP + HANDOFF_TRIM_NOTE if len(blocks) > 1 else ""
+    first = blocks[0]
+    trim = _trim_oldest_first if first.split("\n", 1)[0].strip() in OLDEST_FIRST else _trim_summary
+    return prefix + trim(first, budget - len(mark)) + mark
+
+
 @dataclass
 class TurnStat:
     copilot_secs: float      # time Copilot took to answer this message
@@ -196,6 +296,8 @@ class Agent:
         self.chat_chars = 0       # characters sent + received in the current Copilot chat
         self.chat_turns = 0       # messages sent in the current Copilot chat
         self.handoff = ""         # summary to carry into the next (new) chat
+        self.earlier = ""         # what came before this run's requests: the handoff the session came in with, or the
+                                  # summary Copilot wrote since; automatic summaries and the exit handoff chain onto it
         self._turn_hook_warned = False
 
     # ------------------------------------------------------------------
@@ -249,9 +351,14 @@ class Agent:
                     summary = ""
             except BackendError:
                 summary = ""
-        if not summary:
+        if summary:
+            summary = self._clean_summary(summary)
+            self.earlier = summary          # it sums up everything so far, the earlier handoff included
+        else:                               # automatic: this run first, then what came before (as an exit handoff)
             summary = self._fallback_summary(asked=ask_summary)
-        summary = self._clean_summary(summary)
+            if self.earlier:
+                summary += EARLIER_SEP + strip_handoff_header(self.earlier)
+            summary = self._clean_summary(summary)
         self.backend.new_chat()
         self._reset_chat()
         self.handoff = summary
@@ -259,13 +366,9 @@ class Agent:
 
     @staticmethod
     def _clean_summary(summary: str) -> str:
-        """Bound the summary (cut at a line boundary) and defuse [[TOOL]]/[[END]] markers."""
+        """Defuse [[TOOL]]/[[END]] markers and bound the summary to MAX_HANDOFF_CHARS, cut by its own order."""
         summary = re.sub(r"\[(?=\[)", "[ ", summary)   # no "[[" survives any run of brackets
-        if len(summary) > MAX_HANDOFF_CHARS:
-            cut = summary[:MAX_HANDOFF_CHARS]
-            cut = cut[: cut.rfind("\n")] if "\n" in cut[MAX_HANDOFF_CHARS // 2:] else cut
-            summary = cut + f"\n[... đã cắt {len(summary) - len(cut)} ký tự của bản tóm tắt]"
-        return summary
+        return trim_handoff(summary, MAX_HANDOFF_CHARS)
 
     def _fallback_summary(self, asked: bool = True) -> str:
         """The automatic summary (recent requests, files changed). `asked`: Copilot was asked for one and failed."""
@@ -275,8 +378,7 @@ class Agent:
             r = self.ws.rel(p)
             if r not in files:
                 files.append(r)
-        lines = ["(Copilot không tóm tắt được; đây là bản tóm tắt tự động.)" if asked
-                 else "(Bản tóm tắt tự động do m365-cli lập.)",
+        lines = [SUMMARY_FAILED if asked else SUMMARY_AUTO,
                  "Các yêu cầu gần nhất của tôi:"] + [f"- {r}" for r in reqs]
         if files:
             lines += ["File đã sửa/tạo: " + ", ".join(files[-30:])]
@@ -306,20 +408,6 @@ class Agent:
         """The BỘ NHỚ DỰ ÁN section with at most `limit` characters of notes: read_memory's own trimming (the
         newest lines, after a line saying how many older ones were left out)."""
         return MEMORY_HEAD + keep_newest_lines(lines, limit) + "\n\n" if lines else ""
-
-    @staticmethod
-    def _trim_handoff(text: str, limit: int) -> str:
-        """The handoff in about `limit` characters: its head, cut at a line boundary, then a note that the old part
-        was left out (an exit handoff puts the earlier runs last, after "Trước đó:"). Never less than the note."""
-        if len(text) <= limit:
-            return text
-        room = limit - len(HANDOFF_TRIM_NOTE) - 1
-        if room <= 0:
-            return HANDOFF_TRIM_NOTE
-        cut = text[:room]
-        if "\n" in cut[room // 2:]:
-            cut = cut[:cut.rfind("\n")]
-        return cut.rstrip() + "\n" + HANDOFF_TRIM_NOTE
 
     def _skill_cap(self) -> int:
         """Largest skill page: within the tool output limit and the message limit, minus the result wrapper."""
@@ -374,9 +462,10 @@ class Agent:
 
     def _first_builder(self):
         """build(request) for the first message of a new chat, sized once (every call has the same overhead).
-        MEMORY and the handoff share what the other sections leave, minus REQUEST_RESERVE: MEMORY first (up to its
-        cap, oldest lines dropped with a note), then the handoff (its old part dropped with a note). With less room
-        than MIN_SECTIONS_ROOM both stay whole and _plan sends the message in parts; nothing is cut silently."""
+        MEMORY and the handoff share what the other sections leave, minus REQUEST_RESERVE. The handoff (the work in
+        progress) comes first: MEMORY gives way down to MEMORY_FLOOR (oldest lines dropped, with its note), and only
+        then is the handoff trimmed (by its own order, with a note). With less room than MIN_SECTIONS_ROOM both stay
+        whole and _plan sends the message in parts; nothing is cut silently."""
         env = "MÔI TRƯỜNG:\n" + "".join(f"- {f}\n" for f in self.env_facts) + "\n" if self.env_facts else ""
         values = {"cwd": str(self.ws.root), "os_name": platform.system() or os.name,
                   "shell": self.ws.shell, "env": env, "docs": self._docs_prompt(),
@@ -396,8 +485,8 @@ class Agent:
         fixed = len(compose("", "", "")) + (len(HANDOFF_INTRO) + len(HANDOFF_OUTRO) if handoff else 0)
         room = self.backend.max_message_chars - fixed - REQUEST_RESERVE
         if len(memory) + len(handoff) > room >= MIN_SECTIONS_ROOM:
-            memory = self._memory_section(lines, min(MAX_MEMORY_CHARS, room - len(MEMORY_HEAD) - 2))
-            handoff = self._trim_handoff(handoff, room - len(memory))
+            handoff = trim_handoff(handoff, room - min(len(memory), MEMORY_FLOOR))
+            memory = self._memory_section(lines, min(MAX_MEMORY_CHARS, room - len(handoff) - len(MEMORY_HEAD) - 2))
         return lambda request: compose(request, memory, handoff)
 
     def _first_message(self, request: str) -> str:

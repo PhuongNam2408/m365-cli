@@ -1,6 +1,7 @@
 """Final review I1: the first message of a chat never exceeds max_message_chars. MEMORY and the handoff share
-what the fixed part leaves (MEMORY first, oldest lines dropped with a note; then the handoff, its old tail dropped
-with a note); an overhead that is over the limit by itself is split at line boundaries, never cut by _fit."""
+what the fixed part leaves: the handoff first, MEMORY gives way first (oldest lines dropped, with a note), the
+handoff is trimmed only when it still does not fit; an overhead that is over the limit by itself is split at line
+boundaries, never cut by _fit."""
 try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
     from tests import _isolate  # noqa: F401
 except ImportError:
@@ -25,6 +26,7 @@ from tests.test_session_repl import FakeBackend, ReplBase
 
 CUT_MARK = "[Tin nhắn đã bị cắt"
 HANDOFF_NOTE = "[… đã lược bớt phần cũ của bản bàn giao]"
+TRIM_NOTE = "[… đã lược bớt "                        # any trim note of a handoff
 MEMORY_HEAD = "BỘ NHỚ DỰ ÁN (MEMORY.md):\n"
 REQUEST = "YÊU-CẦU-ĐÂY: dựa vào bộ nhớ dự án, cho biết ghi chú mới nhất."
 
@@ -89,17 +91,21 @@ class FirstMessageBudgetTest(unittest.TestCase):
         return be, ag
 
     def test_every_section_at_its_cap_fits_one_message(self):
+        """MEMORY at its cap + a 3k handoff + docs: the handoff stays whole, MEMORY gives way (with its note)."""
         be, ag = self.agent(15000)
         self.assertEqual(ag.ask(REQUEST), "xong")
         self.assertTrue(all(len(m) <= 15000 for m in be.sent), [len(m) for m in be.sent])
         self.assertFalse([m for m in be.sent if CUT_MARK in m])
         self.assertEqual(len(be.sent), 1)                               # no extra round trip
         first = be.sent[0]
-        self.assertIn("MOI-NHAT-60", first)                             # the newest memory line
         self.assertIn(REQUEST, first)
-        self.assertIn("ĐẦU-BÀN-GIAO", first)                            # the handoff keeps its head ...
-        self.assertIn(HANDOFF_NOTE, first)                              # ... and says its old part was trimmed
-        self.assertNotIn("CUỐI-BÀN-GIAO", first)
+        self.assertIn("ĐẦU-BÀN-GIAO", first)                            # the handoff is whole
+        self.assertIn("CUỐI-BÀN-GIAO", first)
+        self.assertNotIn(TRIM_NOTE, first)
+        memory = first.split(MEMORY_HEAD, 1)[1].split("\n\n", 1)[0]
+        self.assertRegex(memory, r"^\(… đã bỏ \d+ dòng cũ hơn\)\n")    # MEMORY gave way, and says so
+        self.assertLess(len(memory), 3500)                              # below its 4000 cap
+        self.assertIn("MOI-NHAT-60", memory)                            # the newest memory line
         self.assertIn("uart", first.lower())                            # the docs section is still there
         self.assertIn("test-driven-development", first)                 # and the skills listing
 
@@ -115,7 +121,8 @@ class FirstMessageBudgetTest(unittest.TestCase):
         self.assertLess(len(memory), 3500)                              # below the 4000 cap
         self.assertIn("MOI-NHAT-60", memory)
         self.assertNotIn("GC-01 ", memory)                              # the oldest notes went first
-        self.assertIn(HANDOFF_NOTE, first)
+        self.assertIn("ĐẦU-BÀN-GIAO", first)                            # the handoff did not fit even so:
+        self.assertIn(TRIM_NOTE, first)                                 # trimmed, visibly
         self.assertIn(REQUEST, first)
 
     def test_overhead_over_the_limit_is_split_at_line_boundaries(self):
