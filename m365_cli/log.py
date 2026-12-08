@@ -192,12 +192,18 @@ def _one_line(text) -> str:
     return " ".join(str(text).split())
 
 
+def exc_text(exc: BaseException) -> str:
+    """What a log line may say of an exception: its log_text when it has one (a BackendError that carries words of
+    Copilot's reply on the screen), else str(exc). Every log site that formats an exception uses this."""
+    return getattr(exc, "log_text", None) or str(exc)
+
+
 def report(area: str, message: str, exc: BaseException | None = None) -> str:
     """Log an ERROR line with a new code (and the traceback when exc is given); returns the code."""
     code = error_code()
     info = (type(exc), exc, exc.__traceback__) if exc is not None else None
     safe = getattr(exc, "log_text", None)
-    if safe:                                  # the exception's own text is not for the log: say log_text instead
+    if safe and exc is not None:                                  # the exception's own text is not for the log: say log_text instead
         message = message.replace(str(exc), safe)
         try:
             info = (type(exc), type(exc)(safe), exc.__traceback__)
@@ -214,7 +220,7 @@ def error_line(area: str, text: str, exc: BaseException | None = None) -> str:
 
 def unexpected(exc: BaseException, area: str = "agent") -> str:
     """An exception nobody expected (a bug): logged with its traceback under a code; returns the console message."""
-    first = (str(exc).strip().splitlines() or [""])[0]
+    first = (exc_text(exc).strip().splitlines() or [""])[0]
     one = _one_line(f"{type(exc).__name__}: {first}" if first else type(exc).__name__)[:200]
     code = report(area, f"Lỗi không mong muốn: {one}", exc)
     where = current_path()

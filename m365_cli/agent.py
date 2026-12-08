@@ -377,7 +377,7 @@ class Agent:
                 if self.is_error_reply(summary):
                     summary = ""
             except BackendError as ex:
-                _alog.warning(f"Copilot không tóm tắt được ({ex}): dùng bản tóm tắt tự động")
+                _alog.warning(f"Copilot không tóm tắt được ({log.exc_text(ex)}): dùng bản tóm tắt tự động")
                 summary = ""
         written = bool(summary)
         if summary:
@@ -648,7 +648,7 @@ class Agent:
                     self._send_leading(leading, stat)
                     reply = self._send(msg, stat)
                 except ModelLimitError as ex:
-                    _alog.warning(f"hết lượt model {getattr(self.backend, 'current_model', '') or ''}: {ex}")
+                    _alog.warning(f"hết lượt model {getattr(self.backend, 'current_model', '') or ''}: {log.exc_text(ex)}")
                     if switches >= 3:
                         raise
                     switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it

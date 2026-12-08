@@ -115,7 +115,7 @@ def close_backend(backend) -> None:
     try:
         backend.close()
     except (Exception, KeyboardInterrupt) as ex:  # noqa: BLE001
-        log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {ex}",
+        log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {log.exc_text(ex)}",
                                    exc_info=(type(ex), ex, ex.__traceback__))
 
 

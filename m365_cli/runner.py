@@ -564,7 +564,7 @@ def _run_agent_job(job: dict) -> int:
             if backend:
                 backend.close()
         except Exception as ex:  # noqa: BLE001
-            log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {ex}")
+            log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {log.exc_text(ex)}")
         if lock is not None:
             lock.release()
         if cancelled.is_set():

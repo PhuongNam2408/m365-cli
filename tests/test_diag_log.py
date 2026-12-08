@@ -832,6 +832,41 @@ class LogMinorsTest(unittest.TestCase):
         self.assertIn("BackendError", logged)
         self.assertIn("29 ký tự", logged)
 
+    def zip_text(self, user):
+        zp, _ = bugreport.make(user, None)
+        with zipfile.ZipFile(zp) as z:
+            return "".join(z.read(n).decode("utf-8") for n in z.namelist())
+
+    def test_M4_compact_failure_does_not_log_the_reply_words(self):
+        """compact() gặp câu trả lời trông như lỗi khi nhờ tóm tắt (BackendError mang chữ của Copilot): dòng WARNING
+        'không tóm tắt được' chỉ có mẫu khớp và độ dài; chữ đó không ở log lẫn gói báo lỗi mặc định."""
+        be = ScriptedBackend(["Something went wrong BÍ MẬT-C", "Something went wrong BÍ MẬT-C"])
+        agent = Agent(be, Workspace(str(self.tmp), shell="bash"), Rec(), retry_wait=0)
+        agent.started = True
+        with logging_to(self.tmp / "u"):
+            agent.compact()
+            text = read_logs(self.tmp / "u")
+        self.assertIn("không tóm tắt được", text)
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertNotIn("BÍ MẬT", self.zip_text(self.tmp / "u"))
+
+    def test_M4_unexpected_uses_log_text(self):
+        """log.unexpected với BackendError mang chữ của Copilot: dòng ERROR, traceback và gói mặc định không có chữ đó;
+        exc_text là chỗ duy nhất quyết định."""
+        ex = BackendError("Copilot báo lỗi: BÍ MẬT-U", log_text="Copilot báo lỗi (mẫu \"x\", 9 ký tự)")
+        self.assertEqual(log.exc_text(ex), "Copilot báo lỗi (mẫu \"x\", 9 ký tự)")
+        self.assertEqual(log.exc_text(ValueError("trơn")), "trơn")
+        with logging_to(self.tmp / "u"):
+            try:
+                raise ex
+            except BackendError as caught:
+                shown = log.unexpected(caught)
+            text = read_logs(self.tmp / "u")
+        self.assertNotIn("BÍ MẬT", shown)
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertIn("9 ký tự", text)
+        self.assertNotIn("BÍ MẬT", self.zip_text(self.tmp / "u"))
+
     def test_M4_page_text_is_not_logged_above_debug(self):
         """edge._page_problem: chữ hiển thị trên trang (h1/h2, cảnh báo) chỉ ghi độ dài ở WARNING; chữ chỉ có ở DEBUG."""
         from m365_cli.backends.edge import EdgeBackend
