@@ -619,7 +619,7 @@ def _session_runs(job: dict) -> list:
     if job.get("runs"):
         return list(job["runs"])
     return [{k: job[k] for k in ("args", "inputs", "timeout_min", "kill_after_sec", "before_run", "background",
-                                 "start_after_sec", "allow_rc") if k in job}]
+                                 "start_after_sec", "wait_profile_sec", "allow_rc") if k in job}]
 
 
 def job_timeout(job: dict) -> float:
@@ -633,7 +633,7 @@ def job_timeout(job: dict) -> float:
         default = job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN)
         runs = _session_runs(job)
         work = sum(float(r.get("timeout_min", default)) for r in runs) * 60.0     # background runs overlap: an upper bound
-        delays = sum(float(r.get("start_after_sec") or 0) for r in runs)
+        delays = sum(float(r.get("start_after_sec") or 0) + float(r.get("wait_profile_sec") or 0) for r in runs)
         return work + delays + TIMEOUT_SLACK_MIN * 60.0
     return float(job.get("timeout_min", 45)) * 60
 
@@ -895,15 +895,42 @@ def _newest_session_id(store: Path) -> str:
     return names[-1] if names else "last"
 
 
-def _sleep_until(deadline: float, jid: str) -> bool:
-    """Wait until time.time() reaches deadline; False when a cancel file turned up meanwhile."""
+def _sleep_until(deadline: float, jid: str, stop=None) -> bool:
+    """Wait until time.time() reaches deadline; False when a cancel file turned up (or `stop` was set) meanwhile."""
     while True:
         left = deadline - time.time()
         if left <= 0:
             return True
-        if cancel_file(jid) is not None:
+        if stop is not None and stop.is_set():
+            return False
+        f = cancel_file(jid)
+        if f is not None:
+            if stop is not None:
+                stop.reason = "cancelled"
+                stop.set()
+                _drop_cancel(f)
             return False
         time.sleep(min(1.0, left))
+
+
+def profile_held(home: Path) -> bool:
+    """Has a m365-cli of this job taken the Edge profile? (a diagnostic log under <job>/home/logs says "giữ Edge profile")"""
+    try:
+        for f in (home / "logs").glob("m365-cli-*.log"):
+            if "giữ Edge profile" in f.read_text(encoding="utf-8", errors="replace"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _wait_profile_held(home: Path, cap: float, jid: str, stop=None) -> bool:
+    """Wait until profile_held(home), at most `cap` seconds (then go on anyway: False); also ends on cancel/stop."""
+    deadline = time.time() + cap
+    while not profile_held(home):
+        if time.time() >= deadline or not _sleep_until(min(deadline, time.time() + 0.5), jid, stop):
+            return False
+    return True
 
 
 def _guarded(fn, call, result: dict, lock) -> None:
@@ -923,7 +950,7 @@ def _run_session_job(job: dict) -> int:
     A run with "background": true is started and the job goes on with the next run (which may begin
     "start_after_sec" seconds after this one started); the job waits for every run before it finishes. The
     daemon never holds the profile lock itself: each child takes it, so two overlapping runs compete for it. A run
-    whose rc is listed in its "allow_rc" is not a failure. "@last_session" in a run's args is the newest
+    with "wait_profile_sec" waits (at most that long) until an earlier run's m365-cli logged that it holds the Edge profile before it starts. A run whose rc is listed in its "allow_rc" is not a failure. "@last_session" in a run's args is the newest
     session id of the job's project store at the moment that run starts."""
     from .main import load_config
     jid, out = _start_out(job)
@@ -932,6 +959,8 @@ def _run_session_job(job: dict) -> int:
     cancelled = False
     lock = threading.RLock()                     # result and result.json: written by the main thread and background runs
     threads = []
+    stop = StopFlag()                            # one cancel stops every run
+    live = []                                    # Popen of every run started: killed when the job itself fails
     try:
         src = Path(job["workspace"])
         src = src if src.is_absolute() else APP_DIR / src
@@ -974,7 +1003,7 @@ def _run_session_job(job: dict) -> int:
             with open(log_path, "w", encoding="utf-8") as log:
                 rc = run_job_process(cmd, jid, timeout, log, cwd=str(ws_dir), env=env, poll=1.0,
                                      stdin_text="\n".join(inputs) + "\n",
-                                     kill_after=float(kill_after) if kill_after else None)
+                                     kill_after=float(kill_after) if kill_after else None, stop=stop, registry=live)
             entry = {"args": args, "inputs": inputs, "rc": rc, "secs": round(time.time() - started, 1),
                      "t_start": round(started - t0, 1), "stdout_tail": _tail(log_path)}
             if run.get("allow_rc"):
@@ -984,11 +1013,13 @@ def _run_session_job(job: dict) -> int:
         prev_start = None
         for n, run in enumerate(runs, 1):
             if run.get("start_after_sec") and prev_start is not None:
-                if not _sleep_until(prev_start + float(run["start_after_sec"]), jid):
+                if not _sleep_until(prev_start + float(run["start_after_sec"]), jid, stop):
                     cancelled = True
                     result["error"] = "cancelled"
+            if run.get("wait_profile_sec"):          # the run before holds the profile: it is busy from now on
+                _wait_profile_held(home, float(run["wait_profile_sec"]), jid, stop)
             with lock:
-                if result["error"]:              # an earlier run already failed (or was cancelled)
+                if result["error"] or stop.is_set():     # an earlier run already failed (or was cancelled)
                     break
             kill_after = run.get("kill_after_sec")
             inputs = [str(x) for x in run.get("inputs", [])]
@@ -1015,8 +1046,13 @@ def _run_session_job(job: dict) -> int:
     except Exception as ex:  # noqa: BLE001
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()
+        stop.reason = "aborted"                  # no run may outlive the job: kill every live tree (the browser holds the profile)
+        stop.set()
+        for proc in list(live):
+            if proc.poll() is None:
+                kill_tree(proc)
         for th in threads:
-            th.join(timeout=5)
+            th.join(timeout=30)
     result["total_secs"] = round(time.time() - t0, 1)
     result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
     _write_json_atomic(out / "result.json", result)
@@ -1041,8 +1077,17 @@ def _popen(cmd, **kw):
     return popen_group(cmd, **kw)
 
 
+class StopFlag(threading.Event):
+    """Shared by the concurrent runs of one session job: set once (by the first run that sees the cancel file, or by
+    the job when it fails), after which every run kills its own process tree and returns `reason`."""
+
+    def __init__(self):
+        super().__init__()
+        self.reason = "cancelled"
+
+
 def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0,
-                    stdin_text=None, kill_after=None):
+                    stdin_text=None, kill_after=None, stop=None, registry=None):
     """Run the job subprocess; poll for a cancel file and the timeout. Returns its exit code,
     "timeout", "cancelled" or "killed" (killed on purpose after `kill_after` seconds, to simulate a crash).
     stdin_text is written to its stdin by a helper thread (a child that never reads cannot block the timeout);
@@ -1062,7 +1107,7 @@ def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll
         writer = threading.Thread(target=feed, daemon=True)
         writer.start()
     try:
-        return _wait_job_process(proc, jid, timeout, log, poll, kill_after)
+        return _wait_job_process(proc, jid, timeout, log, poll, kill_after, stop)
     finally:
         if proc.poll() is None:
             kill_tree(proc)
@@ -1075,7 +1120,7 @@ def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll
                 pass
 
 
-def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_after):
+def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_after, stop=None):
     t0 = time.time()
     warned = False
     while True:
@@ -1086,6 +1131,9 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
         if kill_after is not None and time.time() - t0 >= kill_after:
             kill_tree(proc)
             return "killed"
+        if stop is not None and stop.is_set():          # another run saw the cancel file (or the job failed)
+            kill_tree(proc)
+            return stop.reason
         f = cancel_file(jid)
         if f is not None and f.name == "ALL" and not warned:
             warned = True
@@ -1095,6 +1143,9 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
         reason = "cancelled" if f is not None else ("timeout" if time.time() - t0 > timeout else None)
         if reason is None:
             continue
+        if reason == "cancelled" and stop is not None:
+            stop.reason = "cancelled"
+            stop.set()                                  # the other runs stop too; the file is dropped once, here
         kill_tree(proc)
         if reason == "cancelled":
             _drop_cancel(f)
@@ -1208,6 +1259,8 @@ def validate_job(job) -> float:
                     v = r["start_after_sec"]
                     if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
                         raise ValueError(f"runs[{i}].start_after_sec phải là số không âm ({v!r})")
+                if "wait_profile_sec" in r:
+                    number(r["wait_profile_sec"], f"runs[{i}].wait_profile_sec")
                 if "allow_rc" in r and not (isinstance(r["allow_rc"], list) and all(
                         isinstance(x, int) and not isinstance(x, bool) for x in r["allow_rc"])):
                     raise ValueError(f"runs[{i}].allow_rc phải là danh sách số nguyên ({r['allow_rc']!r})")

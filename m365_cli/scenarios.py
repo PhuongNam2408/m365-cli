@@ -101,7 +101,7 @@ def job_id(case_id: str, tag: str = "") -> str:
     return jid
 
 
-RUN_KEYS = ("args", "inputs", "kill_after_sec", "before_run", "background", "start_after_sec", "allow_rc")
+RUN_KEYS = ("args", "inputs", "kill_after_sec", "before_run", "background", "start_after_sec", "wait_profile_sec", "allow_rc")
 
 
 def case_runs(case: dict) -> list:

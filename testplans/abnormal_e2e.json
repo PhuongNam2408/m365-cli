@@ -30,10 +30,10 @@
     {
      "inputs": [],
      "timeout_min": 2,
-     "start_after_sec": 10,
      "allow_rc": [
       2
-     ]
+     ],
+     "wait_profile_sec": 180
     }
    ],
    "expect": {
@@ -68,8 +68,8 @@
   },
   {
    "id": "ab02_third_instance_resume_live",
-   "title": "Bản thứ ba --resume phiên đang chạy của bản đầu: bị từ chối, phiên của bản đầu không bị động tới",
-   "why": "Bắt lỗi --resume chiếm phiên đang mở ở cửa sổ khác (hai tiến trình ghi cùng phiên, mất lượt, trạng thái sai).",
+   "title": "Bản thứ ba --resume phiên đang chạy của bản đầu: bị chốt Edge profile từ chối (mã 2), phiên của bản đầu không bị động tới",
+   "why": "Bắt lỗi bản thứ ba (--resume phiên đang chạy) vẫn mở được Edge profile đang bận hoặc làm hỏng phiên của bản đầu. Đây là chốt Edge profile (khóa profile được lấy trước mọi logic phiên, nên lượt 3 bị từ chối ở đó, mã 2); việc từ chối --resume một phiên đang mở ở cửa sổ khác (profile khác) được unit test A07b phủ.",
    "fixture": "ss_basic",
    "timeout_min": 12,
    "runs": [
@@ -84,10 +84,10 @@
      "inputs": [],
      "timeout_min": 2,
      "background": true,
-     "start_after_sec": 8,
      "allow_rc": [
       2
-     ]
+     ],
+     "wait_profile_sec": 180
     },
     {
      "args": [
@@ -96,21 +96,22 @@
      ],
      "inputs": [],
      "timeout_min": 2,
-     "start_after_sec": 4,
+     "start_after_sec": 2,
      "allow_rc": [
-      1,
       2
-     ]
+     ],
+     "wait_profile_sec": 180
     }
    ],
    "expect": {
     "run_rc": {
      "1": 0,
-     "2": 2
+     "2": 2,
+     "3": 2
     },
     "file_contains": {
      "@stdout:3": [
-      "(đang chạy ở cửa sổ khác|đang mở ở cửa sổ khác)"
+      "m365-cli đang chạy ở cửa sổ khác \\(pid {{holder_pid}},"
      ],
      "@answer": [
       "XONG-4417"
@@ -138,17 +139,17 @@
   {
    "id": "ab03_kill_during_reply_resume",
    "title": "Tắt đột ngột khi Copilot đang trả lời, rồi --resume: phiên được tiếp tục, lượt trước còn nguyên",
-   "why": "Bắt lỗi mất phiên hoặc mất lượt đã ghi khi tiến trình bị giết giữa chừng (phiên không được đánh dấu bị ngắt, --resume không nhận ra).",
+   "why": "Bắt lỗi mất phiên hoặc mất lượt đã ghi khi tiến trình bị giết giữa chừng (phiên không được đánh dấu bị ngắt, --resume không nhận ra). Lượt 1 chỉ có đúng một câu trả lời hoàn chỉnh (lượt 2 bị giết khi Copilot còn đang viết), kiểm bằng số dòng \"lượt Copilot\" trong stdout lượt 1.",
    "fixture": "ss_basic",
    "timeout_min": 12,
    "runs": [
     {
      "inputs": [
       "Ghi nhớ: mã bí mật của tôi là KHOA-7731. Chỉ trả lời: Đã ghi nhận.",
-      "Viết một đoạn văn khoảng 400 từ về lịch sử điện năng."
+      "Viết một bài luận dài khoảng 6000 từ về lịch sử điện năng, chia 20 mục, không được rút gọn."
      ],
      "timeout_min": 5,
-     "kill_after_sec": 75
+     "kill_after_sec": 90
     },
     {
      "args": [
@@ -180,7 +181,17 @@
      "closed"
     ],
     "turns_min": 2,
-    "project_untouched": true
+    "project_untouched": true,
+    "count_min": {
+     "@stdout:1": {
+      "lượt Copilot\\)": 1
+     }
+    },
+    "count_max": {
+     "@stdout:1": {
+      "lượt Copilot\\)": 1
+     }
+    }
    }
   },
   {

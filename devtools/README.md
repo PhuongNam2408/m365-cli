@@ -73,7 +73,7 @@ mục "Job tự động"); việc sinh job và kiểm tra kết quả làm trên
   dự án của job); thêm `"create": true` với một đường dẫn cụ thể để tạo file nếu chưa có (vd `m365:config.json` của dự
   án với `docs` hoặc `read_roots`).
 - `before_run` còn có `write_text` (`encoding` utf-8/utf-16/cp1258), `corrupt` (`mode` truncate_half/garbage), `remove`; lượt chạy có
-  `background` (chạy nền), `start_after_sec`, `allow_rc` (mã thoát không phải lỗi; `run_rc` trong expect kiểm mã chính xác);
+  `background` (chạy nền), `start_after_sec`, `wait_profile_sec` (chờ log "giữ Edge profile" của lượt trước), `allow_rc` (mã thoát không phải lỗi; `run_rc` trong expect kiểm mã chính xác);
   `@last_session` trong args = id phiên mới nhất; `{{holder_pid}}` trong regex = pid của bản đầu tiên giữ Edge profile.
 - Bộ sinh (tất định theo `seed`): `numbered` (dòng `L00001: …`, mã ở dòng đầu/giữa/cuối), `meter_log` (log công tơ
   ASCII ~90 byte/dòng, đúng `alarms` dòng ALARM, `GHI_CHU=<mã>` ở dòng đầu/giữa/cuối), `spec` (yêu cầu `R0001: …`

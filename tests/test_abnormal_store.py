@@ -44,13 +44,13 @@ WRITER = """
     import sys
     from pathlib import Path
     from m365_cli.paths import write_text_atomic
-    from tests.abnormal_helpers import big_text
+    from tests.abnormal_helpers import big_text, signal_ready
     target, ready = Path(sys.argv[1]), Path(sys.argv[2])
     i = 1
     while True:
         write_text_atomic(target, big_text(i % 4))
         if i == 1:
-            ready.touch()
+            signal_ready(ready)
         i += 1
 """
 
@@ -59,7 +59,8 @@ FORGETTER = """
     from pathlib import Path
     from m365_cli.session import SessionStore
     store, ready = SessionStore(Path(sys.argv[1])), Path(sys.argv[2])
-    ready.touch()
+    from tests.abnormal_helpers import signal_ready
+    signal_ready(ready)
     for k in range(int(sys.argv[3])):
         store.forget(f"<t{k:02d}>")
 """
@@ -68,7 +69,7 @@ SAVER = """
     import sys
     from pathlib import Path
     from m365_cli.session import SessionStore
-    from tests.abnormal_helpers import big_text
+    from tests.abnormal_helpers import big_text, signal_ready
     store, ready = SessionStore(Path(sys.argv[1])), Path(sys.argv[3])
     info = store.load(sys.argv[2])
     i = 1
@@ -76,7 +77,7 @@ SAVER = """
         info.title, info.requests = big_text(i % 4, 30000), i
         store.save(info)
         if i == 1:
-            ready.touch()
+            signal_ready(ready)
         i += 1
 """
 
@@ -141,8 +142,9 @@ HOLD_LOCK = """
     import sys, time
     from pathlib import Path
     from m365_cli.paths import file_lock
+    from tests.abnormal_helpers import signal_ready
     with file_lock(Path(sys.argv[1])):
-        Path(sys.argv[2]).touch()
+        signal_ready(sys.argv[2])
         time.sleep(120)
 """
 
@@ -187,6 +189,7 @@ class KillCase(H.AbnormalCase):
     def wait_ready(self, child, ready):
         H.wait_for(lambda: ready.exists() or child.proc.poll() is not None)
         self.assertTrue(ready.exists(), f"tiến trình con không chạy được:\n{child.output()}")
+        return int(ready.read_text(encoding="ascii"))        # the interpreter's own pid (see H.signal_ready)
 
     def assert_strays(self, folder, names, killed):
         """Temp files left in folder belong to killed writers only (at most one each): a write that finished never
@@ -215,10 +218,10 @@ class KillTest(KillCase):
         for n in range(20):
             ready = self.tmp / f"ready{n}"
             child = self.python(WRITER, target, ready)
-            self.wait_ready(child, ready)
+            own_pid = self.wait_ready(child, ready)
             time.sleep(self.rng.uniform(0, 0.03))
             child.kill()
-            killed.append(child.pid)
+            killed.append(own_pid)
             data = target.read_bytes()
             self.assertTrue(data in versions, f"lần {n + 1} (seed {self.seed}): {target.name} còn {len(data)} byte, "
                                               "không phải một bản đầy đủ")
@@ -242,19 +245,19 @@ class KillTest(KillCase):
                 bak.unlink()
             ready = self.tmp / f"ready{n}"
             child = self.python(FORGETTER, store.memory_dir, ready, tags)
-            self.wait_ready(child, ready)
-            return child, time.monotonic()
+            own_pid = self.wait_ready(child, ready)
+            return child, time.monotonic(), own_pid
 
-        child, t = run("full")                       # how long a whole run takes here: kills land inside it
+        child, t, _ = run("full")                       # how long a whole run takes here: kills land inside it
         self.assertEqual(child.wait(), 0, child.output())
         whole = time.monotonic() - t
         self.assertEqual(store.memory_file.read_bytes(), states[-1])
         killed = []
         for n in range(20):
-            child, _ = run(n)
+            child, _, own_pid = run(n)
             time.sleep(self.rng.uniform(0, whole * 0.8))
             child.kill()
-            killed.append(child.pid)
+            killed.append(own_pid)
             data = store.memory_file.read_bytes()
             self.assertTrue(data in states, f"lần {n + 1} (seed {self.seed}): MEMORY.md còn {len(data)} byte, "
                                             "không phải bản cũ hay bản mới")
@@ -273,10 +276,10 @@ class KillTest(KillCase):
         for n in range(20):
             ready = self.tmp / f"ready{n}"
             child = self.python(SAVER, store.memory_dir, info.id, ready)
-            self.wait_ready(child, ready)
+            own_pid = self.wait_ready(child, ready)
             time.sleep(self.rng.uniform(0, 0.03))
             child.kill()
-            killed.append(child.pid)
+            killed.append(own_pid)
             try:
                 got = store.load(info.id)
             except ValueError as ex:

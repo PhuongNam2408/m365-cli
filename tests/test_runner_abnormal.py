@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import unittest
@@ -125,6 +126,26 @@ class BackgroundRuns(JobFixture):
         self.assertEqual(rc, 0, res)                                  # an allowed rc is not a failure
         self.assertIn("pid", (out / "session_stdout_2.txt").read_text(encoding="utf-8"))
 
+    def test_R02_wait_profile_sec_starts_when_the_first_holds_the_profile(self):
+        runs = [{"inputs": ["một"], "timeout_min": 2, "background": True},
+                {"inputs": ["hai"], "timeout_min": 2, "wait_profile_sec": 60, "allow_rc": [2]}]
+        rc, res = self.run_session_job([{"sleep": 6, "text": "chậm"}, "nhanh"], runs=runs)
+        a, b = res["runs"]
+        self.assertEqual((a["rc"], b["rc"]), (0, 2), res)
+        self.assertLess(b["t_start"], a["t_start"] + a["secs"])       # started while the first was still busy
+        self.assertEqual(rc, 0, res)
+
+    def test_R02_profile_held_and_wait_cap(self):
+        home = self.t / "h"
+        (home / "logs").mkdir(parents=True)
+        self.assertFalse(runner.profile_held(home))
+        t = time.time()
+        self.assertFalse(runner._wait_profile_held(home, 1.0, "k1"))      # cap: goes on anyway
+        self.assertGreaterEqual(time.time() - t, 1.0)
+        (home / "logs" / "m365-cli-20261208-100000-42.log").write_text("x giữ Edge profile P\n", encoding="utf-8")
+        self.assertTrue(runner.profile_held(home))
+        self.assertTrue(runner._wait_profile_held(home, 5.0, "k1"))
+
     def test_R02_unallowed_rc_fails_the_job(self):
         runs = [{"inputs": ["một"], "timeout_min": 2, "background": True},
                 {"inputs": ["hai"], "timeout_min": 2, "start_after_sec": 1}]
@@ -134,11 +155,11 @@ class BackgroundRuns(JobFixture):
 
     def test_R02_validation(self):
         base = {"id": "a", "kind": "session", "workspace": "w"}
-        good = [{"background": True}, {"start_after_sec": 0}, {"start_after_sec": 2.5}, {"allow_rc": [1, 2]}]
+        good = [{"background": True}, {"start_after_sec": 0}, {"start_after_sec": 2.5}, {"allow_rc": [1, 2]}, {"wait_profile_sec": 30}]
         for run in good:
             runner.validate_job(dict(base, runs=[run]))
         for run in ({"background": "yes"}, {"start_after_sec": -1}, {"start_after_sec": "x"}, {"start_after_sec": True},
-                    {"allow_rc": 2}, {"allow_rc": ["2"]}, {"allow_rc": [True]}):
+                    {"allow_rc": 2}, {"allow_rc": ["2"]}, {"allow_rc": [True]}, {"wait_profile_sec": 0}, {"wait_profile_sec": "x"}):
             with self.assertRaises(ValueError, msg=str(run)):
                 runner.validate_job(dict(base, runs=[run]))
 
@@ -154,6 +175,83 @@ class BackgroundRuns(JobFixture):
         sid = sorted((paths.project_store(runner.RUNS / "k1" / "ws", home=runner.RUNS / "k1" / "home") / "sessions").iterdir())[0].name
         self.assertEqual(res["runs"][1]["args"][-2:], ["--resume", sid])
         self.assertEqual(rc, 0, res)
+
+
+def live_processes(marker: str) -> list:
+    """Pids of running processes whose command line mentions marker (Linux /proc; elsewhere: unknown = [])."""
+    out = []
+    if not os.path.isdir("/proc"):
+        return out
+    for d in os.listdir("/proc"):
+        if d.isdigit() and int(d) != os.getpid():
+            try:
+                with open(f"/proc/{d}/cmdline", "rb") as f:
+                    cmd = f.read().decode("utf-8", "replace")
+                with open(f"/proc/{d}/stat") as f:
+                    zombie = f.read().rsplit(")", 1)[1].split()[0] == "Z"
+            except OSError:
+                continue
+            if marker in cmd and not zombie:
+                out.append(int(d))
+    return out
+
+
+class ConcurrentRunsStop(JobFixture):
+    """Cancel and failure with several runs alive: every run stops, no process is left behind."""
+
+    def test_C01_one_cancel_file_stops_every_run(self):
+        flag = runner.StopFlag()
+        cancel = runner.RUNS / "cancel"
+        cancel.mkdir()
+        sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+        results, logs = [], [open(self.t / f"l{i}", "w") for i in range(3)]
+        self.addCleanup(lambda: [f.close() for f in logs])
+        threads = [threading.Thread(target=lambda lg=lg: results.append(
+            runner.run_job_process(sleeper, "kc", 600, lg, poll=0.2, stop=flag))) for lg in logs]
+        for th in threads:
+            th.start()
+        time.sleep(0.5)
+        (cancel / "kc").write_text("")
+        t = time.time()
+        for th in threads:
+            th.join(30)
+        self.assertEqual(results, ["cancelled"] * 3)
+        self.assertLess(time.time() - t, 15)
+        self.assertFalse((cancel / "kc").exists())                  # dropped once
+
+    def test_C01_cancel_stops_a_job_with_a_background_run(self):
+        replies = [{"sleep": 120, "text": "không bao giờ"}]
+        runs = [{"inputs": ["một"], "timeout_min": 5, "background": True},
+                {"inputs": ["hai"], "timeout_min": 5, "start_after_sec": 60, "allow_rc": [2]}]
+        (runner.RUNS / "cancel").mkdir()
+        t = time.time()
+
+        def cancel_later():
+            time.sleep(4)
+            (runner.RUNS / "cancel" / "k1").write_text("")
+        threading.Thread(target=cancel_later, daemon=True).start()
+        rc, res = self.run_session_job(replies, runs=runs)
+        self.assertEqual(rc, 3, res)
+        self.assertLess(time.time() - t, 40)                          # not the 60 s start_after nor the 120 s reply
+        self.assertEqual(res["error"], "cancelled")
+        self.assertEqual(res["runs"][0]["rc"], "cancelled")
+        self.assertEqual(len(res["runs"]), 1)                         # run 2 never started
+        cfg = str(runner.RUNS / "k1" / "session_config.json")
+        self.assertEqual(live_processes(cfg), [])
+
+    def test_C02_job_failure_kills_the_live_background_run(self):
+        replies = [{"sleep": 120, "text": "không bao giờ"}]
+        runs = [{"inputs": ["một"], "timeout_min": 5, "background": True},
+                {"inputs": ["hai"], "timeout_min": 5, "start_after_sec": 4,
+                 "before_run": [{"write_text": "a.c/x.txt", "text": "x"}]}]       # a.c is a file: OSError in the job itself
+        t = time.time()
+        rc, res = self.run_session_job(replies, runs=runs)
+        self.assertEqual(rc, 1, res)
+        self.assertLess(time.time() - t, 40)
+        self.assertTrue(res["error"], res)
+        self.assertEqual([r["rc"] for r in res["runs"]], ["aborted"])
+        cfg = str(runner.RUNS / "k1" / "session_config.json")
+        self.assertEqual(live_processes(cfg), [])
 
 
 class BeforeRunSteps(JobFixture):

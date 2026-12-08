@@ -78,6 +78,9 @@ class Child:
 
     @property
     def pid(self) -> int:
+        """Popen's pid: on a Windows venv that of the launcher (python.exe redirector), NOT the interpreter's. Use the
+        pid the child reports itself (signal_ready / barrier_wait + FileBarrier.pid_of) wherever it is compared with
+        a pid the child wrote."""
         return self.proc.pid
 
     def output(self) -> str:
@@ -103,7 +106,8 @@ class Child:
         self.proc.stdin.flush()
 
     def interrupt(self) -> None:
-        """Ctrl+C as a user presses it. POSIX: SIGINT. Windows: CTRL_BREAK_EVENT to the child's own process group
+        """(Popen's pid is used here on purpose: CTRL_BREAK goes to the child's process group, which a launcher and the
+        interpreter behind it share.) Ctrl+C as a user presses it. POSIX: SIGINT. Windows: CTRL_BREAK_EVENT to the child's own process group
         (start it with new_group=True; a Ctrl+C event cannot be aimed at one process there), OSError when this
         process shares no console with it."""
         if os.name == "nt":
@@ -194,6 +198,16 @@ def barrier_wait(folder, name, timeout: float = CHILD_TIMEOUT) -> None:
     os.replace(tmp, folder / f"ready-{name}")
     if not wait_for((folder / "go").exists, timeout, interval=0.001):
         raise TimeoutError(f"barrier {folder}: no go after {timeout:g}s")
+
+
+def signal_ready(path) -> None:
+    """Child side: create `path` (the test waits for it) holding this process's own pid, in one step. Tests that kill
+    a child and then look at what it left behind (temp files named with its pid) compare with this pid: on a Windows
+    venv Child.pid (Popen's) is the launcher's, not the interpreter's."""
+    path = Path(path)
+    tmp = path.with_name(path.name + f".{os.getpid()}.part")
+    tmp.write_text(str(os.getpid()), encoding="ascii")
+    os.replace(tmp, path)
 
 
 def report(path, data) -> None:
