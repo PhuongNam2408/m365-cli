@@ -72,7 +72,9 @@ class _Formatter(logging.Formatter):
     def format(self, record) -> str:
         t = time.localtime(record.created)
         area = record.name.split(".", 1)[1] if "." in record.name else record.name
-        msg = record.getMessage().replace("\r\n", "\n").replace("\n", "\\n")
+        # one physical line per record: every character str.splitlines() breaks on (\r, \x0b, \x0c, \x1c-\x1e, \x85,
+        # U+2028/2029, ...) becomes \\n, so no piece of a message can pass for a line of its own
+        msg = "\\n".join(record.getMessage().splitlines())
         text = (f"{time.strftime('%H:%M:%S', t)}.{int(record.msecs):03d} {record.levelname:<7} {area:<7} "
                 f"[{_session or '-'}] {msg}")
         if record.exc_info:

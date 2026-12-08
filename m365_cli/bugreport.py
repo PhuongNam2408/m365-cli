@@ -52,22 +52,28 @@ def newest_logs(user_dir: Path) -> list:
 
 
 def _read_log(p: Path, include_chat: bool) -> tuple:
-    """(text kept, DEBUG lines left out). A file bigger than LOG_BYTES keeps its end."""
+    """(text kept, DEBUG lines left out). A file bigger than LOG_BYTES keeps its end. Without --chat every DEBUG
+    record goes whole: lines are split on "\\n" only, and a line that does not start a record belongs to the record
+    before it (an ERROR's traceback stays with its ERROR, a DEBUG's broken-off piece goes with its DEBUG); after a
+    cut into the middle of the file, lines before the first record start are left out (their record is unknown)."""
     with open(p, "rb") as f:
         size = os.fstat(f.fileno()).st_size
-        if size > LOG_BYTES:
+        cut = size > LOG_BYTES
+        if cut:
             f.seek(size - LOG_BYTES)
         text = f.read().decode("utf-8", "replace")
     if include_chat:
         return text, 0
-    kept, dropped = [], 0
-    for line in text.splitlines(keepends=True):
-        m = LINE_RE.match(line.rstrip("\r\n"))
-        if m and m.group(2) == "DEBUG":
+    kept, dropped, keep = [], 0, not cut
+    for line in text.split("\n"):
+        m = LINE_RE.match(line.rstrip("\r"))
+        if m:
+            keep = m.group(2) != "DEBUG"
+        if keep:
+            kept.append(line)
+        else:
             dropped += 1
-            continue
-        kept.append(line)
-    return "".join(kept), dropped
+    return "\n".join(kept), dropped
 
 
 def _latest_session(store: Path | None, session_id: str | None):
@@ -150,8 +156,8 @@ def make(user_dir: Path, store: Path | None, include_chat: bool = False, out: Pa
         text, n = _read_log(p, include_chat)
         dropped += n
         files[f"logs/{p.name}"] = text.encode("utf-8")
-        for line in text.splitlines():
-            m = LINE_RE.match(line)
+        for line in text.split("\n"):
+            m = LINE_RE.match(line.rstrip("\r"))
             if m and m.group(2) in ("WARNING", "ERROR"):
                 errors.append((_day(p.name), m, line))
     files["about.txt"] = _about(user_dir, cfg or {}, cfg_note or "(mặc định)", store, sid, logs, dropped).encode("utf-8")

@@ -666,5 +666,90 @@ class EdgeCloseLogTest(unittest.TestCase):
         self.assertIn("playwright không dừng được", warned)
 
 
+# ------------------------------------------------------------------------------------------------ fix round 1 (review I1, I2)
+class PrivacyFixTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="m365_priv_")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    @staticmethod
+    def zipped_logs(zp, include=False) -> str:
+        with zipfile.ZipFile(zp) as z:
+            return "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.startswith("logs/"))
+
+    def test_I1_odd_line_breaks_in_debug_text_never_reach_the_default_zip(self):
+        """Mức DEBUG, yêu cầu chứa \\r, U+2028, \\x0b, \\x85: bản ghi vẫn là một dòng trong file log; gói báo lỗi mặc định
+        không có mẩu nào của nó, còn dòng INFO sau đó và traceback của dòng ERROR vẫn nguyên; --chat thì giữ cả."""
+        user = self.tmp / "u"
+        secret = "BÍ MẬT-A\rBÍ MẬT-B\u2028BÍ MẬT-C\x0bBÍ MẬT-D\x85BÍ MẬT-E\u2029BÍ MẬT-F\x1cBÍ MẬT-G"
+        with logging_to(user, "DEBUG") as path:
+            log.get("agent").debug(f"yêu cầu (300 ký tự đầu): {secret}")
+            log.get("agent").info("dòng sau đó")
+            try:
+                raise RuntimeError("hỏng thử\rdòng hai")
+            except RuntimeError as ex:
+                code = log.report("backend", "lỗi thử", ex)
+            raw = path.read_text(encoding="utf-8")
+            heads = [l for l in raw.splitlines() if LINE_RE.match(l)]
+            self.assertEqual(len([l for l in heads if " DEBUG " in l]), 1)
+            self.assertTrue(all(not ("BÍ MẬT" in l and not LINE_RE.match(l)) for l in raw.splitlines()), raw)
+            zp, summary = bugreport.make(user, None)
+            text = self.zipped_logs(zp)
+            self.assertNotIn("BÍ MẬT", text)
+            self.assertIn("dòng sau đó", text)
+            self.assertIn("Traceback (most recent call last)", text)
+            self.assertIn("RuntimeError: hỏng thử", text)
+            self.assertIn(code, summary)
+            zp2, _ = bugreport.make(user, None, include_chat=True, out=self.tmp / "chat.zip")
+            self.assertIn("BÍ MẬT-G", self.zipped_logs(zp2))
+
+    def test_I1_old_raw_breaks_and_a_cut_file_are_dropped_with_their_record(self):
+        """Log cũ có ký tự xuống dòng lạ ngay trong dòng DEBUG, và log quá lớn bị cắt giữa một bản ghi DEBUG: phần nối
+        tiếp không bắt đầu một bản ghi đi cùng bản ghi DEBUG của nó, không lọt vào gói; traceback của ERROR vẫn giữ."""
+        folder = self.tmp / "u" / "logs"
+        folder.mkdir(parents=True)
+        p = folder / "m365-cli-20261208-101500-1.log"
+        p.write_text("10:15:00.000 INFO    start   [-] bắt đầu\n"
+                     "10:15:01.000 DEBUG   agent   [s] yêu cầu: đầu\rBÍ MẬT-1\x0cBÍ MẬT-2\n"
+                     "BÍ MẬT-3 (mẩu bị cắt rời)\n"
+                     "10:15:02.000 ERROR   backend [s] E101502-abcd lỗi\n"
+                     "Traceback (most recent call last):\n"
+                     "RuntimeError: x\n"
+                     "10:15:03.000 INFO    agent   [s] sau\n", encoding="utf-8")
+        text, dropped = bugreport._read_log(p, False)
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertIn("RuntimeError: x", text)
+        self.assertIn("sau", text)
+        self.assertEqual(dropped, 2)
+        q = folder / "m365-cli-20261208-101600-1.log"
+        q.write_text("10:16:00.000 DEBUG   agent   [s] nhận: " + "BÍ MẬT-4 " * 50 + "\n"
+                     "10:16:01.000 INFO    agent   [s] lượt 1\n", encoding="utf-8")
+        with mock.patch.object(bugreport, "LOG_BYTES", 120):               # the cut lands inside the DEBUG record
+            text, _ = bugreport._read_log(q, False)
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertIn("lượt 1", text)
+
+    def test_I2_only_quota_or_throttle_notices_are_logged_as_text(self):
+        """Thẻ thông báo của Copilot: chỉ thông báo hết lượt / giới hạn tần suất (chữ giao diện của Copilot) được ghi
+        nguyên văn ở INFO; thẻ có [[TOOL, dài hơn 600 ký tự hay không khớp mẫu nào có thể là câu trả lời: chỉ ghi độ dài."""
+        from m365_cli.backends.edge import EdgeBackend
+        b = EdgeBackend("http://127.0.0.1:9/", str(self.tmp / "p"), True, "",
+                        _sel={"limit_patterns": ["used your available priority access"]})
+        replies = ["[[TOOL read_file]]\npath: BÍ MẬT-1.c\n[[END]]", "BÍ MẬT-2 " * 80, "Câu trả lời ngắn BÍ MẬT-3"]
+        with logging_to(self.tmp / "u"):
+            for r in replies:
+                self.assertEqual(b._notice_reply(r), r)
+            self.assertEqual(b._notice_reply("Too many requests right now, please try again later."),
+                             "Too many requests right now, please try again later.")
+            with self.assertRaises(ModelLimitError):
+                b._notice_reply("You've used your available priority access to the Opus model for today.")
+            text = read_logs(self.tmp / "u")
+        self.assertNotIn("BÍ MẬT", text)
+        for r in replies:
+            self.assertIn(f"{len(r)} ký tự", text)
+        self.assertIn("Too many requests right now", text)
+        self.assertIn("priority access to the Opus model", text)
+
+
 if __name__ == "__main__":
     unittest.main()

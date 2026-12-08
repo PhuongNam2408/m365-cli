@@ -63,6 +63,15 @@ def is_limit_notice(text: str, patterns) -> bool:
     return any(q in low for q in (_norm_notice(p) for p in patterns if p) if q)
 
 
+def _is_ui_notice(text: str, patterns) -> bool:
+    """A short card in Copilot's own words (a quota or throttle notice): its text may go to the INFO log. Anything
+    else may be the model's reply (only its size is logged)."""
+    if len(text) > 600 or "[[TOOL" in text:
+        return False
+    from ..agent import THROTTLE_MARKERS
+    return is_limit_notice(text, patterns) or is_limit_notice(text, THROTTLE_MARKERS)
+
+
 def usable_copy_text(got) -> bool:
     """A Copy-button result counts only if it is real text (not blank, not a stringified undefined/null/object)."""
     if not isinstance(got, str):
@@ -604,7 +613,11 @@ class EdgeBackend(Backend):
 
     def _notice_reply(self, notice: str) -> str:
         """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
-        _log.info(f"thông báo của Copilot ({len(notice)} ký tự): \"{' '.join(notice.split())[:600]}\"")
+        if _is_ui_notice(notice, self.sel.get("limit_patterns", [])):
+            _log.info(f"thông báo của Copilot ({len(notice)} ký tự): \"{' '.join(notice.split())}\"")
+        else:                              # a card that may be the model's own words: its size only
+            _log.info(f"thẻ thông báo của Copilot: {len(notice)} ký tự (không phải hết lượt / giới hạn tần suất; "
+                      "nội dung không ghi), coi là câu trả lời")
         if len(notice) <= 600 and "[[TOOL" not in notice:
             if is_limit_notice(notice, self.sel.get("limit_patterns", [])):
                 _log.info("thông báo là hết lượt model" + (" (Copilot đã tự chuyển sang Auto)"
