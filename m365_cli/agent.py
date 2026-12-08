@@ -33,6 +33,7 @@ HANDOFF_OUTRO = "\n-----\nYÊU CẦU TIẾP THEO CỦA TÔI:\n"
 REQUEST_RESERVE = 1000      # first message of a chat: room kept for the request when MEMORY and the handoff are sized
 MIN_SECTIONS_ROOM = 1000    # less room than this for MEMORY + handoff: both stay whole, the message goes out in parts
 MEMORY_FLOOR = 400          # MEMORY gives way to the handoff down to this (its dropped-lines note and newest notes)
+MIN_BLOCK_PIECE = 400       # an older run of a handoff is trimmed into the room left only if at least this is left
 
 # How a handoff is laid out, so that trimming follows its order (see trim_handoff)
 HANDOFF_HEADER = "TÓM TẮT PHIÊN TRƯỚC:"           # a fallback resume puts this line first
@@ -200,9 +201,19 @@ def _trim_oldest_first(text: str, limit: int) -> str:
     return HANDOFF_TRIM_NOTE + ("\n" + end if end else "")
 
 
+def _trim_block(block: str, limit: int) -> str:
+    """One run of a handoff in at most `limit` chars, cut by its own layout."""
+    if len(block) <= limit:
+        return block
+    oldest_first = block.split("\n", 1)[0].strip() in OLDEST_FIRST
+    return (_trim_oldest_first if oldest_first else _trim_summary)(block, limit)
+
+
 def trim_handoff(text: str, limit: int) -> str:
     """The handoff in at most `limit` characters, cut according to its own order, with a note where it was cut:
-    - this run + "Trước đó:" + older runs (exit and automatic handoffs): the oldest runs go first;
+    - this run + "Trước đó:" + older runs (exit and automatic handoffs): the newest runs stay whole; the first run
+      that does not fit is trimmed into the room left by its own layout; only the runs older than it go (with a
+      note). A run is dropped whole only when less than MIN_BLOCK_PIECE is left for it;
     - a list that grows at its end (automatic summary, transcript summary): its oldest items go first;
     - a summary Copilot wrote: its head and its last section stay, the middle goes.
     A leading "TÓM TẮT PHIÊN TRƯỚC:" line (fallback resume) always stays."""
@@ -211,14 +222,19 @@ def trim_handoff(text: str, limit: int) -> str:
     prefix = HANDOFF_HEADER + "\n" if text.startswith(HANDOFF_HEADER + "\n") else ""
     blocks = text[len(prefix):].split(EARLIER_SEP)          # the newest run first
     budget = limit - len(prefix)
-    for keep in range(len(blocks) - 1, 0, -1):
-        out = EARLIER_SEP.join(blocks[:keep]) + EARLIER_SEP + HANDOFF_TRIM_NOTE
-        if len(out) <= budget:
-            return prefix + out
-    mark = EARLIER_SEP + HANDOFF_TRIM_NOTE if len(blocks) > 1 else ""
-    first = blocks[0]
-    trim = _trim_oldest_first if first.split("\n", 1)[0].strip() in OLDEST_FIRST else _trim_summary
-    return prefix + trim(first, budget - len(mark)) + mark
+    kept = ""                                               # the newer runs that stay whole
+    for k, block in enumerate(blocks):
+        sep = EARLIER_SEP if k else ""
+        older = k < len(blocks) - 1
+        mark = EARLIER_SEP + HANDOFF_TRIM_NOTE if older else ""    # says that older runs were left out
+        if older and len(kept) + len(sep) + len(block) + len(mark) <= budget:
+            kept += sep + block
+            continue
+        room = budget - len(kept) - len(sep) - len(mark)
+        if k and room < MIN_BLOCK_PIECE:                    # too little left for a useful piece of this run
+            return prefix + kept + EARLIER_SEP + HANDOFF_TRIM_NOTE
+        return prefix + kept + sep + _trim_block(block, room) + mark
+    return prefix + kept                                    # not reached: the whole text was over the limit
 
 
 @dataclass

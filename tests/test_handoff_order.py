@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import main as cli_main
-from m365_cli.agent import MAX_HANDOFF_CHARS, Agent
+from m365_cli.agent import EARLIER_SEP, HANDOFF_HEADER, MAX_HANDOFF_CHARS, Agent
 from m365_cli.backends.base import Backend, ModelLimitError
 from m365_cli.protocol import HANDOFF_PROMPT
 from m365_cli.session import SessionStore
@@ -36,6 +36,17 @@ SUMMARY = "\n".join(
     + ["**(4) Việc còn dở / bước tiếp theo:**",
        "- chạy lại toàn bộ test BUOC-TIEP-1",
        "- cập nhật tài liệu giao thức BUOC-TIEP-2"])
+
+
+def near_cap_summary(tag: str, size: int = 2950) -> str:
+    """A summary Copilot wrote, about `size` chars: a "(1) Mục tiêu" head and a "(4) Việc còn dở" last section."""
+    head = f"**(1) Mục tiêu hiện tại:** sửa module đọc công tơ MUC-TIEU-{tag}\n**(2) Các file đã sửa:**\n"
+    tail = f"\n**(4) Việc còn dở / bước tiếp theo:**\n- chạy lại test BUOC-TIEP-{tag}"
+    lines, i = [], 0
+    while len(head) + len("\n".join(lines)) + len(tail) < size - 60:
+        i += 1
+        lines.append(f"- src/meter_{i:02d}.c: đổi cách đọc thanh ghi " + "chi tiết " * 5)
+    return head + "\n".join(lines) + tail
 
 
 class Recorder(Backend):
@@ -151,17 +162,91 @@ class FirstMessageOrderTest(unittest.TestCase):
         self.assertNotIn("YÊU-CẦU-03", capped)
         self.assertTrue(capped.startswith(cli_main.HANDOFF_HEADER + "\nCác trao đổi gần nhất:\n" + OLD_NOTE + "\n"))
 
-    def test_capped_exit_chain_loses_its_oldest_run(self):
+    def test_capped_exit_chain_trims_its_oldest_run_by_its_order(self):
         run = lambda tag, n: ("(Bản tóm tắt tự động do m365-cli lập.)\nCác yêu cầu gần nhất của tôi:\n"
                               + "\n".join(f"- yêu cầu {tag}-{i} " + "x" * 150 for i in range(n)))
         chain = run("MOI", 3) + "\n\nTrước đó:\n" + run("GIUA", 5) + "\n\nTrước đó:\n" + run("CU", 9)
         self.assertGreater(len(chain), MAX_HANDOFF_CHARS)
         capped = Agent._clean_summary(chain)
         self.assertLessEqual(len(capped), MAX_HANDOFF_CHARS)
-        self.assertTrue(capped.startswith(run("MOI", 3)))                # this run whole
-        self.assertIn("GIUA-4", capped)
-        self.assertNotIn("CU-0", capped)
-        self.assertTrue(capped.endswith("\n\nTrước đó:\n" + OLD_NOTE))    # the note where the oldest run was
+        self.assertTrue(capped.startswith(run("MOI", 3) + EARLIER_SEP + run("GIUA", 5) + EARLIER_SEP))  # newer whole
+        oldest = capped.rsplit(EARLIER_SEP, 1)[1]                       # the oldest run, trimmed in the room left
+        self.assertIn(OLD_NOTE, oldest)                                 # ... its oldest requests went, visibly
+        self.assertNotIn("CU-0", oldest)
+        self.assertIn("CU-8", oldest)                                   # ... its newest stayed
+
+    def test_capped_chain_trims_a_near_cap_earlier_summary_instead_of_dropping_it(self):
+        """The re-review's reproduction: one request + "Trước đó:" + a 2950-char summary Copilot wrote."""
+        earlier = near_cap_summary("88")
+        self.assertTrue(2900 < len(earlier) <= MAX_HANDOFF_CHARS)
+        run = "(Bản tóm tắt tự động do m365-cli lập.)\nCác yêu cầu gần nhất của tôi:\n- yêu cầu MOT-77"
+        capped = Agent._clean_summary(run + EARLIER_SEP + earlier)
+        self.assertLessEqual(len(capped), MAX_HANDOFF_CHARS)
+        self.assertTrue(capped.startswith(run + EARLIER_SEP))
+        for kept in ("yêu cầu MOT-77", "MUC-TIEU-88", "(4) Việc còn dở", "BUOC-TIEP-88"):
+            self.assertIn(kept, capped)
+        self.assertIn(MID_NOTE, capped)
+        self.assertGreater(len(capped), MAX_HANDOFF_CHARS - 200)        # it used the room, not a stub
+
+    def test_capped_three_run_chain_trims_the_middle_run_and_drops_the_oldest(self):
+        newest = ("(Bản tóm tắt tự động do m365-cli lập.)\nCác yêu cầu gần nhất của tôi:\n"
+                  + "\n".join(f"- yêu cầu MOI-{i} " + "y" * 150 for i in (1, 2)))
+        middle = near_cap_summary("GIUA", 2900)                         # cannot stay whole next to the newest run
+        oldest = ("(Bản tóm tắt tự động do m365-cli lập.)\nCác yêu cầu gần nhất của tôi:\n"
+                  + "\n".join(f"- yêu cầu CU-{i} " + "x" * 150 for i in range(8)))
+        capped = Agent._clean_summary(newest + EARLIER_SEP + middle + EARLIER_SEP + oldest)
+        self.assertLessEqual(len(capped), MAX_HANDOFF_CHARS)
+        self.assertTrue(capped.startswith(newest + EARLIER_SEP))         # the newest run whole
+        for kept in ("MUC-TIEU-GIUA", "(4) Việc còn dở", "BUOC-TIEP-GIUA"):
+            self.assertIn(kept, capped)                                  # the middle run trimmed, not dropped
+        self.assertIn(MID_NOTE, capped)
+        self.assertNotIn("CU-", capped)                                  # the oldest run dropped ...
+        self.assertTrue(capped.endswith(EARLIER_SEP + OLD_NOTE))         # ... with the note where it was
+
+    def test_first_message_trims_a_large_earlier_run_instead_of_dropping_it(self):
+        be, ag = self.agent(15000, facts=30)                            # the handoff has to be trimmed
+        run = "(Bản tóm tắt tự động do m365-cli lập.)\nCác yêu cầu gần nhất của tôi:\n- yêu cầu MOT-77"
+        ag.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + run + EARLIER_SEP + near_cap_summary("88"))
+        ag.ask("tiếp tục")
+        first = be.sent[0]
+        self.assertLessEqual(len(first), 15000)
+        for kept in ("yêu cầu MOT-77", "Trước đó:", "MUC-TIEU-88", "BUOC-TIEP-88"):
+            self.assertIn(kept, first)
+        self.assertIn(MID_NOTE, first)
+
+
+class QuotaBackend(Recorder):
+    """The second message hits the model's quota; another model is available."""
+
+    def __init__(self):
+        super().__init__(15000)
+        self.n = 0
+
+    def use_next_model(self):
+        return "GPT-6"
+
+    def send(self, text, progress=None):
+        self.n += 1
+        if self.n == 2:
+            self.sent.append(text)
+            raise ModelLimitError("Hết lượt dùng model này")
+        return super().send(text, progress)
+
+
+class NearCapCarriedTest(unittest.TestCase):
+    def test_quota_switch_keeps_a_near_cap_carried_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            be = QuotaBackend()
+            ag = Agent(be, Workspace(d, shell="bash"), retry_wait=0)
+            ag.earlier = near_cap_summary("88")                          # what SessionRepl.resume records
+            ag.handoff = Agent._clean_summary(HANDOFF_HEADER + "\n" + ag.earlier)
+            ag.ask("yêu cầu một")
+            ag.ask("yêu cầu hai")                                        # quota -> automatic summary -> new chat
+            new_first = be.sent[-1]
+            self.assertTrue(new_first.endswith("yêu cầu hai"))
+            for kept in ("yêu cầu một", "Trước đó:", "MUC-TIEU-88", "BUOC-TIEP-88"):
+                self.assertIn(kept, new_first)
+            self.assertLessEqual(len(ag.handoff), MAX_HANDOFF_CHARS)
 
 
 class QuotaSwitchTest(ReplBase):
