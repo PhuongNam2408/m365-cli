@@ -27,6 +27,7 @@ import traceback
 from pathlib import Path
 
 from . import paths  # noqa: E402
+from .proctree import kill_tree, popen_group, taskkill_command  # noqa: E402,F401
 
 APP_DIR = paths.app_dir()
 RUNS = APP_DIR / "testruns"
@@ -804,40 +805,8 @@ def _heartbeat(state: str, current=None, tools=None, extra=None):
     (RUNS / "_daemon.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def taskkill_command(pid: int) -> list:
-    """Windows: kill a process and every process it started."""
-    return ["taskkill", "/F", "/T", "/PID", str(pid)]
-
-
-def kill_tree(proc) -> None:
-    """Kill `proc` and all its descendants (browser, build tools...), then reap it. Windows: taskkill /T;
-    POSIX: the whole process group (children are started in their own session, see _popen)."""
-    try:
-        if os.name == "nt":
-            try:
-                subprocess.run(taskkill_command(proc.pid), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        else:
-            import signal
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                pass
-        proc.kill()          # the direct child in any case
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
-
-
 def _popen(cmd, **kw):
-    if os.name != "nt":
-        kw["start_new_session"] = True      # own process group, so kill_tree can reach the whole tree
-    return subprocess.Popen(cmd, **kw)
+    return popen_group(cmd, **kw)
 
 
 def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll: float = 5.0,
@@ -1003,6 +972,33 @@ def validate_job(job) -> float:
         raise ValueError(f"job không hợp lệ: {ex}")
 
 
+def _complete_result(jid: str, reason: str, minutes) -> None:
+    """The daemon stopped job `jid` ("timeout" or "cancelled"): make sure testruns/<id>/result.json exists. A result
+    the job wrote itself is kept (its own `error` wins) and completed with `finished` and `events_tail`."""
+    out = RUNS / jid
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data.setdefault("id", jid)
+        if not data.get("error"):
+            data["error"] = ("cancelled" if reason == "cancelled" else
+                             f"timeout sau {minutes:g} phút (daemon đã dừng job và các tiến trình con)")
+        data.setdefault("finished", time.strftime("%Y-%m-%d %H:%M:%S"))
+        try:
+            lines = (out / "events.log").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        data.setdefault("events_tail", lines[-20:])
+        _write_json_atomic(out / "result.json", data)
+    except OSError:
+        pass
+
+
 def _reject_job(jf: Path, job, why: str) -> None:
     """Move an invalid queued job to done/ and leave a result.json saying why: testruns/<id>/ when the id is a
     safe name, else done/<file>.invalid.error.json (the id cannot be used as a folder name)."""
@@ -1107,6 +1103,8 @@ def daemon(poll_secs: float = 5.0) -> int:
                                  cwd=APP_DIR, env=dict(env, PYTHONPATH=str(APP_DIR), PYTHONUTF8="1"),
                                  poll=poll_secs)
         print(time.strftime("%H:%M:%S"), "■", jid, "rc =", rc)
+        if rc in ("timeout", "cancelled"):
+            _complete_result(jid, rc, timeout / 60)
         running.replace(RUNS / "done" / jf.name)
         try:
             from .main import load_config

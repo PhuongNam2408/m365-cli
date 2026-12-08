@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths
+from .proctree import kill_tree, popen_group
 from .protocol import decode_indent
 
 ERROR_LINE_RE = re.compile(r"(?i:\berror\b|\bfatal\b|undefined reference|multiple definition|no such file|cannot find|ld returned)|FAILED:|\*\*\*|Error \d+")
@@ -419,19 +420,52 @@ class Workspace:
             raise ToolError("Thiếu tham số command.")
         timeout = max(1, min(int(timeout or 120), 1800))
         try:
-            proc = subprocess.run(self.shell_argv(command), cwd=self.root, capture_output=True,
-                                  timeout=timeout, stdin=subprocess.DEVNULL, env=self.env)
-        except subprocess.TimeoutExpired as ex:
-            out = _decode(ex.stdout or b"") + _decode(ex.stderr or b"")
-            return self.truncate_with_errors(f"[Hết thời gian {timeout}s, lệnh bị dừng]", out)
+            proc = popen_group(self.shell_argv(command), cwd=self.root, stdin=subprocess.DEVNULL, env=self.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except FileNotFoundError as ex:
             raise ToolError(f"Không chạy được shell '{self.shell}': {ex}")
-        out = _decode(proc.stdout)
-        err = _decode(proc.stderr)
+        try:
+            try:
+                raw_out, raw_err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as ex:
+                # Windows: killing only the shell leaves build tools holding the pipes; take the whole tree down
+                # and never wait on a pipe without a bound.
+                kill_tree(proc)
+                raw_out, raw_err = self._collect_after_kill(proc, ex)
+                out = _decode(raw_out or b"") + _decode(raw_err or b"")
+                return self.truncate_with_errors(
+                    f"[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]", out)
+        except BaseException:      # Ctrl+C (or any abort) during the wait: no orphans, then re-raise
+            kill_tree(proc)
+            self._close_pipes(proc)
+            raise
+        out = _decode(raw_out)
+        err = _decode(raw_err)
         body = out
         if err.strip():
             body += f"\n[stderr]\n{err}"
         return self.truncate_with_errors(f"[exit code {proc.returncode}]", body)
+
+    @staticmethod
+    def _collect_after_kill(proc, expired) -> tuple:
+        """Output read so far plus what is still in the pipes, for at most 5 s; then stop waiting."""
+        try:
+            return proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired as ex2:
+            got = (ex2.stdout or expired.stdout, ex2.stderr or expired.stderr)
+        except (OSError, ValueError):
+            got = (expired.stdout, expired.stderr)
+        Workspace._close_pipes(proc)
+        return got
+
+    @staticmethod
+    def _close_pipes(proc) -> None:
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
 
     def truncate_with_errors(self, header: str, body: str) -> str:
         """header + body, cut to max_output; error lines of a long body are kept in a section up front."""
