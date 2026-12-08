@@ -2,21 +2,75 @@
 plans/specs/skills. Nothing here is ever written into the user's project folder."""
 from __future__ import annotations
 
+import codecs
 import datetime as _dt
+import functools
 import json
 import os
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .paths import StoreBusy, file_lock, write_bytes_atomic, write_text_atomic, write_text_lf
+from .paths import StoreBusy, backup_path, file_lock, write_bytes_atomic, write_text_atomic, write_text_lf
 
 SUBDIRS = ("plans", "specs", "skills", "sessions")
-ACTIVE, CLOSED, CRASHED = "active", "closed", "crashed"
+ACTIVE, CLOSED, CRASHED, BROKEN = "active", "closed", "crashed", "broken"
 
 
 class SessionBusy(Exception):
     """The session is open in another m365-cli process that is still running."""
+
+
+class MemoryChanged(Exception):
+    """MEMORY.md changed between what the user confirmed and the moment of the change: nothing was changed."""
+
+
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")      # all but tab, LF, CR
+
+
+def decode_any(raw: bytes) -> tuple:
+    """(text, encoding, cleaned) of a hand-edited text file: UTF-8 (a BOM is dropped), else UTF-16 when it starts
+    with a UTF-16 BOM (Notepad's "Unicode"), else cp1258 (Vietnamese ANSI), else latin-1 (never fails). NUL and
+    control characters other than tab/newline are removed; cleaned says whether any were."""
+    text = enc = None
+    try:
+        text, enc = raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            try:
+                text, enc = raw.decode("utf-16"), "utf-16"
+            except UnicodeDecodeError:
+                pass
+    if text is None:
+        for name in ("cp1258", "latin-1"):
+            try:
+                text, enc = raw.decode(name), name
+                if name == "cp1258":     # Vietnamese ANSI keeps tone marks as separate combining characters
+                    text = unicodedata.normalize("NFC", text)
+                break
+            except UnicodeDecodeError:
+                continue
+    clean = _CONTROL.sub("", text)
+    return clean, enc, clean != text
+
+
+def read_text_any(path: Path) -> tuple:
+    """(text, encoding used) of a text file in any of the encodings decode_any knows; control characters removed."""
+    text, enc, _ = decode_any(Path(path).read_bytes())
+    return text, enc
+
+
+def _guarded(fn):
+    """A store write that fails with an OSError never ends the chat: the failure is noted (warned about once)."""
+    @functools.wraps(fn)
+    def inner(self, *args, **kw):
+        try:
+            return fn(self, *args, **kw)
+        except OSError as ex:
+            self._failed(fn.__name__, ex)
+            return None
+    return inner
 
 
 def _now() -> _dt.datetime:
@@ -146,18 +200,22 @@ def owned_elsewhere(info: SessionInfo) -> bool:
 def keep_newest_lines(lines: list, limit_chars: int) -> str:
     """The newest (last) lines that fit in limit_chars, one per line. When older lines are left out, a first line
     says how many: "(… đã bỏ N dòng cũ hơn)"; with no room even for that, the note cut to the limit."""
-    if sum(len(l) + 1 for l in lines) - 1 <= limit_chars:
+    n = len(lines)
+    tail = [0] * (n + 1)                  # tail[i]: characters of lines[i:], one newline each
+    for i in range(n - 1, -1, -1):
+        tail[i] = tail[i + 1] + len(lines[i]) + 1
+    if tail[0] - 1 <= limit_chars:
         return "\n".join(lines)
-    for dropped in range(1, len(lines) + 1):
-        kept = lines[dropped:]
+    for dropped in range(1, n + 1):
         head = f"(… đã bỏ {dropped} dòng cũ hơn)"
-        if len(head) + sum(len(l) + 1 for l in kept) <= limit_chars:
-            return "\n".join([head] + kept)
-    return f"(… đã bỏ {len(lines)} dòng cũ hơn)"[:limit_chars]
+        if len(head) + tail[dropped] <= limit_chars:
+            return "\n".join([head] + lines[dropped:])
+    return f"(… đã bỏ {n} dòng cũ hơn)"[:limit_chars]
 
 
 def _append(path: Path, text: str) -> None:
     # newline="" keeps "\n" as is on every OS; closing the file flushes it to disk right away
+    Path(path).parent.mkdir(parents=True, exist_ok=True)       # the store may have been deleted meanwhile
     with open(path, "a", encoding="utf-8", newline="") as f:
         f.write(text)
         f.flush()
@@ -171,7 +229,57 @@ class SessionStore:
         self.memory_dir = Path(root)
         self.project_path = Path(project_path).resolve() if project_path is not None else None
         self.config_warning = ""
+        self.memory_warning = ""          # MEMORY.md was not clean UTF-8; the caller shows it and clears it
+        self.notices: list = []           # one-off notes (a broken file set aside, ...); the caller shows and clears
+        self.last_backup = None           # where forget put the old MEMORY.md
+        self._memory_warned = False
+        self._store_warning = ""
+        self._store_warned = False
         self._used_marked = False
+
+    # ---------------------------------------------------------- warnings
+    def _warn_store(self, text: str) -> None:
+        """The one warning about a failing or vanished store; later ones are not shown again."""
+        if not self._store_warned:
+            self._store_warned = True
+            self._store_warning = text
+
+    def _failed(self, what: str, ex: Exception) -> None:
+        self._warn_store(f"Không ghi được vào kho dự án ({what}: {ex}); chat vẫn tiếp tục nhưng phiên này có thể "
+                         f"không được lưu đầy đủ ({self.memory_dir}). Chỉ báo một lần.")
+
+    def store_warning(self) -> str:
+        """The warning that a store write failed (or the store was deleted), once (then empty)."""
+        w, self._store_warning = self._store_warning, ""
+        return w
+
+    def take_memory_warning(self) -> str:
+        w, self.memory_warning = self.memory_warning, ""
+        return w
+
+    def take_notices(self) -> list:
+        n, self.notices = self.notices, []
+        return n
+
+    def _set_aside(self, path: Path, why: str) -> None:
+        """Keep a copy of a broken file next to it (.bak, .bak2, ...; an earlier backup stays) and leave a note."""
+        try:
+            bak = backup_path(path)
+            write_bytes_atomic(bak, Path(path).read_bytes())
+            self.notices.append(f"{path.name} {why}; bản cũ giữ ở {bak}.")
+        except OSError as ex:
+            self.notices.append(f"{path.name} {why}; không giữ được bản cũ ({ex}).")
+
+    def _revive(self, folder: Path) -> None:
+        """A store write finds its folder gone (the user deleted the store while we run): make it again, once warned."""
+        if folder.is_dir():
+            return
+        self._warn_store(f"Kho dự án {self.memory_dir} (hoặc thư mục phiên) đã bị xóa khi đang chạy; đã tạo lại "
+                         "thư mục phiên, nội dung cũ (MEMORY.md, danh sách việc, các phiên khác) không còn. Chỉ báo một lần.")
+        if not self.memory_dir.is_dir():
+            self._used_marked = False
+            self.ensure()
+        folder.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- layout
     @property
@@ -183,10 +291,13 @@ class SessionStore:
         return self.memory_dir / "MEMORY.md"
 
     def ensure(self) -> None:
-        self.memory_dir.mkdir(parents=True, exist_ok=True)
-        for d in SUBDIRS:
-            (self.memory_dir / d).mkdir(exist_ok=True)
-        self._write_project_json()
+        try:
+            self.memory_dir.mkdir(parents=True, exist_ok=True)
+            for d in SUBDIRS:
+                (self.memory_dir / d).mkdir(exist_ok=True)
+            self._write_project_json()
+        except OSError as ex:
+            self._failed("ensure", ex)
 
     def _write_project_json(self) -> None:
         """project.json: created once, last_used refreshed the first time this store object is ensured."""
@@ -196,9 +307,15 @@ class SessionStore:
         data = {}
         try:
             loaded = json.loads(p.read_text(encoding="utf-8"))
-            data = loaded if isinstance(loaded, dict) else {}
-        except (OSError, ValueError):
+            if not isinstance(loaded, dict):
+                raise ValueError("không phải đối tượng JSON")
+            data = loaded
+        except FileNotFoundError:
             pass
+        except OSError:
+            return                    # cannot be read now (busy?): leave it alone, never replace what we have not seen
+        except ValueError as ex:      # garbage: kept as project.json.bak, then written again
+            self._set_aside(p, f"hỏng ({ex}); đã tạo lại")
         now = _stamp(_dt.datetime.now())
         want_path = str(self.project_path)
         if self._used_marked and data.get("path") == want_path:
@@ -241,17 +358,22 @@ class SessionStore:
         sid, n = base, 1
         while True:
             try:
-                (self.sessions_dir / sid).mkdir()
+                (self.sessions_dir / sid).mkdir(parents=True)
                 break
             except FileExistsError:
                 n += 1
                 sid = f"{base}-{n}"
+            except OSError as ex:     # the store cannot be written: the session still runs, just unrecorded
+                self._failed("new_session", ex)
+                break
         info = SessionInfo(id=sid, dir=self.sessions_dir / sid, title=title,
                            created=_stamp(now), updated=_stamp(now))
         self.save(info)
         return info
 
+    @_guarded
     def save(self, info: SessionInfo) -> None:
+        self._revive(info.dir)
         write_text_lf(info.dir / "session.json",
                       json.dumps(info.to_json(), ensure_ascii=False, indent=2) + "\n")
 
@@ -262,38 +384,55 @@ class SessionStore:
         session over); a different live owner, a window that claimed the session since, still raises SessionBusy.
         `info` takes the file's other fields first, so nothing written meanwhile is lost; a session.json that is
         missing or unreadable now is written again from `info`."""
-        with file_lock(info.dir / "session.json"):
-            try:
-                now = self.load(info.id)
-            except (OSError, ValueError, TypeError):
-                now = None
-            if now is not None:
-                seen = (info.pid, info.pid_start)
-                if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
-                    raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
-                for key, value in now.to_json().items():
-                    setattr(info, key, value)
+        try:
+            with file_lock(info.dir / "session.json"):
+                try:
+                    now = self.load(info.id)
+                except FileNotFoundError:
+                    now = None
+                except (ValueError, TypeError) as ex:          # a corrupt file: keep it, then write it again
+                    self._set_aside(info.dir / "session.json", f"hỏng ({ex}); đã ghi lại")
+                    now = None
+                except OSError as ex:                          # unreadable now (open elsewhere?): not "unowned"
+                    raise StoreBusy(f"Không đọc được session.json của phiên {info.id} lúc này ({ex}); "
+                                    "thử lại sau. Phiên không bị đổi.")
+                if now is not None:
+                    seen = (info.pid, info.pid_start)
+                    if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
+                        raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
+                    for key, value in now.to_json().items():
+                        setattr(info, key, value)
+                claim(info)
+                self.save(info)
+        except OSError as ex:       # the store cannot be written at all (read-only): open it in memory only
+            self._failed("claim", ex)
             claim(info)
-            self.save(info)
 
     def load(self, session_id: str) -> SessionInfo:
         d = self.sessions_dir / session_id
         data = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("không phải đối tượng JSON")
         known = SessionInfo.__dataclass_fields__
         data = {k: v for k, v in data.items() if k in known and k != "dir"}
         data["id"] = session_id
         return SessionInfo(dir=d, **data)
 
-    def list_sessions(self, limit: int = 10) -> list:
-        if not self.sessions_dir.is_dir():
+    def list_sessions(self, limit: int = 10, include_broken: bool = False) -> list:
+        """The sessions, newest first. A session.json that cannot be read or parsed is left out, or with
+        include_broken=True listed as SessionInfo(id, status="broken", title=<the reason>)."""
+        try:
+            dirs = [d for d in self.sessions_dir.iterdir() if d.is_dir() and (d / "session.json").is_file()]
+        except OSError:
             return []
         infos = []
-        for d in self.sessions_dir.iterdir():
-            if d.is_dir() and (d / "session.json").is_file():
-                try:
-                    infos.append(self.load(d.name))
-                except (OSError, ValueError, TypeError):
-                    continue
+        for d in dirs:
+            try:
+                infos.append(self.load(d.name))
+            except (OSError, ValueError, TypeError, AttributeError) as ex:
+                if include_broken:
+                    reason = " ".join(str(ex).split())[:80] or type(ex).__name__
+                    infos.append(SessionInfo(id=d.name, dir=d, status=BROKEN, title=reason))
 
         def key(i: SessionInfo):
             m = re.match(r"^(\d{8}-\d{6})(?:-(\d+))?$", i.id)
@@ -324,51 +463,93 @@ class SessionStore:
         info.updated = _stamp(_now())
         self.save(info)
 
+    @_guarded
     def append_turn(self, info: SessionInfo, sent: str, reply: str, secs: float) -> None:
+        self._revive(info.dir)
         rec = {"time": _stamp(_now()), "sent": sent, "reply": reply, "secs": round(secs, 3)}
         _append(info.dir / "turns.jsonl", json.dumps(rec, ensure_ascii=False) + "\n")
 
+    @_guarded
     def append_exchange(self, info: SessionInfo, user: str, answer: str, turns: int, secs: float,
                         tools: list) -> None:
+        self._revive(info.dir)
         hhmm = _now().strftime("%H:%M")
         tool_line = ("Công cụ: " + ", ".join(tools) + "\n\n") if tools else ""
         _append(info.dir / "transcript.md",
                 f"## Bạn ({hhmm})\n\n{user}\n\n"
                 f"## Copilot ({hhmm}, {turns} lượt, {secs:.1f} s)\n\n{tool_line}{answer}\n\n")
 
+    @_guarded
     def write_handoff(self, info: SessionInfo, text: str) -> None:
+        self._revive(info.dir)
         write_text_lf(info.dir / "handoff.md", text)
         info.last_handoff = _stamp(_now())
         self.save(info)
 
     # --------------------------------------------------------------- memory
-    def read_memory(self, limit_chars: int = 4000) -> str:
+    def _memory_text(self) -> str:
+        """MEMORY.md as text, in whatever encoding the user's editor saved it (decode_any); the first time it is
+        not clean UTF-8 a warning is set (memory_warning). "" when there is none or it cannot be read."""
         try:
-            text = self.memory_file.read_text(encoding="utf-8")
+            raw = self.memory_file.read_bytes()
         except OSError:
             return ""
-        return keep_newest_lines([l for l in text.splitlines() if l.strip()], limit_chars)
+        text, enc, cleaned = decode_any(raw)
+        if (enc != "utf-8" or cleaned) and not self._memory_warned:
+            self._memory_warned = True
+            what = f"được đọc như {enc}" if enc != "utf-8" else "có NUL/ký tự điều khiển (đã bỏ khi đọc)"
+            self.memory_warning = (f"MEMORY.md không phải UTF-8 sạch ({what}"
+                                   + (", đã bỏ NUL/ký tự điều khiển" if cleaned and enc != "utf-8" else "")
+                                   + "); sẽ chuyển sang UTF-8 ở lần ghi tới, bản gốc giữ ở MEMORY.md.bak.")
+        return text
 
-    def remember(self, text: str) -> str:
+    def read_memory(self, limit_chars: int = 4000) -> str:
+        return keep_newest_lines([l for l in self._memory_text().splitlines() if l.strip()], limit_chars)
+
+    def remember(self, text: str, raise_errors: bool = True) -> str:
+        """Append one dated line to MEMORY.md under its lock (a last line without a newline gets one first, so the
+        new line never merges into the user's). A MEMORY.md that is not clean UTF-8 is converted now: the original
+        bytes stay in MEMORY.md.bak (.bak2, ... when that exists). A failing write: OSError, or with
+        raise_errors=False only the warning (store_warning) and "" returned."""
         text = " ".join(str(text).split())
         if not text:
             raise ValueError("Nội dung cần nhớ đang trống.")
         self.ensure()
         line = f"- [{_now().strftime('%Y-%m-%d')}] {text}"
-        with file_lock(self.memory_file):        # one writer at a time: never inside forget's rewrite
-            _append(self.memory_file, line + "\n")
+        try:
+            with file_lock(self.memory_file):        # one writer at a time: never inside forget's rewrite
+                try:
+                    raw = self.memory_file.read_bytes()
+                except FileNotFoundError:
+                    raw = b""
+                body, enc, cleaned = decode_any(raw)
+                if enc == "utf-8" and not cleaned:
+                    _append(self.memory_file, ("" if not raw or raw.endswith((b"\n", b"\r")) else "\n") + line + "\n")
+                else:
+                    bak = backup_path(self.memory_file)
+                    write_bytes_atomic(bak, raw)
+                    write_text_atomic(self.memory_file, "".join(l + "\n" for l in body.splitlines()) + line + "\n")
+                    self.notices.append(f"MEMORY.md đã chuyển sang UTF-8; bản gốc ({enc}) giữ ở {bak}.")
+        except OSError as ex:
+            self._failed("remember", ex)
+            if raise_errors:
+                raise
+            return ""
         return line
 
     def memory_matches(self, pattern: str) -> list:
         """The MEMORY.md lines that contain pattern."""
         if not pattern or not self.memory_file.is_file():
             return []
-        return [l for l in self.memory_file.read_text(encoding="utf-8").splitlines() if pattern in l]
+        return [l for l in self._memory_text().splitlines() if pattern in l]
 
-    def forget(self, pattern: str) -> int:
-        """Remove the MEMORY.md lines that contain pattern; the file as it was is kept as MEMORY.md.bak first.
-        Under MEMORY.md's lock (a remember in another window waits) and with atomic writes: a kill leaves the old
-        file or the new one, and a whole backup."""
+    def forget(self, pattern: str, expected: list = None) -> int:
+        """Remove the MEMORY.md lines that contain pattern; the file as it was is kept as MEMORY.md.bak first
+        (last_backup says where; for a file that is not clean UTF-8 the first free .bak name, so the original bytes
+        survive). Under MEMORY.md's lock (a remember in another window waits) and with atomic writes: a kill leaves
+        the old file or the new one, and a whole backup. expected: the lines the user confirmed; when the lines that
+        match now differ, MemoryChanged and nothing is changed."""
+        self.last_backup = None
         if not pattern or not self.memory_file.is_file():
             return 0
         with file_lock(self.memory_file):
@@ -376,12 +557,19 @@ class SessionStore:
                 data = self.memory_file.read_bytes()
             except FileNotFoundError:
                 return 0
-            lines = data.decode("utf-8").splitlines()
+            body, enc, cleaned = decode_any(data)
+            lines = body.splitlines()
             keep = [l for l in lines if pattern not in l]
             removed = len(lines) - len(keep)
+            if expected is not None and [l for l in lines if pattern in l] != list(expected):
+                raise MemoryChanged("MEMORY.md đã đổi từ lúc bạn xác nhận (có cửa sổ khác ghi vào).")
             if removed:
-                write_bytes_atomic(self.memory_dir / "MEMORY.md.bak", data)
+                bak = self.memory_dir / "MEMORY.md.bak"
+                if enc != "utf-8" or cleaned:
+                    bak = backup_path(self.memory_file)
+                write_bytes_atomic(bak, data)
                 write_text_atomic(self.memory_file, "".join(l + "\n" for l in keep))
+                self.last_backup = bak
         return removed
 
     # ---------------------------------------------------------------- config

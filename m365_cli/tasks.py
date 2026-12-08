@@ -5,16 +5,19 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
-from .paths import file_lock, write_text_atomic
+from .paths import StoreBusy, backup_path, file_lock, write_text_atomic
 
 STATUSES = ("pending", "in_progress", "completed", "blocked")
 SYMBOLS = {"pending": "☐", "in_progress": "▶", "completed": "☑", "blocked": "✖"}
 MAX_TITLE = 300
 MAX_NOTE = 1000
+READ_RETRIES, READ_WAIT = 10, 0.1       # a file another program has open (antivirus, sync) is "busy", not broken
+_SHARING = (32, 33)                      # Windows: ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
 
 @dataclass
@@ -35,19 +38,37 @@ class TaskList:
         self._tasks: List[Task] = []
         self._loaded = False
         self._warning = ""
+        self._backup_failed = False      # tasks.json is broken and could not be set aside: nothing is saved over it
 
     # ------------------------------------------------------------ persistence
+    def _read_text(self):
+        """tasks.json's text, None when there is no file. A file that is open elsewhere (PermissionError, a Windows
+        sharing violation) is retried for a moment, then StoreBusy: it is not a broken file. Any other OSError
+        is StoreBusy at once (the file may be fine; it is never set aside for that)."""
+        for attempt in range(READ_RETRIES + 1):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            except OSError as ex:
+                busy = isinstance(ex, PermissionError) or getattr(ex, "winerror", None) in _SHARING
+                if not busy or attempt == READ_RETRIES:
+                    raise StoreBusy(f"Không đọc được {self.path.name} lúc này ({ex}); thử lại sau. "
+                                    "Danh sách việc không bị đổi.")
+                time.sleep(READ_WAIT)
+
     def _read(self) -> None:
-        """self._tasks = tasks.json as it is now (the caller holds the lock). A file that cannot be read or parsed
-        is set aside as tasks.json.bak with a warning; the list is then empty."""
+        """self._tasks = tasks.json as it is now (the caller holds the lock). A file whose text is not a task list
+        is set aside as tasks.json.bak (.bak2, ... when that exists) with a warning; the list is then empty."""
         self._loaded = True
         self._tasks = []
+        self._backup_failed = False
         try:
-            raw = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except (OSError, UnicodeDecodeError) as ex:
+            raw = self._read_text()
+        except UnicodeDecodeError as ex:
             self._recover(f"không đọc được: {ex}")
+            return
+        if raw is None:
             return
         try:
             data = json.loads(raw)
@@ -68,26 +89,32 @@ class TaskList:
         """The list as tasks.json holds it now, under the lock; saved when the block ends without an error."""
         with file_lock(self.path):
             self._read()
+            self._check_savable()
             yield
             self._save()
 
     def _recover(self, why: str) -> None:
-        bak = self.path.with_name(self.path.name + ".bak")
+        bak = backup_path(self.path)
         try:
             os.replace(self.path, bak)
             kept = f"bản cũ giữ ở {bak.name}"
         except OSError:
-            kept = "không giữ được bản cũ"
+            self._backup_failed = True
+            kept = "không giữ được bản cũ, nên sẽ không ghi đè lên file"
         self._warning = f"Danh sách việc ({self.path.name}) {why}; bắt đầu danh sách trống ({kept})."
 
     def take_warning(self) -> str:
-        """The recovery warning, once (then empty)."""
-        if not self._loaded:
-            self._load()
+        """The recovery warning, once (then empty). Never reads the file: a busy store raised its error already."""
         w, self._warning = self._warning, ""
         return w
 
+    def _check_savable(self) -> None:
+        if self._backup_failed:
+            raise StoreBusy(f"Không lưu được danh sách việc: {self.path} hỏng và chưa giữ được bản sao; "
+                            "sửa hoặc xóa file đó rồi thử lại.")
+
     def _save(self) -> None:
+        self._check_savable()
         data = {"tasks": [t.__dict__ for t in self._tasks]}
         write_text_atomic(self.path, json.dumps(data, ensure_ascii=False, indent=2))
 

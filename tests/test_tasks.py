@@ -73,6 +73,7 @@ class ListTest(Base):
             tl.add("việc mới")                               # usable afterwards
             self.assertEqual(TaskList(self.path).render(), "☐ 1 việc mới\n0/1 xong")
             self.path.unlink()
+            (self.path.parent / "tasks.json.bak").unlink()    # an existing .bak is never overwritten (test_abnormal_files)
 
     def test_status_validation_error(self):
         tl = TaskList(self.path)

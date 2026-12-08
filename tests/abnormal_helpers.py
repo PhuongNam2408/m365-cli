@@ -132,6 +132,13 @@ def start_cli(args, *, home, log, cwd, fake=None, unattended=True, config=None, 
     return start([sys.executable, "-m", "m365_cli", *args], home, log, cwd=cwd, env=extra, stdin=stdin)
 
 
+def dead_pid() -> int:
+    """The pid of a process that has finished (and was waited for): no process runs under it now."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
 def fake_backend(path, replies) -> Path:
     """Write a script for M365_CLI_FAKE_BACKEND: replies are texts or {"sleep": secs, "text": "..."}."""
     path = Path(path)

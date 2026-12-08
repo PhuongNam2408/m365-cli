@@ -340,16 +340,11 @@ class ConcurrentTest(KillCase):
         self.assertEqual([l for l in lines if "rác" in l], [])
         self.assertEqual(len(lines), 3100)
 
-    def dead_pid(self) -> int:
-        child = self.python("pass")
-        child.wait()
-        return child.pid
-
     def test_A07_two_processes_claim_same_session(self):
         """Hai cửa sổ cùng lúc tiếp tục một phiên bị ngắt: đúng một cửa sổ nhận được phiên, cửa sổ kia bị từ chối
         (SessionBusy) và được biết pid của cửa sổ đã nhận (5 vòng)."""
         store = SessionStore(self.tmp / "store")
-        dead = self.dead_pid()
+        dead = H.dead_pid()
         for r in range(5):
             info = store.new_session(f"vòng {r}")
             info.status, info.pid = session.CRASHED, dead
@@ -377,7 +372,7 @@ class ConcurrentTest(KillCase):
         vẫn tiếp tục được bình thường."""
         store = SessionStore(paths.project_store(self.work, home=self.home), self.work)
         old = store.new_session("phiên bị ngắt")
-        old.status, old.pid = session.CRASHED, self.dead_pid()
+        old.status, old.pid = session.CRASHED, H.dead_pid()
         store.save(old)
         fake = H.fake_backend(self.tmp / "fake.json", [{"sleep": 3, "text": "đã làm tiếp"}])
         cfg = self.tmp / "config.json"
@@ -609,18 +604,12 @@ class ClaimTest(TempDirCase):
         reused = self.owned_by(OTHER, 111)
         with mock.patch.object(session, "_probe", probe_with(999)):      # pid OTHER now runs another program
             self.store.claim(reused)
-        dead = self.owned_by(self.dead_pid(), GONE_START)
+        dead = self.owned_by(H.dead_pid(), GONE_START)
         self.store.claim(dead)
         mine = self.owned_by(os.getpid(), session.process_start(os.getpid()))
         self.store.claim(mine)
         for info in (reused, dead, mine):
             self.assertEqual(self.store.load(info.id).pid, os.getpid())
-
-    def dead_pid(self):
-        import subprocess
-        p = subprocess.Popen([sys.executable, "-c", "pass"])
-        p.wait()
-        return p.pid
 
     def test_take_over_displaces_only_the_owner_the_user_agreed_to(self):
         seen = self.owned_by(OTHER, 111)              # the window the user said yes to taking the session from
@@ -710,12 +699,9 @@ class RaceBackend(FakeBackend):
 class ReplRaceTest(ReplBase):
     def crashed(self, title="phiên bị ngắt"):
         """A session left active by a window that was killed: marked crashed at the next start."""
-        import subprocess
-        dead = subprocess.Popen([sys.executable, "-c", "pass"])
-        dead.wait()
         store = self.store()
         info = store.new_session(title)
-        info.pid, info.pid_start, info.chat_url = dead.pid, GONE_START, URL
+        info.pid, info.pid_start, info.chat_url = H.dead_pid(), GONE_START, URL
         store.save(info)
         return info
 

@@ -92,6 +92,17 @@ def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
     write_bytes_atomic(path, text.encode(encoding))
 
 
+def backup_path(path: Path) -> Path:
+    """A backup name of `path` that does not exist yet: <name>.bak, then .bak2, .bak3, ... (an earlier backup is
+    never overwritten)."""
+    path, n = Path(path), 1
+    while True:
+        cand = path.with_name(path.name + (".bak" if n == 1 else f".bak{n}"))
+        if not cand.exists():
+            return cand
+        n += 1
+
+
 def write_text_lf(path: Path, text: str) -> None:
     """UTF-8 write that keeps LF as is on every OS (Path.write_text(newline=) only exists from Python 3.10); atomic."""
     write_text_atomic(path, text)

@@ -16,7 +16,7 @@ from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
-from .session import CLOSED, SessionBusy, SessionInfo, SessionStore, claim, owned_elsewhere
+from .session import BROKEN, CLOSED, MemoryChanged, SessionBusy, SessionInfo, SessionStore, claim, owned_elsewhere
 from .skills import SkillLibrary, default_dirs
 from .tasks import TaskList
 from .tools import Workspace
@@ -28,7 +28,7 @@ RESUME_EXCHANGES = 10      # exchanges summarised from transcript.md when a sess
 RESUME_CHARS = 300
 SOURCE_ONLY = ("daemon", "job", "eval")   # they start `python -m m365_cli ...`: impossible from m365-cli.exe
 FORGET_ASK_OVER = 3        # /forget asks first when more lines than this match
-STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt"}
+STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt", "broken": "(hỏng)"}
 
 HELP = """\
 Lệnh trong phiên:
@@ -258,6 +258,11 @@ def transcript_summary(info: SessionInfo) -> str:
     return TRANSCRIPT_HEAD + "\n" + "\n".join(lines) if lines else ""
 
 
+def broken_message(info: SessionInfo) -> str:
+    return (f"Phiên {info.id} bị hỏng: không đọc được {info.dir / 'session.json'} ({info.title}). Sửa hoặc xóa "
+            "thư mục phiên đó, hoặc mở phiên mới (--new).")
+
+
 def session_line(n: int, info: SessionInfo, current: bool) -> str:
     title = info.title or "(chưa có yêu cầu)"
     return (f"{'*' if current else ' '}{n:>2}  {info.id:<18} {STATUS_VI.get(info.status, info.status):<8} "
@@ -290,6 +295,8 @@ class SessionRepl:
             print(c("Thư mục dự án có copilot_memory/ của bản cũ: m365-cli không còn dùng, không đọc và không xóa nó; "
                     f"dữ liệu phiên nằm ở {self.store.memory_dir}.", "33"))
         crashed = self.store.mark_crashed_sessions()
+        self.store.read_memory(1)          # a MEMORY.md in an odd encoding is noticed (and said) now
+        self.show_store_messages()
         self.cfg = merge_project_config(self.base_cfg, self.store.load_project_config(), root_path)
         if self.store.config_warning:
             print(c(self.store.config_warning, "33"))
@@ -317,6 +324,13 @@ class SessionRepl:
         self.info.turns += 1
         self.info.copilot_secs += secs
         self.store.touch(self.info)
+
+    def show_store_messages(self) -> None:
+        """What the store has to say, each once: a MEMORY.md that was not UTF-8, files set aside, a store that
+        could not be written or was deleted while running."""
+        for text in [self.store.take_memory_warning()] + self.store.take_notices() + [self.store.store_warning()]:
+            if text:
+                print(c("Cảnh báo: " + text, "33"))
 
     def safe(self, fn, *args):
         """Session logging must never end the chat: an OSError is reported once (shared with the agent)."""
@@ -403,6 +417,7 @@ class SessionRepl:
             self.safe(self.store.write_handoff, self.info, text)
         self.info.status, self.info.pid, self.info.pid_start = CLOSED, 0, 0
         self.sync_info()
+        self.show_store_messages()
 
     # ------------------------------------------------------------ running requests
     def run(self, text: str, wrap=None) -> bool:
@@ -432,6 +447,7 @@ class SessionRepl:
             return False
         finally:
             self.guard.busy = False
+            self.show_store_messages()
 
     def log_exchange(self, text: str, answer: str, stat) -> None:
         info = self.info
@@ -499,7 +515,7 @@ class SessionRepl:
                                             f"--- SKILL {skill.name} ---\n{body}"))
 
     def cmd_sessions(self) -> list:
-        infos = self.store.list_sessions(10)
+        infos = self.store.list_sessions(10, include_broken=True)
         if not infos:
             print("Chưa có phiên nào.")
             return infos
@@ -509,7 +525,7 @@ class SessionRepl:
         return infos
 
     def cmd_resume(self, arg: str) -> None:
-        infos = self.store.list_sessions(10)
+        infos = self.store.list_sessions(10, include_broken=True)
         arg = arg.strip()
         if not arg:
             infos = self.cmd_sessions()
@@ -527,9 +543,12 @@ class SessionRepl:
         else:
             try:
                 target = self.store.load(arg)
-            except (OSError, ValueError, TypeError):
-                pass
-        if target is None:
+            except (OSError, ValueError, TypeError, AttributeError):
+                target = next((i for i in self.store.list_sessions(10 ** 9, include_broken=True)
+                               if i.id == arg and i.status == BROKEN), None)
+        if target is not None and target.status == BROKEN:
+            print(c(broken_message(target), "33"))
+        elif target is None:
             print(c(f"Không tìm thấy phiên '{arg}'. Gõ /sessions để xem danh sách.", "33"))
         elif target.id == self.info.id:
             print("Đang ở đúng phiên này rồi.")
@@ -580,7 +599,9 @@ class SessionRepl:
             print(self.store.read_memory(10 ** 9) or "(MEMORY.md đang trống)")
         elif cmd == "/remember":
             try:
-                print("Đã nhớ: " + self.store.remember(arg))
+                line = self.store.remember(arg, raise_errors=False)
+                print("Đã nhớ: " + line if line else c("Chưa ghi được vào MEMORY.md.", "33"))
+                self.show_store_messages()
             except ValueError:
                 print(c("Cú pháp: /remember <nội dung>", "33"))
             except paths.StoreBusy as ex:
@@ -610,11 +631,18 @@ class SessionRepl:
                 print("Đã hủy, không xóa dòng nào.")
                 return
         try:
-            n = self.store.forget(arg)
+            n = self.store.forget(arg, expected=matches)      # only the lines the user saw
         except paths.StoreBusy as ex:
             print(c(f"{ex} Chưa xóa dòng nào.", "33"))
             return
-        print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.memory_dir / 'MEMORY.md.bak'}.")
+        except MemoryChanged as ex:
+            print(c(f"{ex} Chưa xóa dòng nào; gõ lại /forget để xem các dòng hiện có.", "33"))
+            return
+        except OSError as ex:
+            print(c(f"Không xóa được ({ex}). MEMORY.md không bị đổi.", "31"))
+            return
+        print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.last_backup or self.store.memory_dir / 'MEMORY.md.bak'}.")
+        self.show_store_messages()
 
     def cmd_compact(self) -> None:
         if not self.agent.started:
@@ -699,6 +727,11 @@ class SessionRepl:
         Raises ValueError (Vietnamese message) when --resume names a session that cannot be continued."""
         infos = self.store.list_sessions(10 ** 9)
         if self.args.resume:
+            if self.args.resume != "last":
+                broken = next((i for i in self.store.list_sessions(10 ** 9, include_broken=True)
+                               if i.id == self.args.resume and i.status == BROKEN), None)
+                if broken is not None:
+                    raise ValueError(broken_message(broken))
             if not infos:
                 print(c("Chưa có phiên nào để tiếp tục; mở phiên mới.", "33"))
                 return None
