@@ -189,6 +189,40 @@ class HungCommands(unittest.TestCase):
                 except OSError:
                     pass
 
+    def test_H09_abandoned_pipe_fd_stays_open_after_gc(self):
+        """Sau khi bỏ chờ, Popen/pipe ra khỏi phạm vi và gc.collect(): fd của reader vẫn mở (không bị đóng ngầm) cho đến khi reader kết thúc."""
+        import gc
+        from m365_cli import tools
+        rfd, wfd = os.pipe()
+        efd, ewfd = os.pipe()
+
+        def run():
+            class Proc:
+                pid = 1
+                returncode = None
+                stdout = os.fdopen(rfd, "rb", buffering=0)
+                stderr = os.fdopen(efd, "rb", buffering=0)
+                def wait(self, timeout=None): raise subprocess.TimeoutExpired("x", timeout)
+            with mock.patch.object(tools, "popen_group", lambda *a, **kw: Proc()), \
+                    mock.patch.object(tools, "kill_tree", lambda p: None):
+                return self.ws.run_command("whatever", 1)
+        try:
+            out = run()
+            self.assertIn("Hết thời gian 1s", out)
+            gc.collect()
+            os.fstat(rfd)
+            os.fstat(efd)        # would raise OSError if the finaliser had closed them
+            os.close(wfd)
+            os.close(ewfd)       # EOF: the readers end by themselves
+            time.sleep(1)
+            gc.collect()
+        finally:
+            for fd in (wfd, ewfd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
 
 class HungJobs(unittest.TestCase):
     """Daemon: job bị dừng vì quá hạn hoặc bị hủy luôn để lại result.json."""

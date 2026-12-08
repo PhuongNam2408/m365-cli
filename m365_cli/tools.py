@@ -90,6 +90,7 @@ class _PipeReader:
     def __init__(self, pipe):
         self.chunks: list = []
         self.done = threading.Event()
+        self._pipe = pipe          # keeps the fd alive as long as the thread: no hidden close while a read blocks
         self._fd = pipe.fileno()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -473,6 +474,7 @@ class Workspace:
                 out = _decode(readers[0].data()) + _decode(readers[1].data())
                 return self.truncate_with_errors(
                     f"[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]", out)
+            # up to 5 s extra after a normal exit when a background descendant keeps the pipes open
             _join_readers(readers, 5.0)       # a descendant that outlives the shell may still hold the pipes
         except BaseException:      # Ctrl+C (or any abort) during the wait: no orphans, then re-raise
             kill_tree(proc)
