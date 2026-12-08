@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -80,6 +82,38 @@ def show_indent(line: str) -> str:
     head = m.group(0).replace(" ", "·").replace("\t", "→") if m else ""
     rest = line[m.end():] if m else line
     return head + INLINE_SPACES_RE.sub(lambda r: "·" * len(r.group(0)), rest)
+
+
+class _PipeReader:
+    """Daemon thread that reads a pipe to EOF into a list it owns; data() is what was read so far."""
+
+    def __init__(self, pipe):
+        self.chunks: list = []
+        self.done = threading.Event()
+        self._fd = pipe.fileno()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            while True:
+                chunk = os.read(self._fd, 65536)
+                if not chunk:
+                    break
+                self.chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.done.set()
+
+    def data(self) -> bytes:
+        return b"".join(list(self.chunks))
+
+
+def _join_readers(readers, seconds: float) -> None:
+    """Wait for the readers to reach EOF, for at most `seconds` in all."""
+    end = time.monotonic() + seconds
+    for r in readers:
+        r.done.wait(max(0.0, end - time.monotonic()))
 
 
 class Workspace:
@@ -424,48 +458,37 @@ class Workspace:
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except FileNotFoundError as ex:
             raise ToolError(f"Không chạy được shell '{self.shell}': {ex}")
+        # Our own reader threads (daemon, os.read on the fd): nothing depends on communicate()'s internals, partial
+        # output survives, and no pipe is ever close()d while a read may be blocked (on Windows BufferedReader.close()
+        # waits for the blocked read, i.e. for the process holding the pipe).
+        readers = [_PipeReader(proc.stdout), _PipeReader(proc.stderr)]
         try:
             try:
-                raw_out, raw_err = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired as ex:
-                # Windows: killing only the shell leaves build tools holding the pipes; take the whole tree down
-                # and never wait on a pipe without a bound.
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Killing only the shell would leave build tools holding the pipes: take the whole tree down,
+                # then collect output for at most 5 s more and stop waiting.
                 kill_tree(proc)
-                raw_out, raw_err = self._collect_after_kill(proc, ex)
-                out = _decode(raw_out or b"") + _decode(raw_err or b"")
+                _join_readers(readers, 5.0)
+                out = _decode(readers[0].data()) + _decode(readers[1].data())
                 return self.truncate_with_errors(
                     f"[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]", out)
+            _join_readers(readers, 5.0)       # a descendant that outlives the shell may still hold the pipes
         except BaseException:      # Ctrl+C (or any abort) during the wait: no orphans, then re-raise
             kill_tree(proc)
-            self._close_pipes(proc)
             raise
-        out = _decode(raw_out)
-        err = _decode(raw_err)
+        if all(r.done.is_set() for r in readers):
+            for pipe in (proc.stdout, proc.stderr):      # safe: no read is blocked
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+        out = _decode(readers[0].data())
+        err = _decode(readers[1].data())
         body = out
         if err.strip():
             body += f"\n[stderr]\n{err}"
         return self.truncate_with_errors(f"[exit code {proc.returncode}]", body)
-
-    @staticmethod
-    def _collect_after_kill(proc, expired) -> tuple:
-        """Output read so far plus what is still in the pipes, for at most 5 s; then stop waiting."""
-        try:
-            return proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired as ex2:
-            got = (ex2.stdout or expired.stdout, ex2.stderr or expired.stderr)
-        except (OSError, ValueError):
-            got = (expired.stdout, expired.stderr)
-        Workspace._close_pipes(proc)
-        return got
-
-    @staticmethod
-    def _close_pipes(proc) -> None:
-        for pipe in (proc.stdout, proc.stderr):
-            try:
-                if pipe is not None:
-                    pipe.close()
-            except (OSError, ValueError):
-                pass
 
     def truncate_with_errors(self, header: str, body: str) -> str:
         """header + body, cut to max_output; error lines of a long body are kept in a section up front."""

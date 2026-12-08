@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -135,6 +136,58 @@ class HungCommands(unittest.TestCase):
         self.assertIn("hello", out)
         self.assertIn("[stderr]", out)
         self.assertIn("oops", out)
+
+    def test_H07_give_up_when_a_descendant_escapes_the_tree_kill(self):
+        """Cháu thoát khỏi nhóm tiến trình (setsid) nên kill_tree không với tới, vẫn giữ pipe: run_command phải bỏ chờ
+        trong giới hạn và vẫn trả phần output đã đọc."""
+        if os.name == "nt":
+            self.skipTest("setsid chỉ có trên POSIX; đường bỏ chờ trên Windows do test H08 (giả lập) kiểm")
+        (self.root / "child.py").write_text(CHILD.replace("subprocess.Popen([", "subprocess.Popen(start_new_session=True, args=["))
+        t = time.time()
+        out = self.ws.run_command(self.tree_command(), 2)
+        self.assertLess(time.time() - t, 15)
+        self.assertIn("Hết thời gian 2s", out)
+        self.assertIn("start", out)
+
+    def test_H08_give_up_with_fake_pipes_never_closes_or_blocks(self):
+        """Giả lập (mọi hệ điều hành): pipe không bao giờ EOF và close() sẽ treo; run_command phải trả về trong
+        giới hạn, có output đã đọc, và không gọi close() trên pipe."""
+        from m365_cli import tools
+        rfd, wfd = os.pipe()
+        efd, ewfd = os.pipe()
+        os.write(wfd, b"partial output\n")
+        os.write(ewfd, b"partial err\n")
+        closed = []
+
+        class Pipe:
+            def __init__(self, fd): self.fd = fd
+            def fileno(self): return self.fd
+            def close(self): closed.append(self.fd); threading.Event().wait(60)
+
+        class Proc:
+            pid = 1
+            returncode = None
+            stdout, stderr = Pipe(rfd), Pipe(efd)
+            def wait(self, timeout=None): raise subprocess.TimeoutExpired("x", timeout)
+            def kill(self): pass
+        killed = []
+        try:
+            with mock.patch.object(tools, "popen_group", lambda *a, **kw: Proc()), \
+                    mock.patch.object(tools, "kill_tree", killed.append):
+                t = time.time()
+                out = self.ws.run_command("whatever", 1)
+            self.assertLess(time.time() - t, 15)
+            self.assertEqual(len(killed), 1)
+            self.assertIn("Hết thời gian 1s", out)
+            self.assertIn("partial output", out)
+            self.assertIn("partial err", out)
+            self.assertEqual(closed, [])
+        finally:
+            for fd in (wfd, ewfd, rfd, efd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 class HungJobs(unittest.TestCase):
