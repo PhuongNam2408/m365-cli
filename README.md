@@ -107,13 +107,14 @@ D:\repos\cmcell> m365-cli
 
 ## Kho dữ liệu `~/.m365` (`M365_HOME`)
 
-Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi trường `M365_HOME` để đổi sang thư mục khác (đường dẫn tương đối tính từ thư mục người dùng, không bao giờ từ thư mục hiện tại).
+Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi trường `M365_HOME` để đổi sang thư mục khác (đường dẫn tương đối tính từ thư mục người dùng, không bao giờ từ thư mục hiện tại). Khi đặt `M365_HOME`, hồ sơ Edge cũng nằm trong thư mục đó (trừ khi `config.json` đặt `profile_dir`). Không chạy m365-cli bên trong thư mục này (kể cả `-C`, `/cd`): nó không phải một dự án.
 
 ```text
 ~/.m365/                       (hoặc $M365_HOME)
   README.md                    giải thích bố cục
   config.json                  cấu hình chung
   edge-profile/                hồ sơ Edge (đăng nhập)
+  edge-profile.m365.lock(.json)  mỗi hồ sơ Edge chỉ một m365-cli dùng mỗi lúc (ai đang dùng: pid, thư mục)
   skills/                      skill của người dùng, dùng cho mọi dự án
   .m365-cli-cache/             chỉ mục tài liệu (--docs)
   projects/
@@ -220,6 +221,9 @@ m365-cli.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
 - *"Không chọn được model"*: thông báo kèm danh sách model có sẵn; dùng đúng tên đó (`/model GPT-6`).
 - *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli login` (bản mã nguồn: `m365-cli.bat login`).
 - *"Không mở được trình duyệt"*: đóng cửa sổ Edge mà tool đã mở trước đó (một profile chỉ mở được một lần).
+- *"m365-cli đang chạy ở cửa sổ khác (pid …, thư mục …, từ …)"* (mã thoát 2): mỗi Edge profile chỉ dùng được cho một
+  m365-cli mỗi lúc (kể cả `login` và job agent của daemon); dùng cửa sổ đó, hoặc `/exit` ở đó rồi chạy lại. Cửa sổ bị
+  tắt ngang không giữ khóa lại. Ctrl+C lúc đang khởi động: thoát gọn (mã 130), không để phiên nào "đang mở".
 - Copilot không theo định dạng: tool tự nhắc lại tối đa 2 lần; nếu vẫn lỗi, gõ `/new`.
 
 ## Vì sao không dùng GitHub Copilot CLI?

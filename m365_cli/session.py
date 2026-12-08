@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import datetime as _dt
 import functools
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,9 @@ from .paths import StoreBusy, backup_path, file_lock, write_bytes_atomic, write_
 
 SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED, BROKEN = "active", "closed", "crashed", "broken"
+CRASH_MARK_WAIT = 1.0      # start-up: a session whose lock stays busy this long is in use elsewhere: skipped
+PROJECT_LOCK_WAIT = 2.0    # project.json is rewritten by another window right now: leave it to that window
+_KEPT: set = set()         # (file, SHA-1 of its bytes) this process already kept a backup of (see _set_aside)
 
 
 STORE_FAILED = "Không ghi được vào kho dự án"
@@ -101,6 +105,7 @@ class SessionInfo:
     last_handoff: str = ""
     pid: int = 0                  # process that has the session open (0 = unknown / old file)
     pid_start: int = 0            # when that process started (0 = unknown / old file): a reused pid is not the owner
+    closed_reason: str = ""       # "empty": its window ended before any exchange, closed at the next start
 
     def to_json(self) -> dict:
         d = asdict(self)
@@ -193,12 +198,24 @@ def claim(info: SessionInfo) -> None:
     """The session is open in this process from now on (in memory only). For a session nobody else can own (one
     just created); SessionStore.claim checks the file under its lock first."""
     info.status, info.pid, info.pid_start = ACTIVE, os.getpid(), process_start(os.getpid())
+    info.closed_reason = ""
 
 
 def owned_elsewhere(info: SessionInfo) -> bool:
     """Active in another process that is still running (the same process, not a reused pid)."""
     return (info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid()
             and pid_alive(info.pid, info.pid_start))
+
+
+def is_empty(info: SessionInfo) -> bool:
+    """Nothing to continue: no exchange, no Copilot turn, no title, chat URL or handoff, and no transcript, turns or
+    handoff file (its window was closed or killed right after it started). Unsure: not empty."""
+    if info.requests or info.turns or info.title or info.chat_url or info.last_handoff:
+        return False
+    try:
+        return not any((info.dir / name).exists() for name in ("transcript.md", "turns.jsonl", "handoff.md"))
+    except OSError:
+        return False
 
 
 def keep_newest_lines(lines: list, limit_chars: int) -> str:
@@ -265,10 +282,17 @@ class SessionStore:
         return n
 
     def _set_aside(self, path: Path, why: str) -> None:
-        """Keep a copy of a broken file next to it (.bak, .bak2, ...; an earlier backup stays) and leave a note."""
+        """Keep a copy of a broken file next to it (.bak, .bak2, ...; an earlier backup stays) and leave a note. Once
+        per process for the same bytes of the same file: a rewrite that keeps failing, a second store object or a
+        revived store never piles up .bak2, .bak3, ... copies of one broken file."""
         try:
+            raw = Path(path).read_bytes()
+            key = (os.path.normcase(os.path.abspath(path)), hashlib.sha1(raw).hexdigest())
+            if key in _KEPT:
+                return
             bak = backup_path(path)
-            write_bytes_atomic(bak, Path(path).read_bytes())
+            write_bytes_atomic(bak, raw)
+            _KEPT.add(key)
             self.notices.append(f"{path.name} {why}; bản cũ giữ ở {bak}.")
         except OSError as ex:
             self.notices.append(f"{path.name} {why}; không giữ được bản cũ ({ex}).")
@@ -303,10 +327,19 @@ class SessionStore:
             self._failed("ensure", ex)
 
     def _write_project_json(self) -> None:
-        """project.json: created once, last_used refreshed the first time this store object is ensured."""
+        """project.json: created once, last_used refreshed the first time this store object is ensured. Read,
+        repaired and written under its lock, so two windows never set a broken file aside at once; when another
+        window keeps the lock for PROJECT_LOCK_WAIT seconds the file is left to it."""
         if self.project_path is None:
             return
         p = self.memory_dir / "project.json"
+        try:
+            with file_lock(p, timeout=PROJECT_LOCK_WAIT):
+                self._update_project_json(p)
+        except StoreBusy:
+            pass                      # another window is writing it right now; it records the same folder
+
+    def _update_project_json(self, p: Path) -> None:
         data = {}
         try:
             loaded = json.loads(p.read_text(encoding="utf-8"))
@@ -386,7 +419,8 @@ class SessionStore:
         has seen the owner recorded in `info` and may displace it (it is gone, or the user agreed to take the
         session over); a different live owner, a window that claimed the session since, still raises SessionBusy.
         `info` takes the file's other fields first, so nothing written meanwhile is lost; a session.json that is
-        missing or unreadable now is written again from `info`."""
+        missing or unreadable now is written again from `info`. A store that cannot be written at all (the lock
+        file cannot be made): the same check on the file as it reads now, then the session opens in memory only."""
         try:
             with file_lock(info.dir / "session.json"):
                 try:
@@ -399,17 +433,28 @@ class SessionStore:
                 except OSError as ex:                          # unreadable now (open elsewhere?): not "unowned"
                     raise StoreBusy(f"Không đọc được session.json của phiên {info.id} lúc này ({ex}); "
                                     "thử lại sau. Phiên không bị đổi.")
-                if now is not None:
-                    seen = (info.pid, info.pid_start)
-                    if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
-                        raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
-                    for key, value in now.to_json().items():
-                        setattr(info, key, value)
-                claim(info)
+                self._take(info, now, take_over)
                 self.save(info)
         except OSError as ex:       # the store cannot be written at all (read-only): open it in memory only
+            try:
+                now = self.load(info.id)
+            except (OSError, ValueError, TypeError):
+                now = None
+            self._take(info, now, take_over)       # a live window keeps its session even without the lock
             self._failed("claim", ex)
-            claim(info)
+
+    @staticmethod
+    def _take(info: SessionInfo, now, take_over: bool) -> None:
+        """Claim `info` over `now` (session.json as read, or None): SessionBusy while another live process has it
+        open, unless take_over and that is the owner the caller saw in `info`; else `info` takes the file's other
+        fields and this process owns it."""
+        if now is not None:
+            seen = (info.pid, info.pid_start)
+            if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
+                raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
+            for key, value in now.to_json().items():
+                setattr(info, key, value)
+        claim(info)
 
     def load(self, session_id: str) -> SessionInfo:
         d = self.sessions_dir / session_id
@@ -444,16 +489,23 @@ class SessionStore:
         return infos[:limit]
 
     def mark_crashed_sessions(self) -> list:
-        """Active sessions whose process is gone become crashed. Each is checked again under its lock, as the file
-        is now: a window may have claimed it since the listing."""
+        """Active sessions whose process is gone become crashed (returned, so the start can offer them). One with
+        nothing in it (is_empty: its window ended right after it started) is closed quietly instead, with
+        closed_reason "empty", and never offered. Each is checked again under its lock, as the file is now: a window
+        may have claimed it since the listing; a lock still busy after CRASH_MARK_WAIT seconds means another window
+        works with that session right now, and it is skipped (the start never waits long)."""
         crashed = []
         for info in self.list_sessions(limit=10 ** 9):
             if info.status != ACTIVE or owned_elsewhere(info):
                 continue              # closed, crashed, or still open in another m365-cli process
             try:
-                with file_lock(info.dir / "session.json"):
+                with file_lock(info.dir / "session.json", timeout=CRASH_MARK_WAIT):
                     info = self.load(info.id)
                     if info.status != ACTIVE or owned_elsewhere(info):
+                        continue
+                    if is_empty(info):
+                        info.status, info.closed_reason, info.pid, info.pid_start = CLOSED, "empty", 0, 0
+                        self.save(info)
                         continue
                     info.status = CRASHED
                     self.save(info)

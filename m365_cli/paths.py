@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -13,6 +14,8 @@ from pathlib import Path
 
 REPLACE_RETRIES, REPLACE_WAIT = 20, 0.05     # Windows: os.replace fails while another process has the target open
 LOCK_POLL = 0.05
+INSTANCE_WAIT = 1.0         # a busy Edge profile is tried this long: a window that is just ending (or was killed and
+                            # whose lock Windows has not dropped yet) lets go meanwhile
 _WINDOWS = os.name == "nt"
 _LOCK_BUSY = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
 
@@ -33,8 +36,12 @@ Thư mục này do m365-cli tạo; mọi trạng thái của công cụ nằm �
   - `sessions/<YYYYMMDD-HHMMSS>/`: log từng phiên (session.json, transcript.md, turns.jsonl, handoff.md).
   - `*.lock`: khóa ghi, để nhiều cửa sổ m365-cli dùng chung kho an toàn (cứ để nguyên). File `.*.tmp` sót lại khi
     tool bị tắt ngang lúc đang ghi thì xóa được.
+- `edge-profile.m365.lock` (+ `.json`): mỗi hồ sơ Edge chỉ một m365-cli dùng mỗi lúc; file này cho biết cửa sổ nào
+  đang dùng (cứ để nguyên, tiến trình bị tắt ngang cũng không làm kẹt khóa).
 
-Đặt biến môi trường M365_HOME để dùng thư mục khác thay cho ~/.m365 (đường dẫn tương đối tính từ thư mục người dùng).
+Đặt biến môi trường M365_HOME để dùng thư mục khác thay cho ~/.m365 (đường dẫn tương đối tính từ thư mục người dùng);
+hồ sơ Edge khi đó cũng nằm trong thư mục ấy (trừ khi config.json đặt profile_dir). Đừng chạy m365-cli bên trong thư
+mục này: nó không phải một dự án.
 """
 
 
@@ -166,16 +173,31 @@ def file_lock(path: Path, timeout: float = 10.0):
         os.close(fd)
 
 
+class UserDirError(OSError):
+    """The user dir (M365_HOME, else ~/.m365) cannot be used: it names a file, or it cannot be created."""
+
+
 def user_dir() -> Path:
     """Per-user store (M365_HOME, else ~/.m365) shared by every project; created on demand. A relative M365_HOME
-    is taken from the user's home folder, never from the current folder (that is the user's project)."""
+    is taken from the user's home folder, never from the current folder (that is the user's project). A folder that
+    cannot be made (a file has that name, no permission): UserDirError with a Vietnamese message."""
     base = os.environ.get("M365_HOME")
     if base:
         d = Path(os.path.expanduser(base))
         d = (d if d.is_absolute() else Path.home() / d).resolve()
     else:
         d = Path.home() / ".m365"
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as ex:
+        if d.exists() and not d.is_dir():
+            if base:
+                raise UserDirError(f"M365_HOME trỏ tới một file, không phải thư mục: {d}. Hãy đặt M365_HOME là một "
+                                   "thư mục (hoặc bỏ biến này để dùng ~/.m365).") from ex
+            raise UserDirError(f"{d} là một file, không phải thư mục: m365-cli cần thư mục này cho cấu hình và kho dự "
+                               "án. Hãy đổi tên file đó, hoặc đặt M365_HOME là một thư mục khác.") from ex
+        raise UserDirError(f"Không tạo được thư mục người dùng của m365-cli ({d}): {ex}. Kiểm tra quyền ghi, hoặc "
+                           "đặt M365_HOME là một thư mục khác.") from ex
     readme = d / "README.md"
     if not readme.exists():
         try:
@@ -206,9 +228,134 @@ def config_path() -> Path:
     return local if local.exists() else user_dir() / "config.json"
 
 
+def inside_user_dir(folder: Path) -> bool:
+    """`folder` is the user dir or lies inside it: the tool's own folder, never a project. Both paths resolved and
+    compared with os.path.normcase (on Windows one folder spelled in another case is the same folder)."""
+    ud = os.path.normcase(str(user_dir().resolve())).rstrip("\\/")
+    p = os.path.normcase(str(Path(folder).resolve())).rstrip("\\/")
+    return p == ud or p.startswith(ud + os.sep)
+
+
 def profile_dir(cfg: dict) -> Path:
-    """Edge profile: cfg["profile_dir"], else an existing .edge-profile next to the program, else per-user."""
+    """Edge profile: cfg["profile_dir"]; else, with the default user dir, an existing .edge-profile next to the
+    program (older installs); else <user dir>/edge-profile. With M365_HOME set the profile lives in that folder
+    unless the config names one: a relocated store (a test run, a job's home) never shares the program's profile."""
     if cfg.get("profile_dir"):
         return Path(cfg["profile_dir"])
     old = app_dir() / ".edge-profile"
-    return old if old.exists() else user_dir() / "edge-profile"
+    return old if not os.environ.get("M365_HOME") and old.exists() else user_dir() / "edge-profile"
+
+
+def _when(since) -> str:
+    """'HH:MM' of a 'YYYY-MM-DD HH:MM:SS' stamp, with the date when it is not today; '' when unreadable."""
+    try:
+        t = time.strptime(str(since), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ""
+    day = time.strftime("%Y-%m-%d", t)
+    return time.strftime("%H:%M", t) + ("" if day == time.strftime("%Y-%m-%d") else time.strftime(" ngày %d/%m/%Y", t))
+
+
+def instance_busy_message(holder: dict) -> str:
+    """The refusal of a start whose Edge profile another m365-cli holds (holder: InstanceLock.acquire's answer)."""
+    parts = []
+    if holder.get("pid"):
+        parts.append(f"pid {holder['pid']}")
+    if holder.get("cwd"):
+        parts.append(f"thư mục {holder['cwd']}")
+    since = _when(holder.get("since")) if holder.get("since") else ""
+    if since:
+        parts.append(f"từ {since}")
+    who = ", ".join(parts) if parts else "không đọc được pid và thư mục của nó"
+    return (f"m365-cli đang chạy ở cửa sổ khác ({who}). Mỗi Edge profile chỉ dùng được cho một m365-cli mỗi lúc: "
+            "hãy dùng cửa sổ đó, hoặc /exit ở đó rồi chạy lại.")
+
+
+class InstanceLock:
+    """One m365-cli per Edge profile (a profile can be open in one browser process only). An OS lock on
+    <profile_dir>.m365.lock, a sibling of the profile folder (never inside it: that folder is Edge's), held while
+    this process may use the browser; the OS drops it when the process ends in any way, so a killed holder never
+    blocks anyone. Right after locking, the holder writes who it is to <profile_dir>.m365.lock.json ({"pid",
+    "start", "cwd", "since"}; a side file because on Windows the locked byte cannot be read by others): only the
+    refusal message uses it, a stale one decides nothing."""
+
+    def __init__(self, profile: Path):
+        p = Path(profile).resolve()            # a profile reached through a link or junction: one lock
+        self.path = p.with_name(p.name + ".m365.lock")
+        self.info_path = p.with_name(p.name + ".m365.lock.json")
+        self._fd = None
+
+    def acquire(self, cwd=None, wait: float = INSTANCE_WAIT):
+        """None: this process holds the profile now (also when it already did). Else who holds it: a dict with
+        "pid", "start", "cwd", "since" (None where it cannot be told). A busy lock is tried for `wait` seconds.
+        OSError when the lock file cannot be made. cwd: the folder named to others (default: the current one)."""
+        if self._fd is not None:
+            return None
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o666)
+        locked = False
+        try:
+            deadline = time.monotonic() + wait
+            while not locked:
+                locked = _try_lock(fd)
+                if not locked:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(LOCK_POLL)
+        finally:
+            if not locked:
+                os.close(fd)
+        if not locked:
+            return self.holder()
+        self._fd = fd
+        self._note(cwd)
+        return None
+
+    def _note(self, cwd) -> None:
+        from .session import process_start
+        try:
+            where = str(cwd) if cwd is not None else os.getcwd()
+        except OSError:
+            where = ""
+        data = {"pid": os.getpid(), "start": process_start(os.getpid()), "cwd": where,
+                "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+        try:
+            write_text_atomic(self.info_path, json.dumps(data, ensure_ascii=False) + "\n")
+        except OSError:
+            pass                    # only another start's refusal message would miss the details
+
+    def holder(self) -> dict:
+        """Who holds the lock, as the holder wrote it; the details of a process that no longer runs (a holder
+        killed before it wrote them, a file left over) are not given."""
+        from .session import pid_alive
+        out = {"pid": None, "start": None, "cwd": None, "since": None}
+        try:
+            data = json.loads(self.info_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return out
+        if not isinstance(data, dict):
+            return out
+        pid, start = data.get("pid"), data.get("start")
+        start = start if isinstance(start, int) and not isinstance(start, bool) else None
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid_alive(pid, start or 0):
+            out.update(pid=pid, start=start)
+            for key in ("cwd", "since"):
+                if isinstance(data.get(key), str):
+                    out[key] = data[key]
+        return out
+
+    def release(self) -> None:
+        """Let go of the profile (nothing when not held). The details go first, while still locked, so they are
+        never the next holder's."""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            os.unlink(self.info_path)
+        except OSError:
+            pass                    # Windows: another process is reading it; stale details decide nothing
+        try:
+            _unlock(fd)
+        except OSError:
+            pass                    # closing the file below releases it as well
+        os.close(fd)

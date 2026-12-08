@@ -372,6 +372,10 @@ def run_job(job_file: str) -> int:
     return _run_agent_job(job)
 
 
+class JobRefused(Exception):
+    """An agent job cannot start: another m365-cli holds the Edge profile (message inside)."""
+
+
 def _run_agent_job(job: dict) -> int:
     from .agent import Agent
     from .backends.base import BackendError, ModelLimitError
@@ -399,6 +403,8 @@ def _run_agent_job(job: dict) -> int:
 
     backend = None
     ui = None
+    lock = None                 # the Edge profile, held for this job only (a session job's program takes it itself)
+    refused = False
     cancelled = threading.Event()
     done_evt = threading.Event()
     cur_req = [None]
@@ -449,6 +455,15 @@ def _run_agent_job(job: dict) -> int:
         ws_dir = out / "ws"
         _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
         cfg = load_config(paths.config_path())
+        lock = paths.InstanceLock(paths.profile_dir(cfg))
+        try:
+            holder = lock.acquire(cwd=ws_dir)
+        except OSError as ex:
+            lock, holder = None, None
+            ui_log(f"không tạo được file khóa của Edge profile ({ex}); không kiểm tra được m365-cli khác")
+        if holder is not None:            # another m365-cli uses the profile: no browser for this job
+            lock, refused = None, True
+            raise JobRefused(paths.instance_busy_message(holder))
 
         class A:  # argparse-like options for make_backend
             headless = job.get("headless")
@@ -530,6 +545,8 @@ def _run_agent_job(job: dict) -> int:
                 except Exception as ex:  # noqa: BLE001
                     result["error"] = f"{type(ex).__name__}: {ex}"
                     break
+    except JobRefused as ex:
+        result["error"] = str(ex)
     except Exception as ex:  # noqa: BLE001 - record everything for the post-mortem
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()
@@ -542,12 +559,16 @@ def _run_agent_job(job: dict) -> int:
                 backend.close()
         except Exception:  # noqa: BLE001
             pass
+        if lock is not None:
+            lock.release()
         if cancelled.is_set():
             result["error"] = "cancelled"
         result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save()
         transcript.close()
-    return 3 if cancelled.is_set() else (0 if not result["error"] else 1)
+    if cancelled.is_set():
+        return 3
+    return 2 if refused else (0 if not result["error"] else 1)
 
 
 # --------------------------------------------------------------------------- job kinds: build_exe, session

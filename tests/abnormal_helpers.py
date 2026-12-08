@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHILD_TIMEOUT = 60.0        # generous: a child that hangs fails its test instead of hanging the suite
+PIPE = subprocess.PIPE      # start(stdin=PIPE): the child's input stays open, the test writes it with Child.send()
 
 
 def wait_for(predicate, timeout: float = CHILD_TIMEOUT, interval: float = 0.005) -> bool:
@@ -54,6 +56,11 @@ def kill_hard(proc, timeout: float = CHILD_TIMEOUT) -> None:
         except OSError:
             pass                 # it ended meanwhile
     proc.wait(timeout)
+    if proc.stdin is not None:   # started with stdin=PIPE
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
 
 
 class Child:
@@ -84,24 +91,42 @@ class Child:
     def kill(self) -> None:
         kill_hard(self.proc)
 
+    def send(self, text: str) -> None:
+        """More input for a child started with stdin=PIPE."""
+        self.proc.stdin.write(text.encode("utf-8"))
+        self.proc.stdin.flush()
 
-def start(cmd: list, home, log, cwd=None, env=None, stdin=None) -> Child:
-    """Start cmd with child_env(home, **env) in cwd (default: the repo). stdin: None (empty input), or a str that
-    the child reads as its input (written to a file first, so a large input never blocks)."""
+    def interrupt(self) -> None:
+        """Ctrl+C as a user presses it. POSIX: SIGINT. Windows: CTRL_BREAK_EVENT to the child's own process group
+        (start it with new_group=True; a Ctrl+C event cannot be aimed at one process there), OSError when this
+        process shares no console with it."""
+        if os.name == "nt":
+            os.kill(self.pid, signal.CTRL_BREAK_EVENT)
+        else:
+            self.proc.send_signal(signal.SIGINT)
+
+
+def start(cmd: list, home, log, cwd=None, env=None, stdin=None, new_group=False) -> Child:
+    """Start cmd with child_env(home, **env) in cwd (default: the repo). stdin: None (empty input), a str that the
+    child reads as its input (written to a file first, so a large input never blocks), or PIPE (kept open: the test
+    writes more with Child.send). new_group: Windows CREATE_NEW_PROCESS_GROUP, for Child.interrupt."""
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     if stdin is None:
         source = subprocess.DEVNULL
+    elif stdin is PIPE:
+        source = PIPE
     else:
         feed = log.with_name(log.name + ".stdin")
         feed.write_bytes(stdin.encode("utf-8"))
         source = open(feed, "rb")
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if new_group and os.name == "nt" else {}
     try:
         with open(log, "wb") as out:
             proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd or ROOT), env=child_env(home, **(env or {})),
-                                    stdin=source, stdout=out, stderr=subprocess.STDOUT)
+                                    stdin=source, stdout=out, stderr=subprocess.STDOUT, **kw)
     finally:
-        if stdin is not None:
+        if isinstance(stdin, str):
             source.close()
     return Child(proc, log)
 
@@ -114,7 +139,8 @@ def start_python(code: str, *args, home, log, cwd=None, env=None, stdin=None) ->
     return start([sys.executable, script, *args], home, log, cwd=cwd, env=env, stdin=stdin)
 
 
-def start_cli(args, *, home, log, cwd, fake=None, unattended=True, config=None, env=None, stdin=None) -> Child:
+def start_cli(args, *, home, log, cwd, fake=None, unattended=True, config=None, env=None, stdin=None,
+              new_group=False) -> Child:
     """`python -m m365_cli args...` in cwd (the project folder). fake: a fake-backend script (fake_backend()), so no
     browser is used; unattended: M365_CLI_UNATTENDED=1 (nobody is asked anything); config: a dict written next to
     the log and given as --config (else the config.json next to the program applies, as for a user)."""
@@ -129,7 +155,8 @@ def start_cli(args, *, home, log, cwd, fake=None, unattended=True, config=None, 
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         args += ["--config", str(cfg)]
-    return start([sys.executable, "-m", "m365_cli", *args], home, log, cwd=cwd, env=extra, stdin=stdin)
+    return start([sys.executable, "-m", "m365_cli", *args], home, log, cwd=cwd, env=extra, stdin=stdin,
+                 new_group=new_group)
 
 
 def dead_pid() -> int:
@@ -139,11 +166,15 @@ def dead_pid() -> int:
     return proc.pid
 
 
-def fake_backend(path, replies) -> Path:
-    """Write a script for M365_CLI_FAKE_BACKEND: replies are texts or {"sleep": secs, "text": "..."}."""
+def fake_backend(path, replies, **options) -> Path:
+    """Write a script for M365_CLI_FAKE_BACKEND: replies are texts or {"sleep": secs, "wait_for": file, "text": "..."};
+    options: start_sleep (secs), trace_dir (marks "start", "send-1", ... as they begin); see backends/fake.py."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"replies": list(replies)}, ensure_ascii=False), encoding="utf-8")
+    data = {"replies": [dict(r, **{k: str(v) for k, v in r.items() if isinstance(v, Path)}) if isinstance(r, dict)
+                        else r for r in replies]}
+    data.update({k: str(v) if isinstance(v, Path) else v for k, v in options.items()})
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return path
 
 

@@ -16,7 +16,8 @@ from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
-from .session import BROKEN, CLOSED, MemoryChanged, SessionBusy, SessionInfo, SessionStore, claim, owned_elsewhere
+from .session import (ACTIVE, BROKEN, CLOSED, MemoryChanged, SessionBusy, SessionInfo, SessionStore, claim,
+                      owned_elsewhere)
 from .skills import SkillLibrary, default_dirs
 from .tasks import TaskList
 from .tools import Workspace
@@ -29,6 +30,8 @@ RESUME_CHARS = 300
 SOURCE_ONLY = ("daemon", "job", "eval")   # they start `python -m m365_cli ...`: impossible from m365-cli.exe
 FORGET_ASK_OVER = 3        # /forget asks first when more lines than this match
 STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt", "broken": "(hỏng)"}
+START_CANCELLED = "Đã hủy khi đang khởi động."
+EXIT_REFUSED, EXIT_CANCELLED = 2, 130      # refused before starting (profile busy, bad folder, bad M365_HOME); Ctrl+C
 
 HELP = """\
 Lệnh trong phiên:
@@ -193,6 +196,64 @@ def format_stats(stats) -> str:
     return "\n".join(rows)
 
 
+class BreakAsCtrlC:
+    """Windows: while the program starts, Ctrl+Break (SIGBREAK, which otherwise ends the process on the spot) cancels
+    like Ctrl+C. Does nothing elsewhere, or outside the main thread."""
+
+    def __enter__(self):
+        self.sig, self.old = getattr(signal, "SIGBREAK", None), None
+        if self.sig is not None:
+            try:
+                self.old = signal.signal(self.sig, self._interrupt)
+            except (ValueError, OSError):
+                self.sig = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.sig is not None:
+            try:
+                signal.signal(self.sig, self.old if self.old is not None else signal.SIG_DFL)
+            except (ValueError, OSError, TypeError):
+                pass
+        return False
+
+    @staticmethod
+    def _interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+
+class ResumeRefused(Exception):
+    """The session asked for with --resume is open in another window, and is not taken over (message inside)."""
+
+
+def user_dir_problem(folder: Path) -> str:
+    """Why `folder` cannot be the project: it is the user dir of m365-cli or lies inside it ("" when it can)."""
+    if not paths.inside_user_dir(folder):
+        return ""
+    return (f"Không làm việc trong thư mục người dùng của m365-cli ({paths.user_dir()}): đó là nơi tool giữ cấu hình, "
+            f"hồ sơ Edge và kho dự án; {folder} không phải một dự án.")
+
+
+def backend_profile(cfg: dict, root: Path) -> Path:
+    """The Edge profile the backend will open for this folder: the project store's config.json may name another one.
+    Read only: nothing is written before the instance lock is held."""
+    store = SessionStore(paths.project_store(root), root)
+    return paths.profile_dir(merge_project_config(cfg, store.load_project_config(), root))
+
+
+def take_profile(profile: Path, cwd):
+    """Hold the Edge profile for this process: (the InstanceLock, or None when its file cannot be made — then a
+    warning and no check), else (None, holder) when another m365-cli has it."""
+    try:
+        lock = paths.InstanceLock(profile)
+        holder = lock.acquire(cwd=cwd)
+    except OSError as ex:
+        print(c(f"Cảnh báo: không tạo được file khóa {profile}.m365.lock ({ex}); không kiểm tra được m365-cli khác có "
+                "đang dùng cùng Edge profile hay không.", "33"))
+        return None, None
+    return (lock, None) if holder is None else (None, holder)
+
+
 class StopOnCtrlC:
     """While Copilot is busy, Ctrl+C asks the backend to stop (a 2nd Ctrl+C within 2s aborts)."""
 
@@ -278,6 +339,7 @@ class SessionRepl:
         self.start_dir = Path.cwd().resolve()        # unattended: /cd never leaves this folder
         self.store = self.info = self.agent = self.ws = None
         self.backend = self.ui = self.guard = None
+        self.running = False                         # past the start: the prompt (or -p request) has its turn
         self.last_ctrl_c = 0.0
         self.seen_handoff = ""
         self.skills = SkillLibrary([])
@@ -419,6 +481,20 @@ class SessionRepl:
         self.sync_info()
         self.show_store_messages()
 
+    def abandon(self) -> None:
+        """Ctrl+C before the first prompt (or while closing): no session this run opened may stay active. It is
+        closed as it is (no handoff, nothing asked of the backend): the open one, and any other this process holds
+        (claimed a moment before the Ctrl+C came)."""
+        if self.store is None:
+            return
+        mine = [self.info] if self.info is not None else []
+        mine += [i for i in self.store.list_sessions(10 ** 9)
+                 if i.status == ACTIVE and i.pid == os.getpid() and all(i.id != m.id for m in mine)]
+        for info in mine:
+            if info.status == ACTIVE and info.pid in (0, os.getpid()):
+                info.status, info.pid, info.pid_start = CLOSED, 0, 0
+                self.store.save(info)
+
     # ------------------------------------------------------------ running requests
     def run(self, text: str, wrap=None) -> bool:
         """`wrap` (optional) turns the @-expanded text into the message actually sent (skill invocation).
@@ -528,6 +604,9 @@ class SessionRepl:
         infos = self.store.list_sessions(10, include_broken=True)
         arg = arg.strip()
         if not arg:
+            if not [i for i in infos if i.id != self.info.id]:       # nothing to choose: never ask (and swallow a line)
+                print(f"Chưa có phiên nào khác để tiếp tục (đang ở phiên {self.info.id}).")
+                return
             infos = self.cmd_sessions()
             if not infos:
                 return
@@ -577,8 +656,15 @@ class SessionRepl:
             print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1): /cd chỉ được vào thư mục bên trong {self.start_dir}; "
                     f"bỏ qua '{arg}'.", "33"))
             return
+        if target.exists() and not target.is_dir():
+            print(c(f"'{arg}' là một file, không phải thư mục; vẫn ở {self.ws.root}.", "33"))
+            return
         if not target.is_dir():
             print(c(f"Không có thư mục '{arg}'.", "33"))
+            return
+        problem = user_dir_problem(target)
+        if problem:
+            print(c(f"{problem} Vẫn ở {self.ws.root}.", "33"))
             return
         self.close_session()
         self.open_project(str(target))
@@ -742,7 +828,7 @@ class SessionRepl:
                 if target is None:
                     raise ValueError(f"Không có phiên '{self.args.resume}' (gõ /sessions trong chương trình để xem).")
             if self.live_elsewhere(target) and not self.may_take_over(target):
-                raise ValueError(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}).")
+                raise ValueError(f"Phiên {target.id} đang mở ở cửa sổ khác (pid {target.pid}).")
             return target
         if self.args.new or self.args.prompt:
             return None
@@ -777,7 +863,33 @@ class SessionRepl:
             if text and not self.handle(text):
                 break
 
-    def start(self) -> int:
+    def resume_at_start(self, info: SessionInfo) -> bool:
+        """Continue `info` now that the browser is open; False: open a new session instead. Another window may have
+        claimed it since choose_start looked (a lost race): the same rule as that check. A session asked for with
+        --resume is taken over only with the user's yes, never under M365_CLI_UNATTENDED=1 (ResumeRefused: the
+        start ends with exit 1, nothing made); a crashed session that was only offered is left to that window."""
+        for attempt in (1, 2):
+            try:
+                self.resume(info)
+                return True
+            except (SessionBusy, paths.StoreBusy) as ex:
+                if not self.args.resume:
+                    print(c(f"{ex} Mở phiên mới.", "33"))
+                    return False
+                if attempt == 2 or isinstance(ex, paths.StoreBusy):
+                    raise ResumeRefused(str(ex))
+                try:
+                    now = self.store.load(info.id)
+                except (OSError, ValueError, TypeError):
+                    raise ResumeRefused(str(ex))
+                if self.live_elsewhere(now) and not self.may_take_over(now):
+                    raise ResumeRefused(f"Phiên {now.id} đang mở ở cửa sổ khác (pid {now.pid}).")
+                info = now
+        return False
+
+    def start_up(self):
+        """Everything before the first prompt: the project, the backend, the session. None when ready, else the exit
+        code. Ctrl+C here raises KeyboardInterrupt (run_session ends the start cleanly)."""
         crashed = self.open_project(self.root)
         backend = self.backend = make_backend(self.cfg, self.args)      # after the project config: it may set the model
         self.ui = make_ui(lambda: backend.current_model, self.args.yes, unattended(), lambda: self.ws.root)
@@ -794,23 +906,30 @@ class SessionRepl:
         try:
             self.ui.status("Đang mở Copilot…")
             backend.start()
-            if resume_info is not None:
-                try:
-                    self.resume(resume_info)
-                except (SessionBusy, paths.StoreBusy) as ex:     # another window took it meanwhile
-                    print(c(f"{ex} Mở phiên mới.", "33"))
-                    resume_info = None
+            if resume_info is not None and not self.resume_at_start(resume_info):
+                resume_info = None
             if resume_info is None:
                 self.agent.new_chat()
                 self.start_new_session()
         except BackendError as ex:
             print(c(f"Lỗi: {ex}", "31"))
             return 1
+        except ResumeRefused as ex:       # the session asked for is open in another window (see resume_at_start)
+            print(c(str(ex), "31"))
+            return 1
         self.ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
         if getattr(backend, "model_warning", None):
             print(c(f"Cảnh báo: {backend.model_warning}.", "33"))
         self.banner(previous)
-        self.guard = StopOnCtrlC(backend)
+        return None
+
+    def start(self) -> int:
+        with BreakAsCtrlC():
+            rc = self.start_up()
+        if rc is not None:
+            return rc
+        self.running = True
+        self.guard = StopOnCtrlC(self.backend)
         ok = True
         try:
             if self.args.prompt:
@@ -837,22 +956,46 @@ def list_projects_command() -> int:
 
 
 def run_session(args, cfg: dict) -> int:
-    """The default command: an interactive (or -p one-shot) session in a folder with its store in ~/.m365/projects/."""
-    root = pick_workspace(args)
-    if not Path(root).is_dir():
-        print(c(f"Không có thư mục dự án '{args.cwd}'.", "31"))
-        return 1
-    start = Path.cwd().resolve()
-    if unattended() and not within(Path(root).resolve(), start):
-        print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1) chỉ làm việc bên trong thư mục khởi động {start}; "
-                f"không mở '{root}' (-C {args.cwd}).", "31"))
-        return 1
-    repl = SessionRepl(args, cfg, root)
+    """The default command: an interactive (or -p one-shot) session in a folder with its store in ~/.m365/projects/.
+    The Edge profile is held (paths.InstanceLock) before the project store is opened and until the end: another
+    m365-cli on it means a refusal (exit 2) with nothing written. Ctrl+C before the first prompt: one line, no
+    session left active, the profile let go, exit 130."""
+    repl = lock = None
     try:
+        root = pick_workspace(args)
+        if not Path(root).is_dir():
+            tail = ": đó là một file, không phải thư mục" if Path(root).exists() else ""
+            print(c(f"Không có thư mục dự án '{args.cwd}'{tail}.", "31"))
+            return 1
+        problem = user_dir_problem(Path(root))
+        if problem:
+            print(c(f"{problem} Hãy chạy m365-cli trong thư mục dự án của bạn (hoặc dùng -C <thư mục dự án>).", "31"))
+            return EXIT_REFUSED
+        start = Path.cwd().resolve()
+        if unattended() and not within(Path(root).resolve(), start):
+            print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1) chỉ làm việc bên trong thư mục khởi động {start}; "
+                    f"không mở '{root}' (-C {args.cwd}).", "31"))
+            return 1
+        lock, holder = take_profile(backend_profile(cfg, Path(root)), root)
+        if holder is not None:
+            print(c(paths.instance_busy_message(holder), "31"))
+            return EXIT_REFUSED
+        repl = SessionRepl(args, cfg, root)
         return repl.start()
+    except KeyboardInterrupt:          # the prompt handles its own Ctrl+C; this one came while starting (or closing)
+        if repl is None or not repl.running:
+            print(c("\n" + START_CANCELLED, "33"))
+        if repl is not None:
+            repl.abandon()
+        return EXIT_CANCELLED
     finally:
-        if repl.backend is not None:
-            repl.backend.close()
+        if repl is not None and repl.backend is not None:
+            try:
+                repl.backend.close()
+            except (Exception, KeyboardInterrupt):    # ending anyway: a browser that will not close is no traceback
+                pass
+        if lock is not None:
+            lock.release()
 
 
 def build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -897,12 +1040,28 @@ def main(argv=None) -> int:
         from .evals import main as eval_main
         return eval_main(argv[1:])
     args = build_parser().parse_args(argv)
+    try:
+        paths.user_dir()                 # M365_HOME naming a file, no permission: say so before anything else
+    except paths.UserDirError as ex:
+        print(c(str(ex), "31"))
+        return EXIT_REFUSED
 
     cfg = load_config(Path(args.config) if args.config else paths.config_path())
     if args.command == "projects":
         return list_projects_command()
     if args.command == "login":
-        args.headless = False
+        return login_command(args, cfg)
+    return run_session(args, cfg)
+
+
+def login_command(args, cfg: dict) -> int:
+    """`m365-cli login`: the browser with the Edge profile, held like a session holds it (one m365-cli per profile)."""
+    args.headless = False
+    lock, holder = take_profile(paths.profile_dir(cfg), Path.cwd())
+    if holder is not None:
+        print(c(paths.instance_busy_message(holder), "31"))
+        return EXIT_REFUSED
+    try:
         backend = make_backend(cfg, args)
         try:
             backend.login()
@@ -912,7 +1071,12 @@ def main(argv=None) -> int:
         finally:
             backend.close()
         return 0
-    return run_session(args, cfg)
+    except KeyboardInterrupt:
+        print(c("\nĐã hủy đăng nhập.", "33"))
+        return EXIT_CANCELLED
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == "__main__":

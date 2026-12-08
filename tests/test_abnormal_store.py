@@ -367,19 +367,21 @@ class ConcurrentTest(KillCase):
             self.finish(kids)
 
     def test_A07b_two_cli_windows_resume_the_same_crashed_session(self):
-        """Hai cửa sổ m365-cli cùng lúc chạy --resume cho một phiên bị ngắt: chỉ một cửa sổ tiếp tục phiên đó, cửa
-        sổ kia báo phiên đang mở ở cửa sổ khác (kèm pid) và không ghi vào phiên; không có traceback; sau đó phiên
-        vẫn tiếp tục được bình thường."""
+        """Hai cửa sổ m365-cli (mỗi cửa sổ một Edge profile) cùng lúc chạy --resume cho một phiên bị ngắt, chế độ tự
+        động: chỉ một cửa sổ tiếp tục phiên đó, cửa sổ kia báo phiên đang mở ở cửa sổ khác (kèm pid), thoát mã 1, không
+        ghi vào phiên và không tạo phiên mới; không có traceback; sau đó phiên vẫn tiếp tục được bình thường."""
         store = SessionStore(paths.project_store(self.work, home=self.home), self.work)
         old = store.new_session("phiên bị ngắt")
         old.status, old.pid = session.CRASHED, H.dead_pid()
         store.save(old)
         fake = H.fake_backend(self.tmp / "fake.json", [{"sleep": 3, "text": "đã làm tiếp"}])
-        cfg = self.tmp / "config.json"
-        cfg.write_text("{}", encoding="utf-8")
+        cfgs = []
+        for i in range(2):              # one Edge profile each: two windows on one profile are refused before this
+            cfgs.append(self.tmp / f"config{i}.json")
+            cfgs[-1].write_text(json.dumps({"profile_dir": str(self.tmp / f"profile{i}")}), encoding="utf-8")
         env = {"M365_CLI_FAKE_BACKEND": fake, "M365_CLI_UNATTENDED": "1"}
         barrier = self.barrier(2)
-        kids = [self.python(CLI_AT_ONCE, barrier.folder, f"w{i}", "--config", cfg, "--resume", old.id, "-p",
+        kids = [self.python(CLI_AT_ONCE, barrier.folder, f"w{i}", "--config", cfgs[i], "--resume", old.id, "-p",
                             "làm tiếp phần còn lại", cwd=self.work, env=env) for i in range(2)]
         barrier.release(kids)
         codes = [k.wait() for k in kids]
@@ -390,11 +392,13 @@ class ConcurrentTest(KillCase):
         self.assertEqual(len(losers), 1, outs)
         winner, loser = kids[1 - losers[0]], losers[0]
         self.assertEqual(codes[1 - loser], 0, outs[1 - loser])
-        self.assertIn(f"Phiên {old.id} đang mở ở", outs[loser])
+        self.assertEqual(codes[loser], 1, outs[loser])
+        self.assertIn(f"Phiên {old.id} đang mở ở cửa sổ khác", outs[loser])
         self.assertIn(f"(pid {winner.pid})", outs[loser])
         transcript = (old.dir / "transcript.md").read_text(encoding="utf-8")
         self.assertEqual(transcript.count("làm tiếp phần còn lại"), 1)
         self.assertEqual(store.load(old.id).status, "closed")
+        self.assertEqual([i.id for i in store.list_sessions(10)], [old.id])              # the loser made none
         again = self.cli("--resume", old.id, "-p", "câu cuối", fake=H.fake_backend(self.tmp / "fast.json", ["xong"]),
                          config={})
         self.assertEqual(again.wait(), 0, again.output())
@@ -716,25 +720,51 @@ class ReplRaceTest(ReplBase):
         new = [i for i in self.sessions() if i.id != old.id]
         self.assertEqual([(i.status, i.requests) for i in new], [("closed", 1)])
 
-    def test_resume_flag_losing_the_race_opens_a_new_session(self):
-        """--resume: trong lúc trình duyệt đang mở, cửa sổ khác đã nhận phiên đó: báo rõ, dùng phiên mới (không hỏi
-        lại)."""
+    def check_refused(self, rc, be, old):
+        """The start ended (exit 1) as the check before the browser would have: the message, nothing sent or made."""
+        self.assertEqual(rc, 1, self.out)
+        self.assertIn(f"Phiên {old.id} đang mở ở cửa sổ khác (pid {OTHER}).", self.out)
+        self.assertEqual((be.opened, be.sent), ([], []))
+        got = self.store().load(old.id)
+        self.assertEqual((got.status, got.pid), ("active", OTHER))         # the other window's session: untouched
+        self.assertFalse((old.dir / "transcript.md").exists())
+        self.assertEqual([i.id for i in self.sessions()], [old.id])        # no new session
+        self.assertTrue(be.closed)
+
+    def test_resume_flag_losing_the_race_asks_like_the_check(self):
+        """--resume: trong lúc trình duyệt đang mở, cửa sổ khác đã nhận phiên đó: hỏi như khi kiểm tra trước (Vẫn tiếp
+        tục? mặc định Không) — Không: báo rõ, thoát mã 1, không tạo phiên mới."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
         with mock.patch.object(session, "_probe", probe_with(111)):
-            rc, _ = self.run_cli(["câu hỏi"], be, ["--resume", old.id])
-        self.check_new_session_used(rc, be, old)
-        self.assertFalse([p for p in self.prompts if "Vẫn tiếp tục" in p])
+            rc, _ = self.run_cli(["", "câu hỏi"], be, ["--resume", old.id])
+        self.assertEqual(self.prompts[0], f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {OTHER}). Vẫn tiếp tục? (c/K) ")
+        self.check_refused(rc, be, old)
+
+    def test_resume_flag_losing_the_race_taken_over_on_yes(self):
+        """--resume, thua cuộc tranh phiên, người dùng trả lời 'c': chiếm phiên đó (đúng cửa sổ vừa nhận) và tiếp tục."""
+        old = self.crashed()
+        be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
+        with mock.patch.object(session, "_probe", probe_with(111)):
+            rc, _ = self.run_cli(["c", "câu hỏi"], be, ["--resume", old.id])
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("Vẫn tiếp tục? (c/K)", self.prompts[0])
+        self.assertEqual(be.opened, [URL])
+        self.assertIn("câu hỏi", be.sent[-1])
+        got = self.store().load(old.id)
+        self.assertEqual((got.status, got.requests), ("closed", 1))
+        self.assertEqual([i.id for i in self.sessions()], [old.id])
 
     def test_resume_flag_losing_the_race_unattended(self):
-        """Chế độ tự động: thua cuộc tranh phiên thì báo và chạy yêu cầu trong phiên mới, không dừng, không
-        traceback."""
+        """Chế độ tự động: thua cuộc tranh phiên (--resume) thì làm như khi kiểm tra trước: báo phiên đang mở ở cửa sổ
+        khác (kèm pid), thoát mã 1, không tạo phiên mới, không gửi gì, không traceback."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
         with mock.patch.object(session, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
                 mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
             rc, _ = self.run_cli([], be, ["--resume", old.id, "-p", "câu hỏi"])
-        self.check_new_session_used(rc, be, old)
+        self.check_refused(rc, be, old)
+        self.assertFalse([p for p in self.prompts if "Vẫn tiếp tục" in p])
 
     def test_crashed_session_taken_meanwhile_at_start(self):
         """Hỏi 'Tiếp tục phiên đó?' → có; nhưng cửa sổ khác đã nhận phiên trong lúc đó: báo rõ, mở phiên mới."""

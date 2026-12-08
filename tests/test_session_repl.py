@@ -470,9 +470,13 @@ class PathsTest(unittest.TestCase):
     def test_profile_dir_compat(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as u, \
                 mock.patch.object(paths, "app_dir", lambda: Path(a)), mock.patch.object(paths, "user_dir", lambda: Path(u)):
-            self.assertEqual(paths.profile_dir({}), Path(u) / "edge-profile")      # nothing next to the program
-            (Path(a) / ".edge-profile").mkdir()
-            self.assertEqual(paths.profile_dir({}), Path(a) / ".edge-profile")      # existing one wins
+            with mock.patch.dict(os.environ):
+                os.environ.pop("M365_HOME", None)                                   # the default user dir (~/.m365)
+                self.assertEqual(paths.profile_dir({}), Path(u) / "edge-profile")  # nothing next to the program
+                (Path(a) / ".edge-profile").mkdir()
+                self.assertEqual(paths.profile_dir({}), Path(a) / ".edge-profile")  # existing one wins
+            with mock.patch.dict(os.environ, {"M365_HOME": u}):                     # a relocated store (a test, a job)
+                self.assertEqual(paths.profile_dir({}), Path(u) / "edge-profile")  # keeps its own profile
             self.assertEqual(paths.profile_dir({"profile_dir": "X:/p"}), Path("X:/p"))   # explicit config wins
 
     def test_config_path_prefers_the_one_next_to_the_program(self):
