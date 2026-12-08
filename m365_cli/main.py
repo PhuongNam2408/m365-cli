@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import paths
+from . import bugreport, log, paths
 from .agent import EARLIER_HEAD, HANDOFF_HEADER, TRANSCRIPT_HEAD, Agent, strip_handoff_header
 from .backends.base import BackendError
 from .confirm import c
@@ -50,6 +50,7 @@ Lệnh trong phiên:
   /project       in đường dẫn kho dự án (~/.m365/projects/...) của dự án hiện tại
   /cd <thư mục>  chuyển sang dự án khác (đóng phiên này, mở phiên của thư mục mới)
   /yes           tự đồng ý mọi thay đổi file và lệnh từ giờ (cẩn thận!)
+  /bug [--chat]  gom log và thông tin máy vào một file zip để báo lỗi (--chat: kèm cả nội dung trò chuyện)
   /help          trợ giúp
   /exit          thoát (ghi bản bàn giao, đóng phiên)
 Nhập liệu:
@@ -142,6 +143,7 @@ class UnattendedTerminalUI(TerminalUI):
         print(c(f"{'✓' if ok else '✗'} {title}: {(detail.splitlines() or [''])[0][:200]}", "2" if ok else "31"),
               file=self.out)
         if not ok:
+            log.get("tool").warning(f"chế độ tự động từ chối ({kind}): {why}")
             print(c(why, "31"), file=self.out)
         return ok, why
 
@@ -174,7 +176,7 @@ def attach_docs(agent, root: str) -> bool:
         print(c(f"Đang lập chỉ mục tài liệu: {root}", "2"))
         st = agent.attach_docs(root, cache_dir=str(paths.user_dir() / ".m365-cli-cache"), progress=progress)
     except (DocError, OSError) as ex:
-        print(c(f"\nLỗi tài liệu: {ex}", "31"))
+        print(c("\n" + log.error_line("agent", f"Lỗi tài liệu: {ex}", ex), "31"))
         return False
     print(f"\r{' ' * 78}\r" + f"Đã đính kèm '{st.name}': {st.files} file, {st.chunks} chunk, "
           f"{len(st.skipped)} file bỏ qua, {st.secs:.1f}s")
@@ -248,10 +250,16 @@ def take_profile(profile: Path, cwd):
         lock = paths.InstanceLock(profile)
         holder = lock.acquire(cwd=cwd)
     except OSError as ex:
+        log.get("session").warning(f"không tạo được file khóa {profile}.m365.lock: {ex}")
         print(c(f"Cảnh báo: không tạo được file khóa {profile}.m365.lock ({ex}); không kiểm tra được m365-cli khác có "
                 "đang dùng cùng Edge profile hay không.", "33"))
         return None, None
-    return (lock, None) if holder is None else (None, holder)
+    if holder is not None:
+        log.get("session").warning(f"từ chối: Edge profile {profile} đang được m365-cli khác dùng "
+                                   f"(pid {holder.get('pid')}, thư mục {holder.get('cwd')}, từ {holder.get('since')})")
+        return None, holder
+    log.get("session").info(f"giữ Edge profile {profile}")
+    return lock, None
 
 
 class StopOnCtrlC:
@@ -361,6 +369,7 @@ class SessionRepl:
         self.show_store_messages()
         self.cfg = merge_project_config(self.base_cfg, self.store.load_project_config(), root_path)
         if self.store.config_warning:
+            log.get("store").warning(self.store.config_warning)
             print(c(self.store.config_warning, "33"))
         self.ws = Workspace(str(root_path), shell=self.args.shell or self.cfg.get("shell", "auto"),
                             max_output=self.cfg.get("max_tool_output_chars", 12000),
@@ -394,18 +403,10 @@ class SessionRepl:
             if text:
                 print(c("Cảnh báo: " + text, "33"))
 
-    def safe(self, fn, *args):
-        """Session logging must never end the chat: an OSError is reported once (shared with the agent)."""
-        try:
-            return fn(*args)
-        except OSError as ex:
-            self.agent.warn_log_failure(ex)
-            return None
-
     def sync_info(self) -> None:
         self.info.chat_url = self.backend.chat_url
         self.info.model = self.backend.current_model or self.info.model
-        self.safe(self.store.touch, self.info)
+        self.store.touch(self.info)
 
     def live_elsewhere(self, info: SessionInfo) -> bool:
         return owned_elsewhere(info)
@@ -415,13 +416,17 @@ class SessionRepl:
         Default No; under M365_CLI_UNATTENDED=1 nobody can answer, so never."""
         if unattended():
             return False
-        return ask_yes(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
+        yes = ask_yes(f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {info.pid}). Vẫn tiếp tục? (c/K) ")
+        log.get("session").info(f"tiếp quản phiên {info.id} đang mở ở pid {info.pid}: {'có' if yes else 'không'}")
+        return yes
 
     def start_new_session(self) -> None:
         self.info = self.store.new_session()
         claim(self.info)
         self.info.model = self.backend.current_model or ""
         self.store.save(self.info)
+        log.set_session(self.info.id)
+        log.get("session").info(f"phiên mới {self.info.id} trong kho {self.store.memory_dir}")
         self.seen_handoff = self.agent.handoff
         self.agent.earlier = ""
 
@@ -450,6 +455,9 @@ class SessionRepl:
                 reopened = False
         self.agent.stats = []
         self.agent.earlier = self.handoff_for(info)      # what came before this run (exit and automatic handoffs)
+        log.set_session(info.id)
+        log.get("session").info(f"tiếp tục phiên {info.id}: " + ("mở lại chat cũ" if reopened else
+                                f"chat mới, tin đầu mang bản tóm tắt {len(self.agent.earlier)} ký tự"))
         if reopened:
             self.agent.resume_chat()       # Copilot has the context; the handoff is not sent again
             self.ui.status("Đã mở lại cuộc chat Copilot của phiên này; ngữ cảnh còn nguyên.")
@@ -476,8 +484,9 @@ class SessionRepl:
         """Handoff (no Copilot call) and status closed."""
         text = self.exit_handoff()
         if text:
-            self.safe(self.store.write_handoff, self.info, text)
+            self.store.write_handoff(self.info, text)
         self.info.status, self.info.pid, self.info.pid_start = CLOSED, 0, 0
+        log.get("session").info(f"đóng phiên {self.info.id}: {self.info.requests} yêu cầu, bàn giao {len(text)} ký tự")
         self.sync_info()
         self.show_store_messages()
 
@@ -490,6 +499,7 @@ class SessionRepl:
         mine = [self.info] if self.info is not None else []
         mine += [i for i in self.store.list_sessions(10 ** 9)
                  if i.status == ACTIVE and i.pid == os.getpid() and all(i.id != m.id for m in mine)]
+        log.get("session").info("hủy khi đang khởi động (Ctrl+C): đóng các phiên lần chạy này đã mở")
         for info in mine:
             if info.status == ACTIVE and info.pid in (0, os.getpid()):
                 info.status, info.pid, info.pid_start = CLOSED, 0, 0
@@ -515,11 +525,16 @@ class SessionRepl:
             return s.finished
         except KeyboardInterrupt:
             self.ui.clear_status()
+            log.get("agent").info("yêu cầu bị dừng (Ctrl+C)")
             print(c("\n(Đã dừng. Copilot có thể còn dở dang — gõ tiếp để nói nó làm gì.)", "33"))
             return False
         except BackendError as ex:
             self.ui.clear_status()
-            print(c(f"Lỗi Copilot: {ex}", "31"))
+            print(c(log.error_line("backend", f"Lỗi Copilot: {ex}", ex), "31"))
+            return False
+        except Exception as ex:         # noqa: BLE001 - a bug: this request ends, the session goes on (log has it)
+            self.ui.clear_status()
+            print(c(log.unexpected(ex), "31"))
             return False
         finally:
             self.guard.busy = False
@@ -527,13 +542,13 @@ class SessionRepl:
 
     def log_exchange(self, text: str, answer: str, stat) -> None:
         info = self.info
-        self.safe(self.store.append_exchange, info, text, answer, len(stat.turns), stat.total_secs, stat.tool_names)
+        self.store.append_exchange(info, text, answer, len(stat.turns), stat.total_secs, stat.tool_names)
         info.requests += 1
         if not info.title:
             info.title = " ".join(text.split())[:60]
         if self.agent.handoff != self.seen_handoff:      # the chat was compacted on the way (long chat, model switch)
             self.seen_handoff = self.agent.handoff
-            self.safe(self.store.write_handoff, info, self.agent.handoff)
+            self.store.write_handoff(info, self.agent.handoff)
         self.sync_info()
 
     # ------------------------------------------------------------ banner
@@ -585,7 +600,7 @@ class SessionRepl:
         try:
             body = self.skills.read(skill.name, max_chars=SKILL_BODY_CHARS)
         except (ValueError, OSError) as ex:
-            print(c(f"Không đọc được skill {skill.name}: {ex}", "31"))
+            print(c(log.error_line("tool", f"Không đọc được skill {skill.name}: {ex}", ex), "31"))
             return
         self.run(text, (args, lambda asked: f"Dùng skill {skill.name} cho yêu cầu sau:\n{asked}\n\n"
                                             f"--- SKILL {skill.name} ---\n{body}"))
@@ -641,7 +656,7 @@ class SessionRepl:
                 print(c(f"{ex} Vẫn ở phiên hiện tại ({self.info.id}).", "33"))
                 return
             except BackendError as ex:
-                print(c(f"Lỗi: {ex}", "31"))
+                print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
                 return
             print(f"Đã tiếp tục phiên {target.id}: {target.title or '(chưa có yêu cầu)'}")
 
@@ -667,6 +682,7 @@ class SessionRepl:
             print(c(f"{problem} Vẫn ở {self.ws.root}.", "33"))
             return
         self.close_session()
+        log.get("session").info(f"/cd: chuyển sang {target}")
         self.open_project(str(target))
         self.agent = self.make_agent()
         print(c(f"Chuyển sang {self.ws.root} · shell {self.ws.shell}", "1;35"))
@@ -674,7 +690,7 @@ class SessionRepl:
         try:
             self.agent.new_chat()
         except BackendError as ex:
-            print(c(f"Lỗi: {ex}", "31"))
+            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
         previous = next(iter(self.store.list_sessions(1)), None)
         self.start_new_session()
         self.banner(previous)
@@ -725,7 +741,7 @@ class SessionRepl:
             print(c(f"{ex} Chưa xóa dòng nào; gõ lại /forget để xem các dòng hiện có.", "33"))
             return
         except OSError as ex:
-            print(c(f"Không xóa được ({ex}). MEMORY.md không bị đổi.", "31"))
+            print(c(log.error_line("store", f"Không xóa được ({ex}). MEMORY.md không bị đổi.", ex), "31"))
             return
         print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.last_backup or self.store.memory_dir / 'MEMORY.md.bak'}.")
         self.show_store_messages()
@@ -739,12 +755,13 @@ class SessionRepl:
             summary = self.agent.compact()
             self.ui.clear_status()
             print(f"Đã chuyển sang chat mới. Bản tóm tắt ({len(summary)} ký tự):\n{summary}")
+            log.get("session").info(f"/compact: bản tóm tắt {len(summary)} ký tự, chat mới")
             self.seen_handoff = self.agent.handoff
-            self.safe(self.store.write_handoff, self.info, summary)
+            self.store.write_handoff(self.info, summary)
             self.sync_info()
         except BackendError as ex:
             self.ui.clear_status()
-            print(c(f"Lỗi Copilot: {ex}", "31"))
+            print(c(log.error_line("backend", f"Lỗi Copilot: {ex}", ex), "31"))
 
     def handle(self, text: str) -> bool:
         """One line of input. Returns False to leave the session."""
@@ -767,7 +784,7 @@ class SessionRepl:
                 try:
                     print(f"Đã chọn: {self.backend.set_model(arg.strip())}")
                 except BackendError as ex:
-                    print(c(str(ex), "31"))
+                    print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
         elif cmd == "/docs":
             sub, _, rest = arg.strip().partition(" ")
             if not sub:
@@ -797,6 +814,8 @@ class SessionRepl:
             self.cmd_tasks()
         elif cmd == "/plan":
             self.cmd_plan()
+        elif cmd == "/bug":
+            print(bugreport.repl_command(arg, paths.user_dir(), self.store.memory_dir, self.cfg, self.info.id))
         elif cmd == "/project":
             print(f"Dự án: {self.ws.root}\nKho dự án: {self.store.memory_dir}")
         elif cmd.startswith("/") and self.skills.get(cmd[1:]) is not None:
@@ -844,7 +863,9 @@ class SessionRepl:
                              "Tiếp tục phiên đó? [Y/n] ").strip().lower()
         except EOFError:
             ans = "n"
-        return None if ans in ("n", "no", "k", "không") else left
+        no = ans in ("n", "no", "k", "không")
+        log.get("session").info(f"phiên bị ngắt {left.id}: hỏi tiếp tục → {'không' if no else 'có'}")
+        return None if no else left
 
     def run_loop(self) -> None:
         print(c("Gõ /help để xem lệnh.", "2"))
@@ -860,8 +881,11 @@ class SessionRepl:
                 self.last_ctrl_c = now
                 print(c("\n(Nhấn Ctrl+C lần nữa trong 2 giây để thoát, hoặc gõ /exit.)", "33"))
                 continue
-            if text and not self.handle(text):
-                break
+            try:
+                if text and not self.handle(text):
+                    break
+            except Exception as ex:     # noqa: BLE001 - a bug in one command: the session goes on (log has it)
+                print(c(log.unexpected(ex), "31"))
 
     def resume_at_start(self, info: SessionInfo) -> bool:
         """Continue `info` now that the browser is open; False: open a new session instead. Another window may have
@@ -896,6 +920,7 @@ class SessionRepl:
         try:
             resume_info = self.choose_start(crashed)
         except ValueError as ex:
+            log.get("session").warning(f"từ chối: {ex}")
             print(c(str(ex), "31"))
             return 1
         self.agent = self.make_agent()
@@ -912,13 +937,15 @@ class SessionRepl:
                 self.agent.new_chat()
                 self.start_new_session()
         except BackendError as ex:
-            print(c(f"Lỗi: {ex}", "31"))
+            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
             return 1
         except ResumeRefused as ex:       # the session asked for is open in another window (see resume_at_start)
+            log.get("session").warning(f"từ chối: {ex}")
             print(c(str(ex), "31"))
             return 1
         self.ui.status(f"Sẵn sàng sau {time.time() - t:.1f}s · model: {backend.current_model or 'mặc định'}")
         if getattr(backend, "model_warning", None):
+            log.get("backend").warning(f"model: {backend.model_warning}")
             print(c(f"Cảnh báo: {backend.model_warning}.", "33"))
         self.banner(previous)
         return None
@@ -963,16 +990,21 @@ def run_session(args, cfg: dict) -> int:
     repl = lock = None
     try:
         root = pick_workspace(args)
+        if Path(root) != Path(args.cwd).resolve():
+            log.get("session").info(f"thư mục dự án đã chọn: {root}")
         if not Path(root).is_dir():
             tail = ": đó là một file, không phải thư mục" if Path(root).exists() else ""
+            log.get("session").warning(f"từ chối: không có thư mục dự án {root}{tail}")
             print(c(f"Không có thư mục dự án '{args.cwd}'{tail}.", "31"))
             return 1
         problem = user_dir_problem(Path(root))
         if problem:
+            log.get("session").warning(f"từ chối: {problem}")
             print(c(f"{problem} Hãy chạy m365-cli trong thư mục dự án của bạn (hoặc dùng -C <thư mục dự án>).", "31"))
             return EXIT_REFUSED
         start = Path.cwd().resolve()
         if unattended() and not within(Path(root).resolve(), start):
+            log.get("session").warning(f"từ chối: chế độ tự động không mở {root} (ngoài {start})")
             print(c(f"Chế độ tự động (M365_CLI_UNATTENDED=1) chỉ làm việc bên trong thư mục khởi động {start}; "
                     f"không mở '{root}' (-C {args.cwd}).", "31"))
             return 1
@@ -990,20 +1022,26 @@ def run_session(args, cfg: dict) -> int:
         return EXIT_CANCELLED
     finally:
         if repl is not None and repl.backend is not None:
-            try:
-                repl.backend.close()
-            except (Exception, KeyboardInterrupt):    # ending anyway: a browser that will not close is no traceback
-                pass
+            close_backend(repl.backend)
         if lock is not None:
             lock.release()
+
+
+def close_backend(backend) -> None:
+    """Close the browser at the end; ending anyway: a browser that will not close is a log line, no traceback."""
+    try:
+        backend.close()
+    except (Exception, KeyboardInterrupt) as ex:  # noqa: BLE001
+        log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {ex}",
+                                   exc_info=(type(ex), ex, ex.__traceback__))
 
 
 def build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
     """The command line of the chat/login/projects commands (also used by the job runner to check session args)."""
     ap = parser_class(prog="m365-cli", description=__doc__)
-    ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval", "projects"],
-                    help="chat (mặc định), login (đăng nhập lần đầu), eval (chạy bộ đánh giá) hoặc "
-                         "projects (liệt kê các dự án đã dùng)")
+    ap.add_argument("command", nargs="?", default="chat", choices=["chat", "login", "eval", "projects", "bugreport"],
+                    help="chat (mặc định), login (đăng nhập lần đầu), eval (chạy bộ đánh giá), "
+                         "projects (liệt kê các dự án đã dùng) hoặc bugreport (gom log + thông tin máy vào file zip)")
     ap.add_argument("-C", "--workspace", "--cwd", dest="cwd", default=".",
                     help="thư mục dự án (repo). Mặc định: thư mục hiện tại")
     ap.add_argument("-p", "--prompt", help="chạy một yêu cầu rồi thoát")
@@ -1017,6 +1055,8 @@ def build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentParse
                     help="thư mục tài liệu để Copilot tra cứu (lặp lại được; thêm vào khóa docs trong config)")
     ap.add_argument("--yes", action="store_true", help="tự đồng ý mọi thay đổi (không khuyến khích)")
     ap.add_argument("--shell", help="powershell | cmd | bash")
+    ap.add_argument("--chat", action="store_true", help="bugreport: kèm cả nội dung trò chuyện của phiên gần nhất")
+    ap.add_argument("--out", metavar="FILE", help="bugreport: ghi file zip vào đây")
     ap.add_argument("--config", default=None, help="file cấu hình (mặc định: config.json cạnh chương trình, "
                                                    "nếu không thì trong thư mục người dùng)")
     return ap
@@ -1041,14 +1081,21 @@ def main(argv=None) -> int:
         return eval_main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
-        paths.user_dir()                 # M365_HOME naming a file, no permission: say so before anything else
+        user = paths.user_dir()          # M365_HOME naming a file, no permission: say so before anything else
     except paths.UserDirError as ex:
         print(c(str(ex), "31"))
         return EXIT_REFUSED
-
-    cfg = load_config(Path(args.config) if args.config else paths.config_path())
+    config = Path(args.config) if args.config else paths.config_path()
     if args.command == "projects":
         return list_projects_command()
+    if args.command == "bugreport":      # never the browser, the profile's lock, or a log file of its own
+        return bugreport.command(args, config)
+    return log.run(user, lambda: start_command(args, load_config(config)))
+
+
+def start_command(args, cfg: dict) -> int:
+    """chat / login under the log (log.run): the start line first."""
+    log.started(cfg, args, None if args.command == "login" else Path(args.cwd).resolve())
     if args.command == "login":
         return login_command(args, cfg)
     return run_session(args, cfg)
@@ -1066,10 +1113,10 @@ def login_command(args, cfg: dict) -> int:
         try:
             backend.login()
         except BackendError as ex:
-            print(c(f"Lỗi: {ex}", "31"))
+            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
             return 1
         finally:
-            backend.close()
+            close_backend(backend)
         return 0
     except KeyboardInterrupt:
         print(c("\nĐã hủy đăng nhập.", "33"))

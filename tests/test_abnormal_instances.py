@@ -446,7 +446,8 @@ class OddStartsTest(InstanceCase):
         self.assertEqual(first.wait(), 0, first.output())
 
         def snapshot():
-            return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+            return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*")     # the diagnostic log of
+                          if p.relative_to(self.home).parts[0] != "logs")                  # each refusal aside
         before = snapshot()
         for args, cwd, unatt in (((), self.home, True), ((), self.store_dir(), True),
                                  (("-C", self.home), self.work, False),

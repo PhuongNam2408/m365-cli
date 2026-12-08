@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import log
 from .paths import StoreBusy, backup_path, file_lock, write_bytes_atomic, write_text_atomic, write_text_lf
 
 SUBDIRS = ("plans", "specs", "skills", "sessions")
@@ -20,6 +21,9 @@ ACTIVE, CLOSED, CRASHED, BROKEN = "active", "closed", "crashed", "broken"
 CRASH_MARK_WAIT = 1.0      # start-up: a session whose lock stays busy this long is in use elsewhere: skipped
 PROJECT_LOCK_WAIT = 2.0    # project.json is rewritten by another window right now: leave it to that window
 _KEPT: set = set()         # (file, SHA-1 of its bytes) this process already kept a backup of (see _set_aside)
+_NOTED: set = set()        # files this process already told the user about (one note per broken file per run)
+_BROKEN_SEEN: set = set()  # unreadable session.json files already logged by list_sessions
+_log = log.get("store")
 
 
 STORE_FAILED = "Không ghi được vào kho dự án"
@@ -257,10 +261,12 @@ class SessionStore:
         self._store_warning = ""
         self._store_warned = False
         self._used_marked = False
+        self._made = False                # ensure() made (or found) the store once: it vanishing later is news
 
     # ---------------------------------------------------------- warnings
     def _warn_store(self, text: str) -> None:
-        """The one warning about a failing or vanished store; later ones are not shown again."""
+        """The one warning about a failing or vanished store; later ones are not shown again (every one is logged)."""
+        _log.warning(text)
         if not self._store_warned:
             self._store_warned = True
             self._store_warning = text
@@ -285,26 +291,32 @@ class SessionStore:
         """Keep a copy of a broken file next to it (.bak, .bak2, ...; an earlier backup stays) and leave a note. Once
         per process for the same bytes of the same file: a rewrite that keeps failing, a second store object or a
         revived store never piles up .bak2, .bak3, ... copies of one broken file."""
+        where = os.path.normcase(os.path.abspath(path))
         try:
             raw = Path(path).read_bytes()
-            key = (os.path.normcase(os.path.abspath(path)), hashlib.sha1(raw).hexdigest())
+            key = (where, hashlib.sha1(raw).hexdigest())
             if key in _KEPT:
                 return
             bak = backup_path(path)
             write_bytes_atomic(bak, raw)
             _KEPT.add(key)
-            self.notices.append(f"{path.name} {why}; bản cũ giữ ở {bak}.")
+            note = f"{path.name} {why}; bản cũ giữ ở {bak}."
         except OSError as ex:
-            self.notices.append(f"{path.name} {why}; không giữ được bản cũ ({ex}).")
+            note = f"{path.name} {why}; không giữ được bản cũ ({ex})."
+        _log.warning(f"{path}: {note}")
+        if where not in _NOTED:            # one note per file per run; the log has every one
+            _NOTED.add(where)
+            self.notices.append(note)
 
     def _revive(self, folder: Path) -> None:
         """A store write finds its folder gone (the user deleted the store while we run): make it again, once warned."""
         if folder.is_dir():
             return
-        self._warn_store(f"{STORE_FAILED} (thư mục đã bị xóa khi đang chạy, đã tạo lại; nội dung cũ không còn: "
-                         f"{self.memory_dir}){STORE_FAILED_TAIL}")
-        if not self.memory_dir.is_dir():
-            self._used_marked = False
+        if self.memory_dir.is_dir():
+            self._warn_store(f"{STORE_FAILED} (thư mục đã bị xóa khi đang chạy, đã tạo lại; nội dung cũ không còn: "
+                             f"{folder}){STORE_FAILED_TAIL}")
+        else:
+            self._made = True             # the session folder was in it: the whole store went (ensure warns)
             self.ensure()
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -318,8 +330,13 @@ class SessionStore:
         return self.memory_dir / "MEMORY.md"
 
     def ensure(self) -> None:
+        if self._made and not self.memory_dir.is_dir():     # deleted while we run (remember, new_session, ...)
+            self._warn_store(f"{STORE_FAILED} (thư mục đã bị xóa khi đang chạy, đã tạo lại; nội dung cũ không còn: "
+                             f"{self.memory_dir}){STORE_FAILED_TAIL}")
+            self._used_marked = False
         try:
             self.memory_dir.mkdir(parents=True, exist_ok=True)
+            self._made = True
             for d in SUBDIRS:
                 (self.memory_dir / d).mkdir(exist_ok=True)
             self._write_project_json()
@@ -451,6 +468,7 @@ class SessionStore:
         if now is not None:
             seen = (info.pid, info.pid_start)
             if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
+                log.get("session").warning(f"không nhận phiên {info.id}: đang mở ở pid {now.pid}")
                 raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
             for key, value in now.to_json().items():
                 setattr(info, key, value)
@@ -478,6 +496,9 @@ class SessionStore:
             try:
                 infos.append(self.load(d.name))
             except (OSError, ValueError, TypeError, AttributeError) as ex:
+                if str(d) not in _BROKEN_SEEN:
+                    _BROKEN_SEEN.add(str(d))
+                    _log.warning(f"không đọc được {d / 'session.json'} ({type(ex).__name__}: {ex}); phiên bị bỏ qua")
                 if include_broken:
                     reason = " ".join(str(ex).split())[:80] or type(ex).__name__
                     infos.append(SessionInfo(id=d.name, dir=d, status=BROKEN, title=reason))
@@ -506,10 +527,15 @@ class SessionStore:
                     if is_empty(info):
                         info.status, info.closed_reason, info.pid, info.pid_start = CLOSED, "empty", 0, 0
                         self.save(info)
+                        log.get("session").info(f"phiên {info.id} trống (cửa sổ của nó tắt ngay sau khi mở): "
+                                                "đóng lặng lẽ (closed_reason empty)")
                         continue
+                    pid = info.pid
                     info.status = CRASHED
                     self.save(info)
-            except (OSError, ValueError, TypeError, StoreBusy):
+                    log.get("session").info(f"phiên {info.id} bị ngắt (tiến trình pid {pid} không còn chạy)")
+            except (OSError, ValueError, TypeError, StoreBusy) as ex:
+                log.get("session").debug(f"bỏ qua phiên {info.id} khi đánh dấu bị ngắt: {type(ex).__name__}: {ex}")
                 continue              # unreadable now, or busy: another process is working with it
             crashed.append(info.id)
         return crashed
@@ -556,6 +582,7 @@ class SessionStore:
             self.memory_warning = (f"MEMORY.md không phải UTF-8 sạch ({what}"
                                    + (", đã bỏ NUL/ký tự điều khiển" if cleaned and enc != "utf-8" else "")
                                    + "); sẽ chuyển sang UTF-8 ở lần ghi tới, bản gốc giữ ở MEMORY.md.bak.")
+            _log.warning(f"{self.memory_file}: {self.memory_warning}")
         return text
 
     def read_memory(self, limit_chars: int = 4000) -> str:
@@ -585,6 +612,7 @@ class SessionStore:
                     write_bytes_atomic(bak, raw)
                     write_text_atomic(self.memory_file, "".join(l + "\n" for l in body.splitlines()) + line + "\n")
                     self.notices.append(f"MEMORY.md đã chuyển sang UTF-8; bản gốc ({enc}) giữ ở {bak}.")
+                    _log.warning(f"{self.memory_file} đã chuyển sang UTF-8; bản gốc ({enc}) giữ ở {bak}")
         except OSError as ex:
             self._failed("remember", ex)
             if raise_errors:
@@ -625,6 +653,7 @@ class SessionStore:
                 write_bytes_atomic(bak, data)
                 write_text_atomic(self.memory_file, "".join(l + "\n" for l in keep))
                 self.last_backup = bak
+                _log.info(f"forget: xóa {removed} dòng khỏi MEMORY.md, bản cũ ở {bak}")
         return removed
 
     # ---------------------------------------------------------------- config

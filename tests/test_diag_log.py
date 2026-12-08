@@ -1,0 +1,670 @@
+"""Task 4: the diagnostic log and the bug report (spec §1), and the warnings that were left unlogged or repeated.
+
+L01-L11: one log file per process (<user dir>/logs/m365-cli-YYYYMMDD-HHMMSS-<pid>.log; an agent job's own file in its
+folder), retention (newest 30, at most 50 MB, never a file another live process holds), no conversation text at
+INFO (DEBUG: the first 300 characters), secrets in the config written as ***, an error code on every error line the
+user sees and on its ERROR log line, an unexpected exception that ends one request but not the session, a log that
+cannot be written, `m365-cli bugreport` / `/bug`, and the Edge backend's events.
+P1-P6 (parked by earlier reviews): the quiet close of an empty crashed session, instance-lock refusals and a browser
+that will not close are logged; every store warning reaches the console once per run and the log every time; a
+tasks.json that cannot be set aside warns once per run; remember after the store was deleted warns like the other
+writes; one note per broken file per run; the quota-switch line has no double period."""
+try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover runs)
+    from tests import _isolate  # noqa: F401
+except ImportError:
+    import _isolate  # noqa: F401
+import contextlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from m365_cli import bugreport, log, paths, runner, session
+from m365_cli import tasks as tasks_mod
+from m365_cli.agent import Agent
+from m365_cli.backends.base import BackendError, ModelLimitError
+from m365_cli.session import SessionStore
+from m365_cli.tasks import TaskList
+from m365_cli.tools import Workspace
+from tests import abnormal_helpers as H
+from tests.test_quota_switch import Rec, Stub
+from tests.test_runner import ScriptedBackend
+from tests.test_session_repl import FakeBackend, ReplBase
+
+LOG_RE = re.compile(r"^m365-cli-\d{8}-\d{6}-(\d+)\.log$")
+CODE_RE = re.compile(r"\(mã (E\d{6}-[0-9a-f]{4})\)")
+LINE_RE = re.compile(r"^\d\d:\d\d:\d\d\.\d{3} (DEBUG|INFO|WARNING|ERROR)\s+(\w+)\s+\[([^\]]*)\] ")
+UNEXPECTED_RE = re.compile(r'Lỗi không mong muốn \(mã (E\d{6}-[0-9a-f]{4})\): (.+?)\. Chi tiết trong log: (.+?)\. '
+                           r'Chạy "m365-cli bugreport" để gom thông tin\.')
+CONFIG = {"max_message_chars": 15000}
+MB = 1024 * 1024
+
+
+def log_files(home) -> list:
+    folder = Path(home) / "logs"
+    return sorted(p for p in folder.iterdir() if LOG_RE.match(p.name)) if folder.is_dir() else []
+
+
+def read_logs(home) -> str:
+    return "".join(p.read_text(encoding="utf-8") for p in log_files(home))
+
+
+def lines(text: str, level=None, area=None) -> list:
+    """The record lines of a log text (HH:MM:SS.mmm LEVEL area [session] message), filtered by level and area."""
+    out = []
+    for line in text.splitlines():
+        m = LINE_RE.match(line)
+        if m and level in (None, m.group(1)) and area in (None, m.group(2)):
+            out.append(line)
+    return out
+
+
+@contextlib.contextmanager
+def logging_to(user_dir, level="INFO"):
+    """The log of this (test) process goes to <user_dir>/logs while the block runs."""
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        path = log.setup(Path(user_dir), level)
+    try:
+        yield path
+    finally:
+        log.close()
+
+
+def summary_block(out: str) -> list:
+    """The lines of the bug report summary printed in `out` (its first line to the line about conversation text)."""
+    rows = out.splitlines()
+    first = next(i for i, r in enumerate(rows) if r.startswith("Báo lỗi m365-cli"))
+    last = next(i for i in range(first, len(rows)) if "nội dung trò chuyện" in rows[i])
+    return rows[first:last + 1]
+
+
+class LogCase(H.AbnormalCase):
+    """Children on the fake backend in a temporary user dir (self.home)."""
+
+    def run_p(self, text="xin chào", replies=("xong",), config=None, **kw):
+        self._n += 1
+        fake = H.fake_backend(self.tmp / f"fake{self._n}.json", list(replies))
+        child = self.cli("-p", text, fake=fake, config=CONFIG if config is None else config, **kw)
+        return child.wait(), child.output()
+
+
+# ------------------------------------------------------------------------------------------------ L01-L05, L07, L08
+class DiagLogTest(LogCase):
+    def test_L01_one_file_per_process_in_user_dir(self):
+        """Hai tiến trình m365-cli -p chạy cùng lúc trên một thư mục người dùng (mỗi tiến trình một Edge profile): mỗi
+        tiến trình một file log riêng logs/m365-cli-YYYYMMDD-HHMMSS-<pid>.log, không dùng chung; dòng start của mỗi
+        file có phiên bản, Python, hệ điều hành, thư mục hiện tại và khóa dự án."""
+        fake = H.fake_backend(self.tmp / "f.json", [{"sleep": 1, "text": "xong"}])
+        kids = [self.cli("-p", f"câu {i}", fake=fake, config=dict(CONFIG, profile_dir=str(self.tmp / f"profile{i}")))
+                for i in (1, 2)]
+        for kid in kids:
+            self.assertEqual(kid.wait(), 0, kid.output())
+        files = log_files(self.home)
+        self.assertEqual(len(files), 2, [p.name for p in (self.home / "logs").iterdir()])
+        pids = [LOG_RE.match(f.name).group(1) for f in files]
+        self.assertEqual(len(set(pids)), 2)
+        key = paths.project_key(self.work)
+        for f, pid in zip(files, pids):
+            text = f.read_text(encoding="utf-8")
+            starts = lines(text, "INFO", "start")
+            self.assertEqual(len(starts), 1, text)
+            for part in (f"m365-cli {log.VERSION}", f"Python {platform.python_version()}", platform.system(),
+                         f"cwd {self.work}", f"khóa {key}", f"pid {pid}"):
+                self.assertIn(part, starts[0])
+            self.assertEqual(len(lines(text)), len([l for l in text.splitlines() if LINE_RE.match(l)]))
+
+    def test_L02_retention_keeps_newest_30_and_50mb(self):
+        """Lúc khởi động, thư mục logs chỉ giữ 30 file mới nhất (kể cả file của lần chạy này) và tổng tối đa 50 MB; chỉ
+        xóa file đúng mẫu tên trong <thư mục người dùng>/logs; file của một tiến trình còn chạy không bao giờ bị xóa."""
+        dead = H.dead_pid()
+        base = time.time() - 10 * 86400
+
+        def old_logs(folder, sizes):
+            """Files named like logs of a finished process, oldest first, one minute apart."""
+            folder.mkdir(parents=True)
+            out = []
+            for i, size in enumerate(sizes):
+                p = folder / f"m365-cli-20261101-{i:06d}-{dead}.log"
+                with open(p, "wb") as f:
+                    f.write(b"x\n")
+                    f.truncate(size)
+                os.utime(p, (base + 60 * i, base + 60 * i))
+                out.append(p)
+            return out
+
+        with self.subTest("30 file"):
+            home = self.tmp / "u1"
+            old = old_logs(home / "logs", [100] * 40)
+            others = [home / "logs" / "ghi-chu.txt", home / "logs" / "m365-cli-cu.log",
+                      home / "logs" / f"m365-cli-20261101-000000-{dead}.txt", home / f"m365-cli-20261101-000001-{dead}.log"]
+            for p in others:
+                p.write_text("không phải log của tool", encoding="utf-8")
+                os.utime(p, (base, base))
+            with logging_to(home) as own:
+                self.assertIsNotNone(own)
+                left = log_files(home)
+            self.assertIn(own, left)
+            self.assertEqual(len(left), 30)
+            self.assertEqual(sorted(left), sorted([own] + old[-29:]))
+            self.assertTrue(all(p.exists() for p in others))
+
+        with self.subTest("50 MB"):
+            home = self.tmp / "u2"
+            sizes = [1000, 20 * MB, 1000, 20 * MB, 20 * MB, 1000, 1000]          # oldest first
+            old = old_logs(home / "logs", sizes)
+            with logging_to(home) as own:
+                left = log_files(home)
+            self.assertLessEqual(sum(p.stat().st_size for p in left), 50 * MB)
+            # newest first: 1000, 1000, 20 MB, 20 MB, 1000 fit (≈ 40 MB); the next 20 MB would make 60 MB: it and
+            # everything older go
+            self.assertEqual(sorted(left), sorted([own] + old[-5:]))
+
+        with self.subTest("tiến trình còn chạy"):
+            home = self.tmp / "u3"
+            old = old_logs(home / "logs", [100] * 35)
+            sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            self.addCleanup(H.kill_hard, sleeper)
+            held = home / "logs" / f"m365-cli-20261001-000000-{sleeper.pid}.log"
+            held.write_text("cửa sổ khác đang ghi\n", encoding="utf-8")
+            os.utime(held, (base - 3600, base - 3600))
+            with logging_to(home):
+                left = log_files(home)
+            self.assertIn(held, left)
+            self.assertEqual(len([p for p in left if p != held]), 30)
+
+    def test_L03_info_has_no_conversation_text(self):
+        """Mức INFO (mặc định): log không có chữ nào của yêu cầu "BÍ MẬT-123" hay câu trả lời "TRẢ LỜI-456", chỉ có kích
+        thước; với M365_CLI_LOG=DEBUG thì có 300 ký tự đầu của yêu cầu và câu trả lời."""
+        req = "BÍ MẬT-123: đổi tên hàm gprs_init thành cell_init"
+        reply = "TRẢ LỜI-456 " + "y" * 1000
+        rc, out = self.run_p(req, [reply])
+        self.assertEqual(rc, 0, out)
+        text = read_logs(self.home)
+        self.assertNotIn("BÍ MẬT-123", text)
+        self.assertNotIn("TRẢ LỜI-456", text)
+        self.assertNotIn("y" * 50, text)
+        self.assertIn(f"yêu cầu: {len(req)} ký tự", text)
+        self.assertIn(f"nhận {len(reply)} ký tự", text)
+        self.assertEqual(lines(text, "DEBUG"), [])
+        shutil.rmtree(self.home / "logs")
+        rc, out = self.run_p(req, [reply], env={"M365_CLI_LOG": "DEBUG"})
+        self.assertEqual(rc, 0, out)
+        text = read_logs(self.home)
+        self.assertIn("BÍ MẬT-123", text)
+        self.assertIn("TRẢ LỜI-456", text)
+        self.assertIn("y" * 200, text)
+        self.assertNotIn("y" * 289, text)                    # 300 characters of the reply at most
+        self.assertTrue(lines(text, "DEBUG"))
+
+    def test_L04_config_secrets_redacted(self):
+        """config.json có api_token, password và một cookie lồng trong: dòng start ghi chúng là "***", giá trị thật không
+        có ở đâu trong log; các khóa khác ghi nguyên."""
+        cfg = dict(CONFIG, api_token="TOKEN-123-bí-mật", password="PW-456", model="Opus 5.5",
+                   proxy={"Cookie": "CK-789", "host": "proxy.local"})
+        rc, out = self.run_p(config=cfg)
+        self.assertEqual(rc, 0, out)
+        text = read_logs(self.home)
+        (start,) = lines(text, "INFO", "start")
+        for part in ('"api_token": "***"', '"password": "***"', '"Cookie": "***"', '"host": "proxy.local"',
+                     '"model": "Opus 5.5"'):
+            self.assertIn(part, start)
+        for secret in ("TOKEN-123", "PW-456", "CK-789"):
+            self.assertNotIn(secret, text)
+
+    def test_L05_error_code_printed_and_logged(self):
+        """Backend báo lỗi (BackendError): dòng "Lỗi Copilot: …" trên màn hình kết thúc bằng (mã E<HHMMSS>-<4 hex>), và
+        đúng mã đó nằm trên một dòng ERROR của log cùng nội dung lỗi."""
+        rc, out = self.run_p(replies=[{"error": "Copilot sập giữa chừng"}])
+        self.assertEqual(rc, 1, out)
+        m = re.search(r"Lỗi Copilot: Copilot sập giữa chừng \(mã (E\d{6}-[0-9a-f]{4})\)", out)
+        self.assertIsNotNone(m, out)
+        errors = [l for l in lines(read_logs(self.home), "ERROR") if m.group(1) in l]
+        self.assertEqual(len(errors), 1, read_logs(self.home))
+        self.assertIn("Copilot sập giữa chừng", errors[0])
+        self.assertNotIn("Traceback", out)
+
+    def test_L07_log_unwritable_program_still_runs(self):
+        """Không tạo được thư mục log (một file tên "logs" chắn chỗ): đúng một cảnh báo, yêu cầu vẫn được trả lời, mã 0."""
+        (self.home / "logs").write_text("đây là một file, không phải thư mục", encoding="utf-8")
+        rc, out = self.run_p(replies=["trả lời vẫn đến"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("trả lời vẫn đến", out)
+        self.assertEqual(out.count(log.LOG_OFF), 1, out)
+        self.assertNotIn("Traceback", out)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "quyền thư mục không chặn được root / Windows")
+    def test_L07_read_only_logs_folder(self):
+        """Thư mục logs chỉ đọc: một cảnh báo, chương trình chạy tiếp, mã 0."""
+        folder = self.home / "logs"
+        folder.mkdir()
+        os.chmod(folder, 0o555)
+        self.addCleanup(os.chmod, folder, 0o755)
+        rc, out = self.run_p(replies=["vẫn trả lời"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count(log.LOG_OFF), 1, out)
+
+    def test_L08_bugreport_zip_contents_and_summary(self):
+        """Sau một lần chạy có một lỗi: m365-cli bugreport (không cần trình duyệt) thoát mã 0; file zip có log, about.txt
+        (cấu hình đã che bí mật), errors.txt (có mã lỗi), session.json, project.json, và KHÔNG có transcript.md,
+        turns.jsonl hay chữ nào của cuộc trò chuyện; tóm tắt ≤ 20 dòng có mã lỗi; --chat thêm transcript.md, turns.jsonl."""
+        cfg = dict(CONFIG, api_token="TOKEN-SECRET-9")
+        fake = H.fake_backend(self.tmp / "f.json", ["TRẢ LỜI MỘT", {"error": "Copilot sập"}])
+        run = self.cli(fake=fake, config=cfg, stdin="CÂU MỘT\nCÂU HAI\n/exit\n")
+        self.assertEqual(run.wait(), 0, run.output())
+        code = CODE_RE.search(run.output()).group(1)
+
+        rep = self.cli("bugreport", config=cfg)
+        self.assertEqual(rep.wait(), 0, rep.output())
+        out = rep.output()
+        block = summary_block(out)
+        self.assertLessEqual(len(block), 20, out)
+        self.assertIn(code, "\n".join(block))
+        self.assertIn("không chứa nội dung trò chuyện", block[-1])
+        zp = Path(re.search(r"Gói báo lỗi: (.+?\.zip)", out).group(1))
+        self.assertEqual(zp.parent, self.home / "bugreports")
+        with zipfile.ZipFile(zp) as z:
+            names = z.namelist()
+            texts = {n: z.read(n).decode("utf-8", "replace") for n in names}
+        self.assertTrue(any(n.startswith("logs/m365-cli-") for n in names), names)
+        for name in ("about.txt", "errors.txt", "session.json", "project.json"):
+            self.assertIn(name, names)
+        for name in ("transcript.md", "turns.jsonl"):
+            self.assertNotIn(name, names)
+        self.assertIn(code, texts["errors.txt"])
+        self.assertIn('"api_token": "***"', texts["about.txt"])
+        for n, t in texts.items():
+            for secret in ("TOKEN-SECRET-9", "CÂU MỘT", "CÂU HAI", "TRẢ LỜI MỘT"):
+                self.assertNotIn(secret, t, n)
+
+        out_zip = self.tmp / "báo lỗi" / "b.zip"
+        rep = self.cli("bugreport", "--chat", "--out", out_zip, config=cfg)
+        self.assertEqual(rep.wait(), 0, rep.output())
+        self.assertIn(str(out_zip), rep.output())
+        self.assertIn("CÓ nội dung trò chuyện", summary_block(rep.output())[-1])
+        with zipfile.ZipFile(out_zip) as z:
+            names = z.namelist()
+            self.assertIn("CÂU MỘT", z.read("transcript.md").decode("utf-8"))
+        self.assertIn("turns.jsonl", names)
+
+
+# ------------------------------------------------------------------------------------------------ L06, L09 (in-process)
+class InProcessLogTest(ReplBase):
+    def user(self) -> Path:
+        return self.root / "user"
+
+    def logs_text(self) -> str:
+        return read_logs(self.user())
+
+    def test_L06_unexpected_exception_in_request_keeps_repl_alive(self):
+        """Một công cụ ném lỗi bất ngờ (RuntimeError, cài qua test hook): màn hình báo "Lỗi không mong muốn (mã E…)"
+        kèm đường dẫn log; log có traceback dưới cùng mã; yêu cầu sau trong cùng lần chạy vẫn được trả lời."""
+        tool = "[[TOOL list_dir]]\npath: .\n[[END]]"
+        be = FakeBackend([tool, "trả lời hai"])
+        with mock.patch.object(Workspace, "list_dir", side_effect=RuntimeError("hỏng bất ngờ")):
+            rc, _ = self.run_cli(["câu một", "câu hai"], be)
+        self.assertEqual(rc, 0, self.out)
+        m = UNEXPECTED_RE.search(self.out)
+        self.assertIsNotNone(m, self.out)
+        code, one, path = m.group(1), m.group(2), Path(m.group(3))
+        self.assertEqual(one, "RuntimeError: hỏng bất ngờ")
+        self.assertEqual(path.parent, self.user() / "logs")
+        text = path.read_text(encoding="utf-8")
+        tail = text[text.index(code):]
+        self.assertIn("Traceback (most recent call last)", tail)
+        self.assertIn("RuntimeError: hỏng bất ngờ", tail)
+        self.assertIn("trả lời hai", self.out)
+        self.assertEqual(len(be.sent), 2)
+        self.assertNotIn("Traceback", self.out)
+
+    def test_L06_unexpected_exception_at_start_exits_1(self):
+        """Lỗi bất ngờ lúc khởi động (trước dấu nhắc): cùng thông báo có mã và đường dẫn log, thoát mã 1, không traceback."""
+        be = FakeBackend()
+        be.start = mock.Mock(side_effect=RuntimeError("khởi động hỏng"))
+        rc, _ = self.run_cli(["không bao giờ tới"], be)
+        self.assertEqual(rc, 1, self.out)
+        m = UNEXPECTED_RE.search(self.out)
+        self.assertIsNotNone(m, self.out)
+        self.assertIn("Traceback (most recent call last)", Path(m.group(3)).read_text(encoding="utf-8"))
+        self.assertEqual(be.sent, [])
+
+    def test_L09_repl_bug_command(self):
+        """/bug trong phiên in cùng bản tóm tắt (có mã lỗi vừa gặp) và đường dẫn file zip; /bug --chat thêm transcript."""
+        be = FakeBackend(["trả lời một", BackendError("Copilot sập")])
+        rc, _ = self.run_cli(["câu một", "câu hai", "/bug", "/bug --chat", "/exit"], be)
+        self.assertEqual(rc, 0, self.out)
+        code = CODE_RE.search(self.out).group(1)
+        after = self.out[self.out.index(f"(mã {code})") + 1:]
+        block = summary_block(after)
+        self.assertLessEqual(len(block), 20)
+        self.assertIn(code, "\n".join(block))
+        zips = re.findall(r"Gói báo lỗi: (.+?\.zip)", after)
+        self.assertEqual(len(zips), 2)
+        self.assertNotEqual(zips[0], zips[1])
+        with zipfile.ZipFile(zips[0]) as z:
+            self.assertNotIn("transcript.md", z.namelist())
+            self.assertIn("session.json", z.namelist())
+        with zipfile.ZipFile(zips[1]) as z:
+            self.assertIn("câu một", z.read("transcript.md").decode("utf-8"))
+        self.assertTrue(any("/bug" in l or "báo lỗi" in l for l in lines(self.logs_text(), "INFO", "bug")))
+
+
+class LogFailureTest(unittest.TestCase):
+    def test_L07_disk_full_midway_warns_once(self):
+        """Ổ đầy giữa chừng: lần ghi log hỏng đầu tiên in một cảnh báo, sau đó không ghi log nữa và không lỗi nào lọt ra."""
+        with tempfile.TemporaryDirectory() as tmp:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertIsNotNone(log.setup(Path(tmp)))
+                try:
+                    with mock.patch.object(log._FileHandler, "flush", side_effect=OSError(28, "No space left")):
+                        for i in range(3):
+                            log.get("agent").info(f"dòng {i}")
+                    log.get("agent").info("sau khi ổ đầy")
+                    self.assertIsNone(log.current_path())
+                finally:
+                    log.close()
+            self.assertEqual(buf.getvalue().count(log.LOG_OFF), 1, buf.getvalue())
+
+
+# ------------------------------------------------------------------------------------------------ L10 (Edge, mock page)
+try:
+    import playwright  # noqa: F401
+    HAVE_PW = True
+except ImportError:
+    HAVE_PW = False
+
+
+@unittest.skipUnless(HAVE_PW, "playwright not installed")
+class EdgeLogTest(unittest.TestCase):
+    OPUS_LIMIT = ("You've used your available priority access to the Opus model for today. You can choose another "
+                  "available model or wait until tomorrow to use the Opus model again.")
+
+    def test_L10_backend_events_logged(self):
+        """Backend Edge trên trang Copilot giả: chọn model, gửi (số ký tự), trả lời (giây, số ký tự, đọc từ đâu) và một
+        thông báo hết lượt đều thành dòng INFO của log (area backend), không có chữ của tin nhắn."""
+        from m365_cli.backends.edge import EdgeBackend
+        from tests.test_edge_mock import CHANNEL, ROOT, serve
+        httpd = serve()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/index.html"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with logging_to(tmp.name):
+            b = EdgeBackend(url=url, profile_dir=str(Path(tmp.name) / "profile"), headless=True,
+                            selectors_path=str(ROOT / "selectors.json"), reply_timeout=60, model="Opus 5.5",
+                            channel=CHANNEL)
+            try:
+                b.start()
+                b.new_chat()
+                self.assertEqual(b.send("xin chào"), "ECHO:\nxin chào")
+                b.page.evaluate(f"() => {{ window.mockNextNotice = {json.dumps(self.OPUS_LIMIT)}; }}")
+                with self.assertRaises(ModelLimitError):
+                    b.send("tiếp")
+            finally:
+                b.close()
+            text = read_logs(tmp.name)
+        info = lines(text, "INFO", "backend")
+        joined = "\n".join(info)
+        self.assertRegex(joined, r"mở trình duyệt .* sau \d+\.\ds")
+        self.assertIn("chọn model 'Opus 5.5' → 'Opus 5.5'", joined)
+        self.assertIn(f"gửi {len('xin chào')} ký tự", joined)
+        self.assertRegex(joined, r"trả lời sau \d+\.\ds: " + str(len("ECHO:\nxin chào"))
+                         + r" ký tự, đọc từ (clipboard|DOM|chữ hiển thị)")
+        self.assertTrue(any("thông báo của Copilot" in l and "priority access to the Opus model" in l for l in info),
+                        joined)
+        self.assertNotIn("xin chào", text)
+
+
+# ------------------------------------------------------------------------------------------------ L11 (agent job)
+class AgentJobLogTest(unittest.TestCase):
+    def test_L11_agent_job_writes_its_log_into_the_job_folder(self):
+        """Job agent của daemon (m365-cli job <file>): log của nó nằm ở <job>/m365-cli.log (đi cùng kết quả job), có
+        dòng start và lỗi backend có mã; không thêm file nào vào logs/ của thư mục người dùng."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "ws"
+            src.mkdir()
+            jf = tmp / "j.json"
+            jf.write_text(json.dumps({"id": "j", "workspace": str(src), "requests": ["yc1", "yc2"]}), encoding="utf-8")
+            before = set(log_files(paths.user_dir()))
+            be = ScriptedBackend([BackendError("boom của job"), "xong"])
+            with mock.patch.object(runner, "RUNS", tmp / "runs"), \
+                    mock.patch("m365_cli.main.make_backend", lambda cfg, args: be):
+                self.assertEqual(runner.run_job(str(jf)), 0)
+            path = tmp / "runs" / "j" / "m365-cli.log"
+            self.assertTrue(path.is_file())
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(len(lines(text, "INFO", "start")), 1, text)
+            self.assertTrue(any("boom của job" in l and re.search(r"E\d{6}-[0-9a-f]{4}", l)
+                                for l in lines(text, "ERROR")), text)
+            self.assertEqual(set(log_files(paths.user_dir())), before)
+            self.assertIsNone(log.current_path())
+
+
+# ------------------------------------------------------------------------------------------------ P1-P6 (parked items)
+class ParkedReplTest(ReplBase):
+    def logs_text(self) -> str:
+        return read_logs(self.root / "user")
+
+    def test_P1_empty_crashed_session_close_is_logged(self):
+        """Phiên bị ngắt mà trống (cửa sổ tắt ngay sau khi mở): lần chạy sau đóng nó lặng lẽ (closed_reason "empty")
+        nhưng log ghi lại id của nó (INFO session)."""
+        store = self.store()
+        info = store.new_session()
+        info.pid = H.dead_pid()
+        store.save(info)
+        rc, _ = self.run_cli(["/exit"], FakeBackend())
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(self.store().load(info.id).closed_reason, "empty")
+        self.assertTrue(any(info.id in l and "trống" in l for l in lines(self.logs_text(), "INFO", "session")),
+                        self.logs_text())
+
+    def test_P1_backend_close_error_is_logged(self):
+        """Trình duyệt không chịu đóng khi thoát: không traceback, mã 0, nhưng log có một dòng WARNING backend nêu lỗi."""
+        be = FakeBackend(["ok"])
+        be.close = mock.Mock(side_effect=RuntimeError("trình duyệt không chịu đóng"))
+        rc, _ = self.run_cli(["câu", "/exit"], be)
+        self.assertEqual(rc, 0, self.out)
+        self.assertNotIn("Traceback", self.out)
+        self.assertTrue(any("trình duyệt không chịu đóng" in l for l in lines(self.logs_text(), "WARNING", "backend")),
+                        self.logs_text())
+
+    def test_P2_store_warnings_once_on_console_and_every_time_in_the_log(self):
+        """Kho dự án không ghi được (mọi lần ghi đều lỗi): màn hình chỉ cảnh báo một lần bằng câu của spec, log ghi mỗi
+        lần (WARNING store); câu "Không ghi được log phiên" của cơ chế cũ không còn."""
+        err = PermissionError(13, "Permission denied")
+        be = FakeBackend(["trả lời một", "trả lời hai"])
+        with mock.patch.object(session, "write_text_lf", side_effect=err), \
+                mock.patch.object(session, "write_bytes_atomic", side_effect=err), \
+                mock.patch.object(session, "write_text_atomic", side_effect=err), \
+                mock.patch.object(session, "_append", side_effect=err):
+            rc, _ = self.run_cli(["câu một", "câu hai", "/exit"], be)
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn("trả lời hai", self.out)
+        self.assertEqual(self.out.count("Không ghi được vào kho dự án"), 1, self.out)
+        self.assertIn("phiên này tiếp tục nhưng không lưu được lịch sử/bộ nhớ.", self.out)
+        self.assertNotIn("Không ghi được log phiên", self.out)
+        warned = [l for l in lines(self.logs_text(), "WARNING", "store") if "Không ghi được vào kho dự án" in l]
+        self.assertGreaterEqual(len(warned), 3, self.logs_text())
+
+    def test_P2_memory_and_broken_file_notices_reach_the_log(self):
+        """MEMORY.md lưu kiểu ANSI và project.json hỏng: mỗi cảnh báo hiện một lần trên màn hình và có trong log
+        (WARNING store)."""
+        store_dir = self.store_dir()
+        store_dir.mkdir(parents=True)
+        (store_dir / "MEMORY.md").write_bytes("- [2026-12-01] ghi chú café\n".encode("cp1258"))
+        (store_dir / "project.json").write_text("{hỏng", encoding="utf-8")
+        rc, _ = self.run_cli(["/memory", "/memory", "/exit"], FakeBackend())
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(self.out.count("MEMORY.md không phải UTF-8 sạch"), 1, self.out)
+        self.assertEqual(self.out.count("project.json hỏng"), 1, self.out)
+        warned = "\n".join(lines(self.logs_text(), "WARNING", "store"))
+        self.assertIn("MEMORY.md không phải UTF-8 sạch", warned)
+        self.assertIn("project.json hỏng", warned)
+
+    def test_P3_tasks_command_warns_once_when_tasks_json_cannot_be_set_aside(self):
+        """tasks.json hỏng mà không chuyển sang .bak được (đang bị chương trình khác mở): /tasks gọi nhiều lần chỉ cảnh
+        báo một lần trong lần chạy."""
+        path = self.store_dir() / "tasks.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{hỏng", encoding="utf-8")
+        real = os.replace
+
+        def replace(src, dst, *a, **kw):
+            if Path(src).name == "tasks.json":
+                raise PermissionError(13, "file đang mở ở chương trình khác")
+            return real(src, dst, *a, **kw)
+        with mock.patch.object(tasks_mod.os, "replace", replace):
+            rc, _ = self.run_cli(["/tasks", "/tasks", "/tasks", "/exit"], FakeBackend())
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(self.out.count("không giữ được bản cũ"), 1, self.out)
+
+
+class ParkedStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="m365_p_")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+
+    def test_P3_tasks_list_warns_once_per_run_and_again_after_it_was_fixed(self):
+        """tasks.json hỏng không chuyển sang .bak được: render/items lặp lại (kể cả qua một TaskList khác của cùng file)
+        chỉ cảnh báo lần đầu; khi file đã ổn rồi lại hỏng thì cảnh báo lại."""
+        path = self.tmp / "store" / "tasks.json"
+        path.parent.mkdir()
+        path.write_text("{hỏng", encoding="utf-8")
+        with mock.patch.object(tasks_mod, "READ_WAIT", 0), \
+                mock.patch.object(tasks_mod.os, "replace", side_effect=PermissionError(13, "in use")):
+            tl = TaskList(path)
+            tl.render()
+            self.assertIn("không giữ được bản cũ", tl.take_warning())
+            tl.render()
+            tl.items()
+            self.assertEqual(tl.take_warning(), "")
+            other = TaskList(path)
+            other.render()
+            self.assertEqual(other.take_warning(), "")
+            path.unlink()
+            self.assertEqual(tl.items(), [])
+            path.write_text("{hỏng lần nữa", encoding="utf-8")
+            tl.render()
+            self.assertIn("không giữ được bản cũ", tl.take_warning())
+
+    def test_P4_remember_after_the_store_was_deleted_warns_once(self):
+        """Người dùng xóa kho dự án khi đang chạy rồi remember: kho được tạo lại, dòng được ghi, cảnh báo "đã bị xóa"
+        hiện một lần (như các lần ghi phiên) và vào log; kho chưa từng có thì remember không cảnh báo gì."""
+        store = SessionStore(self.tmp / "store", self.work)
+        with logging_to(self.tmp / "u"):
+            store.remember("lần đầu")
+            self.assertEqual(store.store_warning(), "")
+            shutil.rmtree(store.memory_dir)
+            line = store.remember("sau khi xóa")
+            warning = store.store_warning()
+            self.assertIn("thư mục đã bị xóa khi đang chạy, đã tạo lại", warning)
+            self.assertIn(line, store.memory_file.read_text(encoding="utf-8"))
+            self.assertTrue((store.memory_dir / "sessions").is_dir())
+            shutil.rmtree(store.memory_dir)
+            store.remember("lần nữa")
+            self.assertEqual(store.store_warning(), "")                    # once per run
+            text = read_logs(self.tmp / "u")
+        self.assertEqual(len([l for l in lines(text, "WARNING", "store") if "đã bị xóa" in l]), 2, text)
+
+    def test_P5_one_notice_per_broken_file_per_run(self):
+        """project.json hỏng mà không giữ được bản cũ (ổ đầy): ensure() gặp lại nó nhiều lần (cả qua một SessionStore
+        khác) nhưng chỉ có một thông báo cho file đó; hỏng lại với nội dung khác thì bản cũ vẫn được giữ (.bak2) và
+        log ghi lại, không thêm thông báo; một file hỏng khác có thông báo riêng."""
+        store = SessionStore(self.tmp / "store", self.work)
+        store.ensure()
+        pj = store.memory_dir / "project.json"
+        pj.write_text("{hỏng một", encoding="utf-8")
+        err = OSError(28, "No space left on device")
+        with logging_to(self.tmp / "u"):
+            with mock.patch.object(session, "write_bytes_atomic", side_effect=err), \
+                    mock.patch.object(session, "write_text_lf", side_effect=err):
+                for _ in range(3):
+                    store.ensure()
+                SessionStore(store.memory_dir, self.work).ensure()
+            notes = store.take_notices()
+            self.assertEqual(len([n for n in notes if n.startswith("project.json")]), 1, notes)
+            with mock.patch.object(session, "write_text_lf", side_effect=err):
+                store.ensure()                                              # now backed up: project.json.bak
+                pj.write_text("{hỏng hai, khác", encoding="utf-8")
+                store.ensure()                                              # different bytes: project.json.bak2
+            self.assertEqual(pj.with_name("project.json.bak").read_text(encoding="utf-8"), "{hỏng một")
+            self.assertEqual(pj.with_name("project.json.bak2").read_text(encoding="utf-8"), "{hỏng hai, khác")
+            self.assertEqual(store.take_notices(), [])
+            info = store.new_session()
+            (info.dir / "session.json").write_text("{cụt", encoding="utf-8")
+            store.claim(info)
+            self.assertEqual(len([n for n in store.take_notices() if n.startswith("session.json")]), 1)
+            text = read_logs(self.tmp / "u")
+        warned = "\n".join(lines(text, "WARNING", "store"))
+        self.assertIn("project.json.bak2", warned)
+        self.assertIn("session.json hỏng", warned)
+
+    def test_P6_quota_switch_line_has_no_double_period(self):
+        """Hết lượt model rồi chuyển sang model khác: dòng trạng thái "Model đã hết lượt: … tomorrow. Chuyển sang …"
+        không có hai dấu chấm liền nhau (dấu câu cuối của thông báo được bỏ trước khi nối)."""
+        notice = "Model đã hết lượt: GPT-5 will be available again on Monday."
+        for switch, auto in ((None, False), ("Sonnet 5.5", False), (None, True)):
+            with self.subTest(switch=switch, auto=auto):
+                err = ModelLimitError(notice)
+                err.auto_switched = auto
+                ui = Rec()
+                ag = Agent(Stub([err, "xong"], switch=switch), Workspace(str(self.work), shell="bash"), ui=ui,
+                           retry_wait=0)
+                self.assertEqual(ag.ask("làm đi"), "xong")
+                (line,) = [l for l in ui.lines if l.startswith("Model đã hết lượt")]
+                self.assertNotIn("..", line)
+                self.assertTrue(line.startswith("Model đã hết lượt: GPT-5 will be available again on Monday. "), line)
+
+
+class ParkedRefusalTest(LogCase):
+    def test_P1_instance_lock_refusal_is_logged_with_holder(self):
+        """m365-cli thứ hai trên cùng Edge profile bị từ chối (mã 2): log của nó có dòng WARNING session nêu ai đang
+        giữ profile (pid, thư mục)."""
+        profile = self.tmp / "profile"
+        lock = paths.InstanceLock(profile)
+        self.assertIsNone(lock.acquire(cwd=self.tmp / "cửa sổ kia"))
+        self.addCleanup(lock.release)
+        rc, out = self.run_p(config=dict(CONFIG, profile_dir=str(profile)))
+        self.assertEqual(rc, 2, out)
+        warned = lines(read_logs(self.home), "WARNING", "session")
+        self.assertTrue(any(f"pid {os.getpid()}" in l and "cửa sổ kia" in l for l in warned), read_logs(self.home))
+
+
+class EdgeCloseLogTest(unittest.TestCase):
+    def test_P1_edge_close_errors_are_logged(self):
+        """EdgeBackend.close nuốt lỗi khi đóng trình duyệt (để thoát gọn) nhưng ghi chúng vào log (WARNING backend)."""
+        from m365_cli.backends.edge import EdgeBackend
+        with tempfile.TemporaryDirectory() as tmp:
+            b = EdgeBackend("http://127.0.0.1:9/", str(Path(tmp) / "p"), True, "", _sel={})
+            b.ctx, b._pw = mock.Mock(), mock.Mock()
+            b.ctx.close.side_effect = RuntimeError("context không đóng được")
+            b._pw.stop.side_effect = RuntimeError("playwright không dừng được")
+            with logging_to(tmp):
+                b.close()
+                text = read_logs(tmp)
+        warned = "\n".join(lines(text, "WARNING", "backend"))
+        self.assertIn("context không đóng được", warned)
+        self.assertIn("playwright không dừng được", warned)
+
+
+if __name__ == "__main__":
+    unittest.main()

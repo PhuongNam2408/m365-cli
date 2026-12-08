@@ -60,6 +60,7 @@ Trong lúc chờ, dòng trạng thái hiện model, giai đoạn (đang suy ngh�
 | `--yes` | tự đồng ý mọi thay đổi (không khuyến khích) |
 | `--resume [ID]` | tiếp tục phiên gần nhất (hoặc phiên có id này): mở lại đúng cuộc chat Copilot cũ nếu còn, nếu không thì chat mới mang theo bản tóm tắt phiên trước |
 | `--new` | luôn mở phiên mới (không hỏi có tiếp tục phiên bị ngắt không) |
+| `bugreport [--chat] [--out FILE]` | gom log + thông tin máy vào một file zip để báo lỗi (`--chat`: kèm nội dung trò chuyện; `--out`: nơi ghi file), xem mục "Log và báo lỗi" |
 | `--config <file>` | dùng file cấu hình khác (mặc định: `config.json` cạnh chương trình, nếu không có thì `~/.m365\config.json`) |
 
 Lệnh trong phiên:
@@ -72,6 +73,7 @@ Lệnh trong phiên:
 | `/docs`, `/docs add <thư mục>` | xem các bộ tài liệu / đính kèm thêm bộ mới giữa phiên (in tiến độ, số file, chunk, file bỏ qua, thời gian) |
 | `/stats` | thời gian, số lượt, lỗi định dạng của từng yêu cầu |
 | `/yes` | tự đồng ý từ giờ |
+| `/bug [--chat]` | gom log + thông tin máy vào một file zip để báo lỗi (như `m365-cli bugreport`) |
 | `/help`, `/exit` | |
 
 - Kết thúc dòng bằng `\` để nhập nhiều dòng.
@@ -115,6 +117,8 @@ Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi tr�
   config.json                  cấu hình chung
   edge-profile/                hồ sơ Edge (đăng nhập)
   edge-profile.m365.lock(.json)  mỗi hồ sơ Edge chỉ một m365-cli dùng mỗi lúc (ai đang dùng: pid, thư mục)
+  logs/                        log chẩn đoán: mỗi lần chạy một file (xem "Log và báo lỗi")
+  bugreports/                  các gói báo lỗi (m365-cli bugreport, /bug)
   skills/                      skill của người dùng, dùng cho mọi dự án
   .m365-cli-cache/             chỉ mục tài liệu (--docs)
   projects/
@@ -136,7 +140,7 @@ Kho nằm ở `~/.m365` (Windows: `%USERPROFILE%\.m365`); đặt biến môi tr�
 
 ### Lệnh trong phiên (REPL)
 
-`/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/project`, `/cd`, `/yes`, `/stats`, `/exit`.
+`/help`, `/sessions`, `/resume`, `/new`, `/compact`, `/undo`, `/model`, `/docs`, `/tasks`, `/plan`, `/remember`, `/memory`, `/forget`, `/project`, `/cd`, `/yes`, `/stats`, `/bug`, `/exit`.
 
 ### Skill
 
@@ -200,6 +204,7 @@ mã hóa (UTF-8, Shift-JIS/cp932, cp1258…) của file gốc.
 | `reply_timeout_sec` | 300 | hết thời gian khi Copilot không có tiến triển nào (văn bản/khối suy luận không đổi) trong chừng này giây |
 | `reply_hard_cap_sec` | 2400 | trần tuyệt đối cho một câu trả lời, kể cả khi Copilot vẫn đang làm việc |
 | `docs` | `[]` | danh sách thư mục tài liệu tự đính kèm khi khởi động |
+| `log_level` | `INFO` | mức log chẩn đoán: `DEBUG` / `INFO` / `WARNING` (biến môi trường `M365_CLI_LOG` được ưu tiên) |
 
 ## Test
 
@@ -215,8 +220,38 @@ m365-cli.bat eval rename debug_test -m "Sonnet 5.5"       :: chọn task / model
 - `tests/test_evals.py`: đảm bảo bộ chấm eval đúng (trượt với code gốc, qua với lời giải đúng, bắt lời giải sai).
 - `m365-cli.bat eval`: chạy 8 task thật, in bảng PASS/FAIL + thời gian, lưu `evals_results\*.json`.
 
+## Log và báo lỗi
+
+Mỗi lần chạy `m365-cli` (kể cả `login`) ghi một file log riêng: `~/.m365\logs\m365-cli-<ngày>-<giờ>-<pid>.log`
+(nhiều cửa sổ chạy cùng lúc không bao giờ dùng chung một file). Lúc khởi động tool chỉ giữ 30 file mới nhất và tối đa
+50 MB; file của một cửa sổ còn đang chạy không bị xóa. Job agent của daemon ghi log vào `testruns\<id>\m365-cli.log`;
+job session ghi trong `testruns\<id>\home\logs\`.
+
+- Mỗi dòng: `HH:MM:SS.mmm MỨC vùng [phiên] nội dung`; vùng: `start` (phiên bản, Python, Windows, exe hay mã nguồn,
+  thư mục, khóa dự án, cấu hình), `session` (phiên mới / tiếp tục / bị ngắt / đóng, bị từ chối vì Edge profile đang
+  bận), `store` (file hỏng được giữ lại, MEMORY.md đổi mã hóa, ghi kho lỗi, chờ khóa lâu), `backend` (mở trình
+  duyệt, mở trang, đăng nhập, chọn model, gửi, trả lời: giây / số ký tự / đọc từ clipboard, DOM hay chữ hiển thị,
+  thông báo hết lượt, hết thời gian, nút Stop), `agent` (yêu cầu, từng lượt, đổi model, tóm tắt chat, kết thúc),
+  `tool` (tên công cụ, kết quả, thời gian, đường dẫn, lệnh và exit code), `bug`.
+- **Không có nội dung trò chuyện** ở mức `INFO` (mặc định): chỉ kích thước, tên, đường dẫn, lệnh, thời gian, thông
+  báo và lỗi. Mức `DEBUG` (`"log_level": "DEBUG"` trong config.json, hoặc `set M365_CLI_LOG=DEBUG`) thêm 300 ký tự đầu
+  của mỗi yêu cầu, tin gửi và câu trả lời. Khóa cấu hình có chữ token/password/secret/cookie/key được ghi là `***`.
+- Mọi dòng lỗi trên màn hình (`Lỗi: …`) kết thúc bằng **mã lỗi** `(mã E101503-a1b2)`; mã đó nằm trên dòng `ERROR` của
+  log. Lỗi bất ngờ (lỗi của tool) hiện `Lỗi không mong muốn (mã E…): … Chi tiết trong log: <file>`: yêu cầu đó dừng,
+  phiên vẫn chạy tiếp; log có traceback đầy đủ.
+- Không tạo được log (ổ đầy, thư mục chỉ đọc): một dòng cảnh báo, tool vẫn chạy (không ghi log).
+
+**Báo lỗi** khi không gửi được file ra ngoài: chạy `m365-cli bugreport` (hoặc `/bug` trong phiên). Tool in một bản tóm
+tắt ≤ 20 dòng (phiên bản, Windows, 5 lỗi gần nhất kèm mã, đường dẫn file zip) để đọc lại hoặc chép; file
+`~/.m365\bugreports\bugreport-<ngày>-<giờ>.zip` (hoặc `--out <file>`) gồm 10 log mới nhất, `about.txt` (phiên bản,
+cấu hình đã che bí mật, Edge profile, kho dự án), `errors.txt` (50 dòng WARNING/ERROR gần nhất), `session.json`
+(tiêu đề phiên bị ẩn) và `project.json` của phiên gần nhất. Gói **không có nội dung trò chuyện**, trừ khi thêm `--chat`
+(kèm `transcript.md`, `turns.jsonl` và các dòng DEBUG). `bugreport` không mở trình duyệt, không cần Edge profile rảnh
+và chạy được cả khi `config.json` hỏng.
+
 ## Khi có lỗi
 
+- Bất kỳ lỗi nào: ghi lại **mã lỗi** `(mã E…)` trên màn hình, rồi chạy `m365-cli bugreport` (xem mục trên).
 - *"Không tìm thấy ô nhập"*: giao diện đổi hoặc giao diện tiếng Việt → mở Edge (F12) và sửa `selectors.json`.
 - *"Không chọn được model"*: thông báo kèm danh sách model có sẵn; dùng đúng tên đó (`/model GPT-6`).
 - *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli login` (bản mã nguồn: `m365-cli.bat login`).

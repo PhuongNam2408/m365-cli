@@ -20,11 +20,17 @@ from m365_cli import main as cli_main
 from m365_cli import paths, runner
 from m365_cli.agent import Agent
 from m365_cli.backends.base import Backend
+from m365_cli import session as session_mod
 from m365_cli.session import SessionStore
 from m365_cli.tools import Workspace
 from m365_cli.ui import TerminalUI
 
 URL = "https://copilot.cloud.microsoft/chat/conversation/e5862229-b0ab-4374-a1a3-8b8563c51e9b?es=SSR"
+
+
+class ProcessKilled(BaseException):
+    """Stands for the process dying here (a kill, a closed console): not an Exception, so no handler of the program
+    catches it (an ordinary exception inside a request now ends only that request)."""
 
 
 class FakeBackend(Backend):
@@ -145,8 +151,8 @@ class SessionLifecycleTest(ReplBase):
 
     def test_transcript_written_per_exchange(self):
         tool = "[[TOOL list_dir]]\npath: .\n[[END]]"
-        be = FakeBackend([tool, "a1", "a2", RuntimeError("chết giữa chừng")])
-        with self.assertRaises(RuntimeError):
+        be = FakeBackend([tool, "a1", "a2", ProcessKilled("chết giữa chừng")])
+        with self.assertRaises(ProcessKilled):
             self.run_cli(["q1", "q2", "q3"], be)
         (info,) = self.sessions()
         text = (info.dir / "transcript.md").read_text(encoding="utf-8")
@@ -200,8 +206,8 @@ class SessionLifecycleTest(ReplBase):
         self.assertEqual(info.status, "closed")
 
     def test_crashed_previous_session_offers_resume(self):
-        be1 = FakeBackend(["a1", RuntimeError("x")])
-        with self.assertRaises(RuntimeError):
+        be1 = FakeBackend(["a1", ProcessKilled("x")])
+        with self.assertRaises(ProcessKilled):
             self.run_cli(["q1", "q2"], be1)
         be2 = FakeBackend(["b"], open_ok=True)
         self.run_cli(["", "tiếp"], be2)                # Enter = continue the crashed session
@@ -212,8 +218,8 @@ class SessionLifecycleTest(ReplBase):
         self.assertTrue(self.prompts[0].endswith("[Y/n] "))
 
     def test_crashed_previous_session_can_be_declined(self):
-        be1 = FakeBackend([RuntimeError("x")])
-        with self.assertRaises(RuntimeError):
+        be1 = FakeBackend([ProcessKilled("x")])
+        with self.assertRaises(ProcessKilled):
             self.run_cli(["q1"], be1)
         be2 = FakeBackend(["b"])
         self.run_cli(["n", "việc mới"], be2)
@@ -225,17 +231,17 @@ class SessionLifecycleTest(ReplBase):
 
 class GuardedWritesTest(ReplBase):
     def test_store_write_failures_do_not_end_the_chat(self):
+        """Every session write fails (disk full): the chat goes on, the store warns once (Task 4: the one mechanism)."""
         be = FakeBackend(["a1", "a2"])
-        boom = OSError("đĩa đầy")
-        with mock.patch.object(SessionStore, "append_exchange", side_effect=boom), \
-                mock.patch.object(SessionStore, "write_handoff", side_effect=boom), \
-                mock.patch.object(SessionStore, "touch", side_effect=boom):
+        boom = OSError(28, "đĩa đầy")
+        with mock.patch.object(session_mod, "_append", side_effect=boom), \
+                mock.patch.object(session_mod, "write_text_lf", side_effect=boom):
             rc, _ = self.run_cli(["q1", "q2", "/exit"], be)
         self.assertEqual(rc, 0)
         self.assertIn("a1", self.out)
         self.assertIn("a2", self.out)
         self.assertEqual(len(be.sent), 2)
-        self.assertEqual(self.out.count("Không ghi được log phiên"), 1)
+        self.assertEqual(self.out.count("Không ghi được vào kho dự án"), 1)
 
 
 class ResumeTest(ReplBase):

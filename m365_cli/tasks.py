@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+from . import log
 from .paths import StoreBusy, backup_path, file_lock, write_text_atomic
 
 STATUSES = ("pending", "in_progress", "completed", "blocked")
@@ -18,6 +19,8 @@ MAX_TITLE = 300
 MAX_NOTE = 1000
 READ_RETRIES, READ_WAIT = 10, 0.1       # a file another program has open (antivirus, sync) is "busy", not broken
 _SHARING = (32, 33)                      # Windows: ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+_STUCK: set = set()     # broken tasks.json files that could not be set aside, already warned about in this run
+_log = log.get("store")
 
 
 @dataclass
@@ -69,6 +72,7 @@ class TaskList:
             self._recover(f"không đọc được: {ex}")
             return
         if raw is None:
+            _STUCK.discard(self._key())
             return
         try:
             data = json.loads(raw)
@@ -77,6 +81,7 @@ class TaskList:
             if any(t.status not in STATUSES for t in tasks):
                 raise ValueError("trạng thái không hợp lệ")
             self._tasks = tasks
+            _STUCK.discard(self._key())
         except (ValueError, KeyError, TypeError, AttributeError) as ex:
             self._recover(f"file hỏng: {ex}")
 
@@ -93,15 +98,25 @@ class TaskList:
             yield
             self._save()
 
+    def _key(self) -> str:
+        return os.path.normcase(os.path.abspath(self.path))
+
     def _recover(self, why: str) -> None:
+        """Set a broken tasks.json aside (warned each time: a new backup each time). One that cannot be set aside is
+        found again by every read: warned once per run (logged at DEBUG after that), until it reads fine again."""
         bak = backup_path(self.path)
         try:
             os.replace(self.path, bak)
             kept = f"bản cũ giữ ở {bak.name}"
-        except OSError:
+        except OSError as ex:
             self._backup_failed = True
             kept = "không giữ được bản cũ, nên sẽ không ghi đè lên file"
+            if self._key() in _STUCK:
+                _log.debug(f"{self.path} vẫn hỏng và chưa giữ được bản cũ ({ex})")
+                return
+            _STUCK.add(self._key())
         self._warning = f"Danh sách việc ({self.path.name}) {why}; bắt đầu danh sách trống ({kept})."
+        _log.warning(f"{self.path}: {self._warning}")
 
     def take_warning(self) -> str:
         """The recovery warning, once (then empty). Never reads the file: a busy store raised its error already."""

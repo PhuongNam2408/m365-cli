@@ -12,8 +12,11 @@ import sys
 import time
 from pathlib import Path
 
+from . import log
+
 REPLACE_RETRIES, REPLACE_WAIT = 20, 0.05     # Windows: os.replace fails while another process has the target open
 LOCK_POLL = 0.05
+LOCK_LOG_WAIT = 2.0         # a store lock waited for longer than this is logged
 INSTANCE_WAIT = 1.0         # a busy Edge profile is tried this long: a window that is just ending (or was killed and
                             # whose lock Windows has not dropped yet) lets go meanwhile
 _WINDOWS = os.name == "nt"
@@ -26,6 +29,9 @@ Thư mục này do m365-cli tạo; mọi trạng thái của công cụ nằm �
 
 - `config.json`: cấu hình chung (config.json cạnh chương trình vẫn được ưu tiên).
 - `edge-profile/`: hồ sơ Edge đã đăng nhập Copilot.
+- `logs/`: log chẩn đoán, mỗi lần chạy một file `m365-cli-<ngày>-<giờ>-<pid>.log` (giữ 30 file mới nhất, tối đa
+  50 MB); không có nội dung trò chuyện trừ khi đặt mức DEBUG.
+- `bugreports/`: các gói `m365-cli bugreport` / `/bug` (file zip để báo lỗi).
 - `skills/<tên>/SKILL.md`: skill của bạn, dùng cho mọi dự án.
 - `.m365-cli-cache/`: chỉ mục tài liệu (--docs).
 - `projects/<tên-thư-mục>-<băm>/`: kho riêng của từng dự án:
@@ -156,12 +162,17 @@ def file_lock(path: Path, timeout: float = 10.0):
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o666)
     try:
-        deadline = time.monotonic() + timeout
+        began = time.monotonic()
+        deadline = began + timeout
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
+                log.get("store").warning(f"khóa {lock} vẫn bận sau {timeout:g}s")
                 raise StoreBusy(f"Kho dự án đang bận (một tiến trình m365-cli khác đang giữ khóa {lock}); "
                                 "thử lại sau.")
             time.sleep(LOCK_POLL)
+        waited = time.monotonic() - began
+        if waited > LOCK_LOG_WAIT:
+            log.get("store").info(f"chờ khóa {lock.name} {waited:.1f}s")
         try:
             yield
         finally:

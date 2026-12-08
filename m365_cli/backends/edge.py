@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .. import log
 from . import page_js as js
 from .base import Backend, BackendError, ChatLeftError, ModelLimitError, Progress
 
@@ -29,6 +30,12 @@ BROWSER_ARGS = [
 ]
 
 
+_log = log.get("backend")
+# what a page that failed to load shows, without the conversation: title, alerts and headings only (≤ 300 chars)
+PAGE_PROBLEM_JS = """() => { const t = [document.title];
+  for (const e of document.querySelectorAll('[role=alert], h1, h2, #loginHeader, [data-testid*=error]'))
+    if (e.innerText) t.push(e.innerText);
+  return t.join(' | ').replace(/\\s+/g, ' ').slice(0, 300); }"""
 _GOTO_RETRY_DELAYS = (2, 5, 10)    # seconds before retries 1..3 of a failed navigation (tests patch this)
 _NET_ERR_RE = re.compile(r"net::ERR_[A-Z0-9_]+")
 
@@ -115,6 +122,7 @@ class EdgeBackend(Backend):
             from playwright.sync_api import sync_playwright
         except ImportError:
             raise BackendError("Chưa cài Playwright: .venv\\Scripts\\pip install -r requirements.txt")
+        t0 = time.time()
         self._pw = sync_playwright().start()
         args = list(BROWSER_ARGS)
         if not self.headless:
@@ -131,11 +139,15 @@ class EdgeBackend(Backend):
         except Exception as ex:  # noqa: BLE001
             self._pw.stop()
             self._pw = None
+            _log.warning(f"không mở được trình duyệt {self.channel} (profile {self.profile_dir}): "
+                         + " | ".join(str(ex).splitlines()[:6]))
             msg = str(ex).splitlines()[0]
             raise BackendError(f"Không mở được trình duyệt ({self.channel}). Có thể cửa sổ của tool "
                                f"đang mở sẵn ở terminal khác. Chi tiết: {msg}")
         self.ctx.add_init_script(js.CLIPBOARD_HOOK)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        _log.info(f"mở trình duyệt {self.channel} (headless={self.headless}, window={self.window}, "
+                  f"profile {self.profile_dir}) sau {time.time() - t0:.1f}s")
 
     def spawn_child(self) -> "EdgeBackend":
         """A new tab in the same browser context (same login), opened on a new chat with the parent's
@@ -151,6 +163,7 @@ class EdgeBackend(Backend):
         child._owns_browser = False
         child.ctx = self.ctx
         child.page = self.ctx.new_page()
+        _log.info("mở tab con cho subagent")
         child._parent = self
         self._children.append(child)
         try:
@@ -169,22 +182,22 @@ class EdgeBackend(Backend):
             try:
                 if page:
                     page.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as ex:  # noqa: BLE001
+                _log.warning(f"đóng tab con lỗi: {type(ex).__name__}: {ex}")
             return
         for child in list(self._children):
             child.close()
         try:
             if self.ctx:
                 self.ctx.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as ex:  # noqa: BLE001 - ending anyway: a browser that will not close is a log line
+            _log.warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {ex}")
         finally:
             try:
                 if self._pw:
                     self._pw.stop()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as ex:  # noqa: BLE001
+                _log.warning(f"dừng Playwright lỗi: {type(ex).__name__}: {ex}")
             self.ctx = self.page = self._pw = None
 
     # ---------------------------------------------------------------- helpers
@@ -218,12 +231,17 @@ class EdgeBackend(Backend):
         attempts = len(_GOTO_RETRY_DELAYS) + 1
         for attempt in range(attempts):
             try:
+                t0 = time.time()
                 self.page.goto(url)
+                _log.info(f"mở {url} sau {time.time() - t0:.1f}s" + (f" (lần {attempt + 1})" if attempt else ""))
                 return
             except Exception as ex:  # noqa: BLE001 - Playwright's classes are not imported (py3.9 without playwright)
                 text = str(ex)
                 m = _NET_ERR_RE.search(text)
                 timed_out = type(ex).__name__ == "TimeoutError" or "Timeout" in text
+                _log.warning(f"mở {url} lần {attempt + 1}/{attempts} lỗi: " + (str(text).splitlines() or [""])[0][:300]
+                             + (f"; thử lại sau {_GOTO_RETRY_DELAYS[attempt]}s"
+                                if (m or timed_out) and attempt < attempts - 1 else ""))
                 if not (m or timed_out):
                     raise BackendError(f"Không mở được Copilot: {ex}") from ex
                 if attempt == attempts - 1:
@@ -231,6 +249,19 @@ class EdgeBackend(Backend):
                     raise BackendError(f"Không mở được Copilot: lỗi mạng ({what}) sau {attempts} lần thử. "
                                        "Kiểm tra kết nối mạng / VPN rồi thử lại.") from ex
                 time.sleep(_GOTO_RETRY_DELAYS[attempt])
+
+    def _page_problem(self, what: str) -> None:
+        """Log where the page is and the error text it shows (title, alerts, headings; never the conversation)."""
+        try:
+            url = self.page.url
+            shown = self.page.evaluate(PAGE_PROBLEM_JS)
+        except Exception as ex:  # noqa: BLE001
+            url, shown = "?", f"(không đọc được trang: {type(ex).__name__})"
+        _log.warning(f"{what}: trang {url}; chữ hiển thị: \"{shown}\"")
+
+    def _login_step(self, step: str) -> None:
+        self.login_log.append(step)
+        (_log.warning if "password" in step else _log.info)(f"đăng nhập: {step}")
 
     # ---------------------------------------------------------------- API
     def login(self) -> None:
@@ -264,13 +295,13 @@ class EdgeBackend(Backend):
                 continue
             try:
                 if self.page.locator("input[type=password]:visible, input[name=otc]:visible").count():
-                    self.login_log.append("password/code requested")
+                    self._login_step("password/code requested (dừng: không bao giờ nhập mật khẩu/mã)")
                     self.debug_dump("login_password")
                     raise BackendError("Microsoft yêu cầu nhập mật khẩu/mã xác thực. Hãy chạy: m365-cli login")
                 kmsi = self.page.locator("#idBtn_Back:visible")
                 if self.page.locator("#KmsiDescription, #KmsiCheckboxField").count() and kmsi.count():
                     kmsi.first.click(timeout=5000)          # "Stay signed in?" -> No
-                    self.login_log.append("kmsi: No")
+                    self._login_step("kmsi: No")
                     time.sleep(2)
                     continue
                 tile = None
@@ -285,7 +316,7 @@ class EdgeBackend(Backend):
                             tile = loc.first
                 if tile is not None:
                     tile.click(timeout=5000)                 # trusted mouse click, not el.click()
-                    self.login_log.append(f"picked {self.account}")
+                    self._login_step(f"picked {self.account}")
                     time.sleep(min(30, 3 * 2 ** picks))
                     picks += 1
                     just_picked = True
@@ -294,7 +325,7 @@ class EdgeBackend(Backend):
             except BackendError:
                 raise
             except Exception as ex:  # noqa: BLE001 - page navigating mid-check
-                self.login_log.append(f"retry: {type(ex).__name__}")
+                self._login_step(f"retry: {type(ex).__name__}")
             time.sleep(1)
 
     def new_chat(self) -> None:
@@ -304,6 +335,7 @@ class EdgeBackend(Backend):
             self._pass_account_picker()
         if self._find("input", timeout=60) is None:
             self.debug_dump("new_chat")
+            self._page_problem("không thấy ô nhập của Copilot")
             if self._on_login_page():
                 steps = "; ".join(getattr(self, "login_log", []) or []) or "không có bước nào"
                 raise BackendError(f"Chưa đăng nhập hoặc phiên đã hết hạn (đã thử: {steps}). Chạy: m365-cli login")
@@ -322,6 +354,7 @@ class EdgeBackend(Backend):
                     self.set_model(self.model)
                     if self.model != wanted:
                         self.model_warning = f"Model {wanted} {why()}; dùng {self.current_model}"
+                        _log.warning(f"model: {self.model_warning}")
                     break
                 except BackendError as ex:
                     if self.model == wanted:
@@ -329,6 +362,7 @@ class EdgeBackend(Backend):
                     # disabled or failed for any other reason: walk the rest of the chain
                     if not self.use_next_model():   # exhausted (or the chain reaches the page default)
                         self.model_warning = f"Model {wanted} {why()}; dùng model mặc định của Copilot"
+                        _log.warning(f"model: {self.model_warning}")
                         break
 
     @property
@@ -357,12 +391,15 @@ class EdgeBackend(Backend):
             deadline = time.time() + self.open_chat_wait
             while not shown():
                 if time.time() >= deadline:
+                    _log.info(f"mở lại chat {cid}: không thấy cuộc chat sau {self.open_chat_wait:g}s")
                     return False
                 time.sleep(0.3)
             time.sleep(1.0)                    # the page may still redirect right after it renders: check again
             ok = shown() and self._find("input", timeout=30) is not None
-        except Exception:  # noqa: BLE001 - login needed, navigation failed...: the caller starts a new chat
+        except Exception as ex:  # noqa: BLE001 - login needed, navigation failed...: the caller starts a new chat
+            _log.warning(f"mở lại chat {cid} lỗi: {type(ex).__name__}: {' '.join(str(ex).split())[:200]}")
             return False
+        _log.info(f"mở lại chat {cid}: {'được' if ok else 'không được (trang không còn cuộc chat đó)'}")
         if ok:
             self._prev_raw = self._prev_dom = None
             self._select_configured_model()      # the reopened chat shows the page default: apply -m / config / chain
@@ -375,6 +412,7 @@ class EdgeBackend(Backend):
             return None
         self._chain_pos += 1
         self.model = self._chain[self._chain_pos]
+        _log.info(f"model kế tiếp cho chat mới: {self.model or 'mặc định'}")
         return self.model
 
     def switch_model_in_chat(self):
@@ -403,6 +441,7 @@ class EdgeBackend(Backend):
                 same = False
             if not same:
                 self.model, self._chain_pos, self.current_model = saved
+                _log.warning("đổi model trong chat: trang đã rời cuộc chat")
                 raise ChatLeftError("Trang đã rời khỏi cuộc chat sau khi chọn model.")
             return active
         return None
@@ -411,6 +450,7 @@ class EdgeBackend(Backend):
         """Select a model by its menu name (e.g. 'Opus 5.5'). Returns the model now active."""
         res = self.page.evaluate(js.SELECT_MODEL_JS, name)
         if res and res.get("error") == "disabled":
+            _log.info(f"chọn model '{name}': bị khóa (disabled)")
             raise _ModelDisabled(f"Model '{name}' đang bị khóa (disabled).")
         if not res or not res.get("ok"):
             self.debug_dump("set_model")
@@ -419,11 +459,13 @@ class EdgeBackend(Backend):
                 detail = f" Có sẵn: {', '.join(res['available'])}"
             elif res and res.get("error"):
                 detail = f" ({res['error']}; nút menu thấy được: {res.get('buttons')}; lang={res.get('lang')})"
+            _log.warning(f"chọn model '{name}' không được.{detail}")
             raise BackendError(f"Không chọn được model '{name}'.{detail}")
         self.model = name
         if name in self._chain:
             self._chain_pos = self._chain.index(name)
         self.current_model = res.get("model")
+        _log.info(f"chọn model '{name}' → '{self.current_model}'")
         return self.current_model
 
     def debug_dump(self, tag: str) -> None:
@@ -464,12 +506,19 @@ class EdgeBackend(Backend):
         if s:
             try:
                 self.page.locator(s).first.click(timeout=2000)
-            except Exception:  # noqa: BLE001
-                pass
+                _log.info("bấm Stop của Copilot (Ctrl+C)")
+            except Exception as ex:  # noqa: BLE001
+                _log.info(f"bấm Stop lỗi: {type(ex).__name__}")
+        else:
+            _log.info("Ctrl+C: không thấy nút Stop")
 
     def send(self, text: str, progress=None) -> str:
         sel = self._find("input", timeout=30)
         if sel is None:
+            try:
+                _log.warning(f"gửi: không thấy ô nhập (trang {self.page.url})")
+            except Exception:  # noqa: BLE001
+                pass
             if self._on_login_page():
                 raise BackendError("Phiên đăng nhập đã hết hạn. Chạy: m365-cli login")
             raise BackendError("Không tìm thấy ô nhập của Copilot (selectors.json > input).")
@@ -482,8 +531,10 @@ class EdgeBackend(Backend):
         before_notice = st0.get("notice") or None
         before_text = st0["reply"]["text"] if st0["reply"] else ""
 
+        _log.info(f"gửi {len(text)} ký tự")
         n = self.page.evaluate(js.PASTE_JS, [sel, text])
         if n is None or n < min(len(text.strip()), 10) // 2:
+            _log.info("ô nhập không nhận dán: gõ bằng bàn phím")
             # paste event not accepted: fall back to native text insertion
             self.page.locator(sel).first.click()
             self.page.keyboard.press("Control+A")
@@ -501,10 +552,12 @@ class EdgeBackend(Backend):
         while self._stop_visible():
             if time.time() - t0 > limit:
                 self.debug_dump("busy")
+                _log.warning(f"Copilot vẫn trả lời tin trước sau {limit:g}s: không gửi được")
                 raise BackendError("Copilot vẫn đang trả lời tin trước, không gửi được tin mới.")
             if progress:
                 progress(Progress("waiting", time.time() - t0, 0))
             time.sleep(self.poll)
+        _log.info(f"đã chờ Copilot trả lời xong tin trước {time.time() - t0:.1f}s")
 
     @staticmethod
     def _is_new_reply(st, before_id, before_text) -> bool:
@@ -545,13 +598,17 @@ class EdgeBackend(Backend):
                 if time.time() >= end:
                     break
                 time.sleep(self.poll)
+            _log.info(f"tin nhắn chưa rời ô nhập sau {self.send_verify_secs:g}s (lần bấm Gửi {attempt}/2)")
         self.debug_dump("not_sent")
         raise BackendError("Không gửi được tin nhắn: ô nhập vẫn còn nội dung.")
 
     def _notice_reply(self, notice: str) -> str:
         """A notice card is the reply; one that says the model's quota is used up raises ModelLimitError."""
+        _log.info(f"thông báo của Copilot ({len(notice)} ký tự): \"{' '.join(notice.split())[:600]}\"")
         if len(notice) <= 600 and "[[TOOL" not in notice:
             if is_limit_notice(notice, self.sel.get("limit_patterns", [])):
+                _log.info("thông báo là hết lượt model" + (" (Copilot đã tự chuyển sang Auto)"
+                                                         if "now using auto" in _norm_notice(notice) else ""))
                 err = ModelLimitError("Model đã hết lượt: " + notice.strip()[:200])
                 err.auto_switched = "now using auto" in _norm_notice(notice)
                 raise err
@@ -626,6 +683,7 @@ class EdgeBackend(Backend):
             if self._stop_requested:
                 self._click_stop()
                 if time.time() - t0 > 3 and not is_new(st):
+                    _log.info(f"dừng chờ trả lời (Ctrl+C) sau {time.time() - t0:.1f}s")
                     raise KeyboardInterrupt
             if is_new(st):
                 break
@@ -634,7 +692,9 @@ class EdgeBackend(Backend):
             if n:
                 return self._notice_reply(n)
             if time.time() > deadline:
-                self.debug_dump(give_up_tag(st))
+                tag = give_up_tag(st)
+                self.debug_dump(tag)
+                _log.warning(f"hết thời gian chờ trả lời ({tag}) sau {time.time() - t0:.0f}s")
                 raise BackendError("Copilot không trả lời (hết thời gian chờ). Xem cửa sổ trình duyệt.")
             tick("waiting", 0)
             time.sleep(self.poll)
@@ -651,9 +711,12 @@ class EdgeBackend(Backend):
             if time.time() > deadline:
                 if not fresh or not text.strip():
                     self.debug_dump("stale" if not fresh else "no_text")
+                    _log.warning(f"hết thời gian chờ trả lời ({'stale' if not fresh else 'no_text'}) sau "
+                                 f"{time.time() - t0:.0f}s")
                     raise BackendError("Copilot không trả lời (hết thời gian chờ).")
                 if time.time() >= hard_cap:
                     self.debug_dump("hard_cap")
+                _log.warning(f"trả lời chưa xong sau {time.time() - t0:.0f}s (hết thời gian chờ): lấy phần đã có")
                 break
             time.sleep(self.poll)
             st = self._state()
@@ -679,6 +742,7 @@ class EdgeBackend(Backend):
             if time.time() - since >= quiet:
                 break
         if self._stop_requested:
+            _log.info(f"dừng trả lời (Ctrl+C) sau {time.time() - t0:.1f}s")
             raise KeyboardInterrupt
         tick("copying", len(text))
         # 3) the raw text via the Copy button of THIS reply (full code blocks), else from the DOM
@@ -696,11 +760,16 @@ class EdgeBackend(Backend):
             if time.time() >= end:
                 break
             time.sleep(0.3)
+        via = "clipboard"
         if not raw:
+            via = "DOM"
             raw = self.page.evaluate(js.DOM_TEXT_JS, self.sel["response"]) or ""
         if not raw.strip():
+            via = "chữ hiển thị"
             raw = text or ""   # a visible reply is never lost
         if not raw.strip():
+            _log.warning(f"trả lời rỗng sau {time.time() - t0:.1f}s")
             raise BackendError("Copilot trả lời rỗng.")
+        _log.info(f"trả lời sau {time.time() - t0:.1f}s: {len(raw.strip())} ký tự, đọc từ {via}")
         self._prev_raw, self._prev_dom = raw, text
         return raw.strip()

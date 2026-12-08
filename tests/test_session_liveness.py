@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from m365_cli import main as cli_main
 from m365_cli import session
 from m365_cli.session import SessionStore
-from tests.test_session_repl import URL, FakeBackend, ReplBase
+from tests.test_session_repl import URL, FakeBackend, ProcessKilled, ReplBase
 
 OTHER = 4242                      # the pid recorded by "another window"
 
@@ -170,8 +170,8 @@ class ReplLivenessTest(ReplBase):
         return info
 
     def test_session_json_records_the_owner_start_time(self):
-        be = FakeBackend(["a1", RuntimeError("chết giữa chừng")])
-        with self.assertRaises(RuntimeError):
+        be = FakeBackend(["a1", ProcessKilled("chết giữa chừng")])
+        with self.assertRaises(ProcessKilled):
             self.run_cli(["q1", "q2"], be)
         (info,) = self.sessions()
         self.assertEqual((info.status, info.pid), ("active", os.getpid()))

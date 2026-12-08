@@ -377,12 +377,15 @@ class JobRefused(Exception):
 
 
 def _run_agent_job(job: dict) -> int:
+    """An agent job; its diagnostic log is <job>/m365-cli.log (travels with the job's results)."""
+    from . import log
     from .agent import Agent
     from .backends.base import BackendError, ModelLimitError
     from .main import load_config, make_backend, agent_options
     from .tools import Workspace
 
     jid, out = _start_out(job)
+    log.setup(paths.user_dir(), log.level_for({}), path=out / "m365-cli.log")
     result = {"id": jid, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "requests": [], "error": None}
     transcript = open(out / "transcript.jsonl", "a", encoding="utf-8")
     t0 = time.time()
@@ -455,6 +458,7 @@ def _run_agent_job(job: dict) -> int:
         ws_dir = out / "ws"
         _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
         cfg = load_config(paths.config_path())
+        log.started(cfg, None, ws_dir, extra=f"job agent {jid}: {len(job.get('requests') or [])} yêu cầu")
         lock = paths.InstanceLock(paths.profile_dir(cfg))
         try:
             holder = lock.acquire(cwd=ws_dir)
@@ -462,6 +466,8 @@ def _run_agent_job(job: dict) -> int:
             lock, holder = None, None
             ui_log(f"không tạo được file khóa của Edge profile ({ex}); không kiểm tra được m365-cli khác")
         if holder is not None:            # another m365-cli uses the profile: no browser for this job
+            log.get("session").warning(f"từ chối job: Edge profile đang được m365-cli khác dùng (pid "
+                                       f"{holder.get('pid')}, thư mục {holder.get('cwd')}, từ {holder.get('since')})")
             lock, refused = None, True
             raise JobRefused(paths.instance_busy_message(holder))
 
@@ -518,8 +524,10 @@ def _run_agent_job(job: dict) -> int:
                 err = None
             except ModelLimitError as ex:
                 answer, err, limit = "", f"ModelLimitError: {ex}", ex
+                log.report("backend", err, ex)
             except BackendError as ex:
                 answer, err = "", f"BackendError: {ex}"
+                log.report("backend", err, ex)
             if cancelled.is_set():
                 break
             cur_req[0] = None
@@ -550,6 +558,7 @@ def _run_agent_job(job: dict) -> int:
     except Exception as ex:  # noqa: BLE001 - record everything for the post-mortem
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()
+        log.report("start", f"job {jid} dừng vì lỗi: {result['error']}", ex)
     finally:
         done_evt.set()
         if ui is not None:
@@ -557,8 +566,8 @@ def _run_agent_job(job: dict) -> int:
         try:
             if backend:
                 backend.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as ex:  # noqa: BLE001
+            log.get("backend").warning(f"đóng trình duyệt lỗi: {type(ex).__name__}: {ex}")
         if lock is not None:
             lock.release()
         if cancelled.is_set():
@@ -566,6 +575,7 @@ def _run_agent_job(job: dict) -> int:
         result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save()
         transcript.close()
+        log.close()
     if cancelled.is_set():
         return 3
     return 2 if refused else (0 if not result["error"] else 1)

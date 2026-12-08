@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import log
 from .backends.base import Backend, BackendError, ChatLeftError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
@@ -63,6 +64,13 @@ CUT_NOTE = "[... đã cắt {n} ký tự để vừa tin nhắn; hãy gọi lạ
 DROP_NOTE = "[... đã bỏ {n} kết quả công cụ vì tin nhắn quá dài: {names}; hãy gọi lại ít công cụ hơn mỗi lượt]"
 RESULT_END = "[[/RESULT]]"
 RESULT_HEAD_RE = re.compile(r"^\[\[RESULT\s+(\S+)")
+REFUSAL_MARKS = ("bị chặn", "thư mục dữ liệu của m365-cli", "Không được ghi")   # path refusals of the workspace
+_alog, _tlog = log.get("agent"), log.get("tool")
+
+
+def notice_head(ex) -> str:
+    """A notice to put a sentence after: without its own closing punctuation (no "tomorrow.. Chuyển sang")."""
+    return str(ex).rstrip().rstrip(".!?…;:,。 ")
 
 
 def _min_len(r: str) -> int:
@@ -315,19 +323,14 @@ class Agent:
         self.handoff = ""         # summary to carry into the next (new) chat
         self.earlier = ""         # what came before this run's requests: the handoff the session came in with, or the
                                   # summary Copilot wrote since; automatic summaries and the exit handoff chain onto it
-        self._turn_hook_warned = False
+        self._turn_hook_failed = False
+        self._tool_note = ""      # what the running tool wrote (path, bytes), for its log line
 
     # ------------------------------------------------------------------
     def new_chat(self) -> None:
         self.backend.new_chat()
         self._reset_chat()
         self.handoff = ""
-
-    def warn_log_failure(self, ex: Exception) -> None:
-        """Session logging failed: say so once per session, the chat goes on."""
-        if not self._turn_hook_warned:
-            self._turn_hook_warned = True
-            self.ui.status(f"Không ghi được log phiên ({ex}); chat vẫn tiếp tục.")
 
     def resume_chat(self) -> None:
         """The backend has reopened an earlier conversation: it already holds the context, so the next
@@ -366,8 +369,10 @@ class Agent:
                 summary = self._send(HANDOFF_PROMPT, AskStat("(compact)")).strip()
                 if self.is_error_reply(summary):
                     summary = ""
-            except BackendError:
+            except BackendError as ex:
+                _alog.warning(f"Copilot không tóm tắt được ({ex}): dùng bản tóm tắt tự động")
                 summary = ""
+        written = bool(summary)
         if summary:
             summary = self._clean_summary(summary)
             self.earlier = summary          # it sums up everything so far, the earlier handoff included
@@ -376,6 +381,8 @@ class Agent:
             if self.earlier:
                 summary += EARLIER_SEP + strip_handoff_header(self.earlier)
             summary = self._clean_summary(summary)
+        _alog.info(f"tóm tắt chat ({'Copilot viết' if written else 'tự động'}, {len(summary)} ký tự; "
+                   f"chat cũ {self.chat_chars} ký tự, {self.chat_turns} lượt): mở chat mới")
         self.backend.new_chat()
         self._reset_chat()
         self.handoff = summary
@@ -530,27 +537,35 @@ class Agent:
     def _send(self, msg: str, stat: AskStat) -> str:
         msg = self._fit(msg)
         t = time.time()
+        _alog.debug(f"gửi (300 ký tự đầu): {log.clip(msg)}")
         reply = self.backend.send(msg, progress=self.ui.progress)
         if self.is_error_reply(reply):
+            what = " ".join(reply.split())[:200]
             if self._is_throttle(reply):
                 for i, wait in enumerate(THROTTLE_WAITS, 1):
+                    _alog.warning(f"Copilot giới hạn tần suất (\"{what}\"): chờ {wait}s rồi gửi lại ({i}/{len(THROTTLE_WAITS)})")
                     self.ui.status(f"Copilot đang giới hạn tần suất; chờ {wait} giây rồi thử lại ({i}/{len(THROTTLE_WAITS)})…")
                     self._pause(wait)
                     reply = self.backend.send(msg, progress=self.ui.progress)
                     if not self.is_error_reply(reply):
                         break
             else:
+                _alog.warning(f"Copilot báo lỗi (\"{what}\"): gửi lại sau {self.retry_wait:g}s")
                 self.ui.status("Copilot báo lỗi, thử lại…")
                 self._pause(self.retry_wait)
                 reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
                 raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])
         secs = time.time() - t
+        _alog.debug(f"nhận (300 ký tự đầu): {log.clip(reply)}")
         if self.on_turn:
             try:
                 self.on_turn(msg, reply, secs)
-            except Exception as ex:   # logging must never break the chat; tell the user once
-                self.warn_log_failure(ex)
+            except Exception as ex:   # noqa: BLE001 - a bug in the session's bookkeeping must not lose the reply
+                text = log.unexpected(ex, "store")          # (store write failures are the store's own warnings)
+                if not self._turn_hook_failed:
+                    self._turn_hook_failed = True
+                    self.ui.status(text)
         stat.turns.append(TurnStat(secs, len(msg), len(reply), 0))
         self.chat_chars += len(msg) + len(reply)
         self.chat_turns += 1
@@ -589,6 +604,7 @@ class Agent:
             part = leading[0]
             self.ui.status(f"Yêu cầu dài, đang gửi phần {i}/{total}…")
             reply = self._send(part, stat)
+            _alog.info(f"phần {i}/{total}: gửi {stat.turns[-1].sent_chars} ký tự, nhận {len(reply)} ký tự")
             leading.pop(0)              # delivered: never sent again, even if a later part gets a notice
             if parse_reply(reply).calls and not warned:
                 warned = True
@@ -598,6 +614,7 @@ class Agent:
     def ask(self, request: str, recap: str = "") -> str:
         """Handle one user request end-to-end. Returns Copilot's final answer."""
         if self.started and (self.chat_chars >= self.max_chat_chars or self.chat_turns >= self.max_chat_turns):
+            _alog.info(f"chat đã dài ({self.chat_chars} ký tự, {self.chat_turns} lượt): tóm tắt và mở chat mới")
             self.ui.status("Cuộc chat đã dài, đang tóm tắt để chuyển sang chat mới…")
             self.compact()
         stat = AskStat(request)
@@ -610,16 +627,20 @@ class Agent:
         else:
             build = lambda r: r
         leading, msg = self._plan(request, build, recap)
+        _alog.info(f"yêu cầu: {len(request)} ký tự" + (f", gửi thành {len(leading) + 1} phần" if leading else ""))
+        _alog.debug(f"yêu cầu (300 ký tự đầu): {log.clip(request)}")
         self._docs_pending = False
         self.started = True
         format_retries = mangled_run = 0
         steps = switches = 0
+        outcome = "lỗi"
         try:
             while steps < self.max_steps:
                 try:
                     self._send_leading(leading, stat)
                     reply = self._send(msg, stat)
                 except ModelLimitError as ex:
+                    _alog.warning(f"hết lượt model {getattr(self.backend, 'current_model', '') or ''}: {ex}")
                     if switches >= 3:
                         raise
                     switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it
@@ -630,26 +651,36 @@ class Agent:
                         same, left = None, True
                     if same:
                         switches += 1
-                        self.ui.status(f"{ex}. Chuyển sang {same} ngay trong cuộc chat này (giữ nguyên ngữ cảnh)…")
+                        _alog.info(f"đổi sang model {same} ngay trong cuộc chat, gửi lại")
+                        self.ui.status(f"{notice_head(ex)}. Chuyển sang {same} ngay trong cuộc chat này "
+                                       "(giữ nguyên ngữ cảnh)…")
                         continue        # re-send what got the notice, same chat; no step used
                     if getattr(ex, "auto_switched", False) and not left:
                         switches += 1
                         self.backend.current_model = "Auto"
-                        self.ui.status(f"{ex}. Copilot đã tự chuyển cuộc chat này sang Auto; "
+                        _alog.info("Copilot đã tự chuyển cuộc chat sang Auto; gửi lại trong cuộc chat này")
+                        self.ui.status(f"{notice_head(ex)}. Copilot đã tự chuyển cuộc chat này sang Auto; "
                                        "tiếp tục trong cuộc chat này (giữ nguyên ngữ cảnh)…")
                         continue
                     new = self.backend.use_next_model()
                     if new is None:
                         raise
                     switches += 1
-                    self.ui.status(f"{ex}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
+                    _alog.info(f"đổi sang model {new or 'mặc định'}, mở chat mới")
+                    self.ui.status(f"{notice_head(ex)}. Chuyển sang {new or 'mặc định'}, mở chat mới…")
                     self.compact(ask_summary=False)   # never ask the exhausted chat: automatic summary
                     leading, msg = self._plan(request, self._first_builder(), recap)
                     self.started = True
                     continue            # a model switch does not use up a step
                 steps += 1
                 parsed = parse_reply(reply)
-                stat.turns[-1].tools = len(parsed.calls)
+                turn = stat.turns[-1]
+                turn.tools = len(parsed.calls)
+                _alog.info(f"lượt {steps}: gửi {turn.sent_chars} ký tự, nhận {turn.reply_chars} ký tự sau "
+                           f"{turn.copilot_secs:.1f}s; công cụ: {', '.join(c.name for c in parsed.calls) or 'không'}"
+                           + (f"; lỗi định dạng: {len(parsed.errors)}" if parsed.errors else "")
+                           + ("; có vẻ bị giao diện làm hỏng" if not parsed.calls and not parsed.errors
+                              and looks_mangled(reply) else ""))
                 if not parsed.calls:
                     if parsed.errors and format_retries < 2:
                         format_retries += 1
@@ -662,6 +693,7 @@ class Agent:
                         msg = MANGLED_REMINDER
                         continue
                     stat.finished = True
+                    outcome = "xong"
                     return parsed.text or reply
                 mangled_run = 0
                 stat.tool_names.extend(call.name for call in parsed.calls)
@@ -684,9 +716,16 @@ class Agent:
                 if parsed.errors:
                     results.append(FORMAT_REMINDER.format(errors="\n".join(parsed.errors)))
                 msg = fit_results(results, self.backend.max_message_chars)
+            outcome = f"dừng sau {self.max_steps} vòng công cụ (chưa xong)"
+            _alog.warning(outcome)
             return f"(Dừng sau {self.max_steps} vòng công cụ. Gõ 'tiếp tục' để Copilot làm tiếp.)"
+        except KeyboardInterrupt:
+            outcome = "dừng (Ctrl+C)"
+            raise
         finally:
             stat.total_secs = time.time() - t_start
+            _alog.info(f"kết thúc yêu cầu: {outcome} sau {stat.total_secs:.1f}s, {len(stat.turns)} lượt Copilot "
+                       f"({stat.copilot_secs:.1f}s), công cụ {stat.tool_secs:.1f}s")
 
     # ------------------------------------------------------------------
     def undo(self) -> str:
@@ -742,6 +781,43 @@ class Agent:
             raise ToolError(str(ex))
 
     def _run(self, call):
+        """Run one tool call, logged (area tool): returns (ok, body, stop_remaining)."""
+        t = time.time()
+        self._tool_note = ""
+        try:
+            ok, body, stop = self._run_tool(call)
+        except BaseException as ex:
+            _tlog.warning(f"{call.name}: dừng giữa chừng sau {time.time() - t:.2f}s ({type(ex).__name__})")
+            raise
+        self._log_tool(call, ok, body, stop, time.time() - t)
+        return ok, body, stop
+
+    def _log_tool(self, call, ok: bool, body: str, stop: bool, secs: float) -> None:
+        """name, ok/error, secs, result chars; paths and commands, never contents (spec §1)."""
+        a = call.args
+        parts = [f"{call.name}: {'ok' if ok else ('bị từ chối' if stop else 'lỗi')} sau {secs:.2f}s, "
+                 f"kết quả {len(body)} ký tự"]
+        if call.name == "run_command":
+            head = body.split("\n", 1)[0]
+            m = re.match(r"\[exit code (-?\d+)\]", head)
+            parts.append(f'lệnh "{a.get("command", "")}" → ' + (f"exit {m.group(1)}" if m else
+                                                                 ("hết thời gian" if "Hết thời gian" in head else "-")))
+        elif a.get("path"):
+            parts.append(f"path {a.get('path')}")
+        if call.name == "search":
+            parts.append(f"pattern {len(str(a.get('pattern', '')))} ký tự" + (f", glob {a['glob']}" if a.get("glob") else ""))
+        elif call.name == "todo":
+            parts.append(f"action {a.get('action', '')}" + (f" id {a['id']}" if a.get("id") else ""))
+        elif call.name == "skill":
+            parts.append(f"skill {a.get('name', '')}")
+        if self._tool_note:
+            parts.append(self._tool_note)
+        if not ok and not stop and call.name != "run_command":
+            parts.append("lỗi: " + " ".join(body.split())[:200])
+        refused = not ok and any(mark in body for mark in REFUSAL_MARKS)
+        (_tlog.warning if refused else _tlog.info)("; ".join(parts))
+
+    def _run_tool(self, call):
         """Returns (ok, body, stop_remaining)."""
         name, a = call.name, call.args
         label = " ".join(str(v) for k, v in a.items() if k not in ("content", "old", "new"))
@@ -827,6 +903,10 @@ class Agent:
                 if not ok:
                     return False, "Người dùng TỪ CHỐI thay đổi này." + (f" Chỉ dẫn: {note}" if note else ""), True
                 out = self._apply(p, tf)
+                try:
+                    self._tool_note = f"ghi {self.ws.rel(p)} {p.stat().st_size} byte"
+                except OSError:
+                    pass
                 plus = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
                 minus = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
                 self.ui.tool_result(name, True, f"{self.ws.rel(p)} (+{plus} -{minus})")
