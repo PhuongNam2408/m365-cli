@@ -227,10 +227,25 @@ class LegacyProfileNoticeTest(ReplBase):
         (self.app / ".edge-profile").rmdir()
         self.assertEqual(self.notice(), "")
 
+    def test_other_tests_never_see_the_real_legacy_profile(self):
+        """run_cli (nền của các test REPL) trỏ profile cũ vào thư mục tạm: máy có .edge-profile thật cạnh repo cũng không
+        làm thông báo xuất hiện trong output của test khác."""
+        (self.app / ".edge-profile").rmdir()
+        with mock.patch.object(paths, "app_dir", lambda: REPO):
+            real = REPO / ".edge-profile"
+            created = not real.exists()
+            real.mkdir(exist_ok=True)
+            try:
+                rc, _ = self.run_cli(["xin chào"], FakeBackend(["ok"]))
+            finally:
+                if created:
+                    real.rmdir()
+        self.assertEqual(rc, 0, self.out)
+        self.assertNotIn("Edge profile cũ", self.out)
+
     def test_printed_once_at_start(self):
         """m365-cli chat in đúng một lần thông báo đó lúc khởi động."""
-        with mock.patch.object(paths, "app_dir", lambda: self.app):
-            rc, _ = self.run_cli(["xin chào"], FakeBackend(["ok"]))
+        rc, _ = self.run_cli(["xin chào"], FakeBackend(["ok"]))     # run_cli points the legacy profile at root/app
         self.assertEqual(rc, 0, self.out)
         self.assertEqual(self.out.count("Edge profile cũ"), 1, self.out)
 

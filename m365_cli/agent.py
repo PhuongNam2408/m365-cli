@@ -562,7 +562,8 @@ class Agent:
                 self._pause(self.retry_wait)
                 reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
-                raise BackendError(f"Copilot báo lỗi ({self._error_what(reply)})")
+                raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80],
+                                   log_text=f"Copilot báo lỗi ({self._error_what(reply)})")
         secs = time.time() - t
         _alog.debug(f"nhận (300 ký tự đầu): {log.clip(reply)}")
         if self.on_turn:

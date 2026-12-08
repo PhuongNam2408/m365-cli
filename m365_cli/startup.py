@@ -123,7 +123,7 @@ def legacy_profile_notice(cfg: dict) -> str:
     """With M365_HOME set the Edge profile is <M365_HOME>/edge-profile, so an older .edge-profile next to the program
     is not used (a fresh, signed-out profile opens instead): one notice saying so and how to keep the old one; ""
     when it does not apply (the config names a profile, M365_HOME is not set, no old profile)."""
-    old = paths.app_dir() / ".edge-profile"
+    old = paths.legacy_profile()
     if (cfg or {}).get("profile_dir") or not os.environ.get("M365_HOME") or not old.exists():
         return ""
     return (f"Lưu ý: M365_HOME đang được đặt nên m365-cli không dùng Edge profile cũ {old} mà dùng {paths.profile_dir(cfg)} "

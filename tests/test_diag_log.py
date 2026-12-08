@@ -820,10 +820,17 @@ class LogMinorsTest(unittest.TestCase):
             with self.assertRaises(BackendError) as cm:
                 agent.ask("xin chào")
             text = read_logs(self.tmp / "u")
+        self.assertIn("Copilot báo lỗi: Something went wrong BÍ MẬT-2", str(cm.exception))   # the screen keeps the words
         self.assertNotIn("BÍ MẬT", text)
-        self.assertNotIn("BÍ MẬT", str(cm.exception))
         self.assertIn("something went wrong", text.lower())
         self.assertIn("29 ký tự", text)
+        with logging_to(self.tmp / "u2"):                   # the console line, the ERROR line and its traceback
+            shown = log.error_line("backend", f"Lỗi Copilot: {cm.exception}", cm.exception)
+            logged = read_logs(self.tmp / "u2")
+        self.assertIn("BÍ MẬT-2", shown)
+        self.assertNotIn("BÍ MẬT", logged)
+        self.assertIn("BackendError", logged)
+        self.assertIn("29 ký tự", logged)
 
     def test_M4_page_text_is_not_logged_above_debug(self):
         """edge._page_problem: chữ hiển thị trên trang (h1/h2, cảnh báo) chỉ ghi độ dài ở WARNING; chữ chỉ có ở DEBUG."""

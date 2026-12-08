@@ -259,13 +259,18 @@ def inside_user_dir(folder: Path) -> bool:
     return p == ud or p.startswith(ud + os.sep)
 
 
+def legacy_profile() -> Path:
+    """The Edge profile of older installs: .edge-profile next to the program."""
+    return app_dir() / ".edge-profile"
+
+
 def profile_dir(cfg: dict) -> Path:
     """Edge profile: cfg["profile_dir"]; else, with the default user dir, an existing .edge-profile next to the
     program (older installs); else <user dir>/edge-profile. With M365_HOME set the profile lives in that folder
     unless the config names one: a relocated store (a test run, a job's home) never shares the program's profile."""
     if cfg.get("profile_dir"):
         return Path(cfg["profile_dir"])
-    old = app_dir() / ".edge-profile"
+    old = legacy_profile()
     return old if not os.environ.get("M365_HOME") and old.exists() else user_dir() / "edge-profile"
 
 

@@ -196,6 +196,13 @@ def report(area: str, message: str, exc: BaseException | None = None) -> str:
     """Log an ERROR line with a new code (and the traceback when exc is given); returns the code."""
     code = error_code()
     info = (type(exc), exc, exc.__traceback__) if exc is not None else None
+    safe = getattr(exc, "log_text", None)
+    if safe:                                  # the exception's own text is not for the log: say log_text instead
+        message = message.replace(str(exc), safe)
+        try:
+            info = (type(exc), type(exc)(safe), exc.__traceback__)
+        except Exception:  # noqa: BLE001 - an exception class that wants other arguments
+            info = (type(exc), BaseException(safe), exc.__traceback__)
     get(area).error(f"{code} {_one_line(message)}", exc_info=info)
     return code
 

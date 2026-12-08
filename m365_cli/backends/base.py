@@ -5,7 +5,12 @@ from dataclasses import dataclass
 
 
 class BackendError(Exception):
-    pass
+    """A backend failure. str(ex) is what the user sees (and result.json keeps); log_text, when given, is what the
+    log and the bug report say instead (no words of Copilot's reply)."""
+
+    def __init__(self, *args, log_text: str | None = None):
+        super().__init__(*args)
+        self.log_text = log_text
 
 
 class ModelLimitError(BackendError):
