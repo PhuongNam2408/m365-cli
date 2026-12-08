@@ -16,6 +16,7 @@ except ImportError:
 import contextlib
 import io
 import json
+import logging
 import os
 import platform
 import re
@@ -33,6 +34,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import bugreport, log, paths, runner, session
+from m365_cli import main as cli_main
 from m365_cli import tasks as tasks_mod
 from m365_cli.agent import Agent
 from m365_cli.backends.base import BackendError, ModelLimitError
@@ -749,6 +751,240 @@ class PrivacyFixTest(unittest.TestCase):
             self.assertIn(f"{len(r)} ký tự", text)
         self.assertIn("Too many requests right now", text)
         self.assertIn("priority access to the Opus model", text)
+
+
+# ------------------------------------------------------------------------------------------------ Task 7 minors
+class LogMinorsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="m365_t7_")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_M1_unencodable_text_in_one_record_does_not_turn_the_log_off(self):
+        """Một bản ghi có ký tự không mã hóa được (surrogate lẻ trong đường dẫn Windows): ghi dưới dạng \\udcff, các dòng
+        sau vẫn được ghi, không cảnh báo 'không ghi được'."""
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            path = log.setup(self.tmp / "u")
+        try:
+            log.get("agent").info("đường dẫn xấu: C:\\\udcff\udc80.txt")
+            log.get("agent").info("dòng sau đó")
+            self.assertIsNotNone(log.current_path())
+        finally:
+            log.close()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("\\udcff", text)
+        self.assertIn("dòng sau đó", text)
+        self.assertNotIn(log.LOG_OFF, buf.getvalue())
+
+    def test_M1_only_the_failing_record_is_dropped(self):
+        """Một lỗi mã hóa còn sót (UnicodeError khi ghi) chỉ bỏ bản ghi đó, không tắt file log."""
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            path = log.setup(self.tmp / "u")
+        try:
+            try:
+                raise UnicodeEncodeError("utf-8", "x", 0, 1, "lỗi thử")
+            except UnicodeEncodeError:
+                log._handler.handleError(logging_record())
+            self.assertIsNotNone(log.current_path())
+            log.get("agent").info("vẫn ghi")
+        finally:
+            log.close()
+        self.assertIn("vẫn ghi", path.read_text(encoding="utf-8"))
+        self.assertNotIn(log.LOG_OFF, buf.getvalue())
+
+    def test_M5_user_pass_in_urls_is_masked(self):
+        """Giá trị cấu hình có ://user:pass@ (proxy, URL trong danh sách): dòng start và about.txt ghi ://user:***@; mật
+        khẩu thật không ở đâu trong log hay gói báo lỗi."""
+        cfg = {"proxy": "http://bob:s3cret-9@proxy.local:8080", "mirrors": ["https://al:pw-77@h/x", "https://h/y"],
+               "copilot_url": "https://m365.cloud.microsoft/chat"}
+        with logging_to(self.tmp / "u"):
+            log.started(cfg)
+            text = read_logs(self.tmp / "u")
+        self.assertIn("http://bob:***@proxy.local:8080", text)
+        self.assertIn("https://al:***@h/x", text)
+        self.assertIn("https://m365.cloud.microsoft/chat", text)
+        zp, _ = bugreport.make(self.tmp / "u", None, cfg=cfg)
+        with zipfile.ZipFile(zp) as z:
+            blob = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+        for secret in ("s3cret-9", "pw-77"):
+            self.assertNotIn(secret, text + blob)
+        self.assertIn("http://bob:***@proxy.local:8080", blob)
+
+    def test_M4_error_reply_text_is_not_logged_only_pattern_and_length(self):
+        """Câu trả lời ngắn khớp mẫu lỗi (có thể là câu trả lời thật): INFO/WARNING và thông báo lỗi chỉ ghi mẫu khớp và
+        độ dài, không ghi chữ của câu trả lời."""
+        be = ScriptedBackend(["Something went wrong BÍ MẬT-1", "Something went wrong BÍ MẬT-2"])
+        agent = Agent(be, Workspace(str(self.tmp), shell="bash"), Rec(), retry_wait=0)
+        with logging_to(self.tmp / "u"):
+            with self.assertRaises(BackendError) as cm:
+                agent.ask("xin chào")
+            text = read_logs(self.tmp / "u")
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertNotIn("BÍ MẬT", str(cm.exception))
+        self.assertIn("something went wrong", text.lower())
+        self.assertIn("29 ký tự", text)
+
+    def test_M4_page_text_is_not_logged_above_debug(self):
+        """edge._page_problem: chữ hiển thị trên trang (h1/h2, cảnh báo) chỉ ghi độ dài ở WARNING; chữ chỉ có ở DEBUG."""
+        from m365_cli.backends.edge import EdgeBackend
+        b = EdgeBackend("http://127.0.0.1:9/", str(self.tmp / "p"), True, "", _sel={})
+        b.page = mock.Mock(url="https://m365.cloud.microsoft/chat")
+        b.page.evaluate.return_value = "Tiêu đề | BÍ MẬT-TRANG"
+        with logging_to(self.tmp / "u", "INFO"):
+            b._page_problem("không thấy ô nhập")
+            info_text = read_logs(self.tmp / "u")
+        self.assertNotIn("BÍ MẬT", info_text)
+        self.assertIn("22 ký tự", info_text)
+        shutil.rmtree(self.tmp / "u")
+        with logging_to(self.tmp / "u", "DEBUG"):
+            b._page_problem("không thấy ô nhập")
+            self.assertIn("BÍ MẬT-TRANG", read_logs(self.tmp / "u"))
+
+    def test_M8_default_zip_drops_debug_and_chat_zip_keeps_it(self):
+        """Gói mặc định không có dòng DEBUG nào (nói đã bỏ bao nhiêu dòng); --chat giữ nguyên văn DEBUG."""
+        user = self.tmp / "u"
+        with logging_to(user, "DEBUG"):
+            log.get("agent").debug("yêu cầu (300 ký tự đầu): BÍ MẬT-DEBUG")
+            log.get("agent").info("dòng INFO")
+        zp, _ = bugreport.make(user, None)
+        with zipfile.ZipFile(zp) as z:
+            blob = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+        self.assertNotIn("BÍ MẬT-DEBUG", blob)
+        self.assertIn("dòng INFO", blob)
+        self.assertIn("đã bỏ 1 dòng DEBUG", blob)
+        zp2, _ = bugreport.make(user, None, include_chat=True, out=self.tmp / "chat.zip")
+        with zipfile.ZipFile(zp2) as z:
+            self.assertIn("BÍ MẬT-DEBUG", "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.startswith("logs/")))
+
+    def test_M8_second_setup_in_one_process_does_not_duplicate_lines(self):
+        """log.setup hai lần trong một tiến trình: mỗi dòng chỉ vào file hiện tại, đúng một lần; file cũ không nhận thêm."""
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            first = log.setup(self.tmp / "u1")
+            second = log.setup(self.tmp / "u2")
+        try:
+            log.get("agent").info("một dòng duy nhất")
+        finally:
+            log.close()
+        self.assertEqual(second.read_text(encoding="utf-8").count("một dòng duy nhất"), 1)
+        self.assertNotIn("một dòng duy nhất", first.read_text(encoding="utf-8"))
+
+    def test_M8_keyboard_interrupt_passes_through_the_command_wrapper(self):
+        """Ctrl+C trong thân lệnh không bị log.run nuốt thành 'Lỗi không mong muốn'; file log vẫn được đóng."""
+        def body():
+            raise KeyboardInterrupt
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(KeyboardInterrupt):
+            log.run(self.tmp / "u", body)
+        self.assertNotIn("Lỗi không mong muốn", buf.getvalue())
+        self.assertIsNone(log.current_path())
+
+    def test_L_last_record_debug_keeps_the_final_newline_and_the_count(self):
+        """Log mà bản ghi cuối là DEBUG: bản giữ lại vẫn kết thúc bằng xuống dòng và số dòng DEBUG bỏ đi đúng (không
+        thừa một dòng rỗng cuối)."""
+        p = self.tmp / "m365-cli-20261208-101500-1.log"
+        p.write_text("10:15:00.000 INFO    start   [-] bắt đầu\n10:15:01.000 DEBUG   agent   [s] BÍ MẬT\n",
+                     encoding="utf-8")
+        text, dropped = bugreport._read_log(p, False)
+        self.assertEqual((text, dropped), ("10:15:00.000 INFO    start   [-] bắt đầu\n", 1))
+        q = self.tmp / "m365-cli-20261208-101600-1.log"
+        q.write_text("10:16:00.000 INFO    start   [-] a\n10:16:01.000 INFO    agent   [s] b", encoding="utf-8")
+        self.assertEqual(bugreport._read_log(q, False), ("10:16:00.000 INFO    start   [-] a\n10:16:01.000 INFO    agent   [s] b", 0))
+
+
+def logging_record():
+    return logging.LogRecord("m365.agent", logging.INFO, __file__, 1, "x", None, None)
+
+
+class MinorsReplTest(ReplBase):
+    def test_M2_bugreport_failure_line_has_a_code(self):
+        """m365-cli bugreport không ghi được file zip: dòng lỗi có (mã E…) để người dùng còn đọc cho người khác."""
+        blocker = self.root / "la-mot-file"
+        blocker.write_text("x", encoding="utf-8")
+        buf = io.StringIO()
+        with mock.patch.object(paths, "user_dir", lambda: self.root / "user"), redirect_stdout(buf):
+            rc = cli_main.main(["bugreport", "--out", str(blocker / "x.zip"), "--config", str(self.root / "none.json")])
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertRegex(buf.getvalue(), r"không tạo được gói báo lỗi .*\(mã E\d{6}-[0-9a-f]{4}\)")
+
+    def test_M3_broken_config_json_names_the_file(self):
+        """config.json hỏng (JSON sai): một dòng có mã nêu đường dẫn file ('config.json hỏng: <path>'), mã thoát 1, không
+        phải 'Lỗi không mong muốn … JSONDecodeError', không traceback."""
+        bad = self.root / "config.json"
+        bad.write_text("{ không phải json", encoding="utf-8")
+        buf = io.StringIO()
+        with mock.patch.object(paths, "user_dir", lambda: self.root / "user"), redirect_stdout(buf):
+            rc = cli_main.main(["-C", str(self.work), "--config", str(bad), "-p", "x"])
+        out = buf.getvalue()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"config.json hỏng: {bad}", out)
+        self.assertRegex(out, r"\(mã E\d{6}-[0-9a-f]{4}\)")
+        self.assertNotIn("Lỗi không mong muốn", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_M7_cd_failing_after_close_reopens_the_old_project(self):
+        """/cd mà open_project / make_agent ném lỗi sau khi phiên cũ đã đóng: báo lỗi có mã, quay lại dự án cũ với phiên
+        mới (không dùng tiếp một phiên đã CLOSED); yêu cầu sau đó vẫn chạy trong dự án cũ."""
+        other = self.root / "other"
+        other.mkdir()
+        be = FakeBackend(["trả lời"])
+        real = cli_main.SessionRepl.make_agent
+        calls = []
+
+        def flaky(self_):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("make_agent hỏng")
+            return real(self_)
+        with mock.patch.object(cli_main.SessionRepl, "make_agent", flaky):
+            rc, _ = self.run_cli([f"/cd {other}", "câu hỏi", "/project"], be)
+        self.assertEqual(rc, 0, self.out)
+        self.assertRegex(self.out, r"make_agent hỏng.*\(mã E\d{6}-[0-9a-f]{4}\)")
+        self.assertIn(f"Quay lại {self.work} với một phiên mới", self.out)
+        self.assertIn(f"Dự án: {self.work}", self.out)
+        self.assertNotIn("Lỗi không mong muốn", self.out)
+        self.assertEqual(len(be.sent), 1)
+        infos = sorted(self.sessions(), key=lambda i: i.id)
+        self.assertEqual(sorted((i.status, i.requests) for i in infos), [("closed", 0), ("closed", 1)])
+        self.assertFalse(self.store_dir(other).exists() and self.sessions(other))
+
+    def test_M7_cd_failing_and_reopen_failing_exits_cleanly(self):
+        """/cd lỗi rồi mở lại dự án cũ cũng lỗi: một dòng có mã, thoát gọn (mã 1), không tiếp tục dùng phiên đã đóng."""
+        other = self.root / "other"
+        other.mkdir()
+        be = FakeBackend(["trả lời"])
+        real = cli_main.SessionRepl.make_agent
+        calls = []
+
+        def flaky(self_):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("make_agent hỏng")
+            return real(self_)
+        real_new, news = cli_main.SessionRepl.start_new_session, []
+
+        def new_session(self_):
+            news.append(1)
+            if len(news) == 2:
+                raise RuntimeError("mở lại hỏng")
+            return real_new(self_)
+        with mock.patch.object(cli_main.SessionRepl, "make_agent", flaky), \
+                mock.patch.object(cli_main.SessionRepl, "start_new_session", new_session):
+            rc, _ = self.run_cli([f"/cd {other}", "câu hỏi"], be)
+        self.assertEqual(rc, 1, self.out)
+        self.assertRegex(self.out, r"mở lại hỏng.*\(mã E\d{6}-[0-9a-f]{4}\)")
+        self.assertEqual(be.sent, [])
+        self.assertNotIn("Traceback", self.out)
+
+    def test_M8_keyboard_interrupt_in_a_command_ends_the_session_cleanly(self):
+        """Ctrl+C ném ra từ một lệnh (handle): đi xuyên qua vòng bảo vệ lỗi bất ngờ, không thành 'Lỗi không mong muốn';
+        phiên được đóng bình thường."""
+        with mock.patch.object(cli_main.SessionRepl, "handle", side_effect=KeyboardInterrupt):
+            rc, _ = self.run_cli(["/gì đó"], FakeBackend(["x"]))
+        self.assertEqual(rc, 0, self.out)
+        self.assertNotIn("Lỗi không mong muốn", self.out)
+        self.assertEqual([i.status for i in self.sessions()], ["closed"])
 
 
 if __name__ == "__main__":

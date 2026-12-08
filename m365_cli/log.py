@@ -24,6 +24,7 @@ KEEP_FILES, KEEP_BYTES = 30, 50 * 1024 * 1024       # retention of <user dir>/lo
 CONTENT_CHARS = 300                                 # DEBUG: characters kept of a request / message / reply
 LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "WARNING": logging.WARNING}
 SECRET_KEY_RE = re.compile(r"token|password|secret|cookie|key", re.I)
+URL_PASSWORD_RE = re.compile(r"(://[^/\s:@]+:)[^/\s@]+@")
 LOG_OFF = "chương trình vẫn chạy nhưng không ghi log"
 _OFF = logging.CRITICAL + 10                        # no file log: nothing is even formatted
 
@@ -46,11 +47,12 @@ def _say(text: str) -> None:
 
 class _FileHandler(logging.FileHandler):
     """A file handler whose first write failure (disk full, file gone read-only) prints one warning and turns the
-    file log off; a record that cannot be formatted (a bug in a log call) is dropped."""
+    file log off; a record that cannot be formatted (a bug in a log call) or encoded (a lone surrogate in a Windows
+    path) is dropped alone, the log goes on."""
 
     def handleError(self, record) -> None:
         err = sys.exc_info()[1]
-        if not isinstance(err, (OSError, ValueError)) or self is not _handler:
+        if isinstance(err, UnicodeError) or not isinstance(err, (OSError, ValueError)) or self is not _handler:
             return
         _disable(f"không ghi được vào file log {self.baseFilename} ({err})")
 
@@ -96,7 +98,7 @@ def setup(user_dir: Path, level: str = "INFO", path: Path | None = None) -> Path
         else:
             path = Path(path)
             path.parent.mkdir(parents=True, exist_ok=True)
-        handler = _FileHandler(str(path), mode="a", encoding="utf-8")
+        handler = _FileHandler(str(path), mode="a", encoding="utf-8", errors="backslashreplace")
     except OSError as ex:
         _say(f"không tạo được file log trong {folder or Path(path).parent} ({ex}); {LOG_OFF}.")
         return None
@@ -153,7 +155,7 @@ def prune(folder: Path, own: Path | None = None) -> None:
     """Keep the newest KEEP_FILES logs (by modification time) within KEEP_BYTES; older ones are deleted. Only files
     named like m365-cli logs inside `folder`; never `own`, never the file of a process still running (its pid is in
     the name), and a file that cannot be deleted (open elsewhere on Windows) is left."""
-    from .session import pid_alive
+    from .procinfo import pid_alive
     try:
         files = []
         for p in Path(folder).iterdir():
@@ -220,11 +222,14 @@ def clip(text) -> str:
 
 # ------------------------------------------------------------------------------------------------ about this run
 def redact(value):
-    """A copy of a config value with every value under a key holding token/password/secret/cookie/key as ***."""
+    """A copy of a config value with every value under a key holding token/password/secret/cookie/key as ***, and
+    the password of every ://user:password@ inside a string value as ***."""
     if isinstance(value, dict):
         return {k: "***" if SECRET_KEY_RE.search(str(k)) else redact(v) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v) for v in value]
+    if isinstance(value, str):
+        return URL_PASSWORD_RE.sub(r"\1***@", value)
     return value
 
 

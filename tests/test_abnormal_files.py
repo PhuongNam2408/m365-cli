@@ -24,7 +24,7 @@ from m365_cli import main as cli_main
 from m365_cli import paths, session
 from m365_cli import tasks as tasks_mod
 from m365_cli.agent import Agent
-from m365_cli.session import MemoryChanged, SessionStore, decode_any, keep_newest_lines, read_text_any
+from m365_cli.session import MemoryChanged, SessionStore, decode_any, keep_newest_lines
 from m365_cli.tasks import TaskList
 from m365_cli.tools import Workspace
 from tests import abnormal_helpers as H
@@ -152,11 +152,6 @@ class OddMemoryEncodingTest(FilesCase):
         self.assertEqual(decode_any(to_cp1258("Việt"))[:2], ("Việt", "cp1258"))
         self.assertEqual(decode_any(b"\x81\x8a\x8d x")[1:], ("latin-1", False))      # bytes cp1258 does not define
         self.assertEqual(decode_any(b"a\x00b\x07c\td\n"), ("abc\td\n", "utf-8", True))
-
-    def test_read_text_any_reads_a_file(self):
-        p = self.tmp / "x.md"
-        p.write_bytes("Đà Nẵng\x00".encode("utf-8"))
-        self.assertEqual(read_text_any(p), ("Đà Nẵng", "utf-8"))
 
     def test_memory_warning_is_set_once_and_cleared_when_taken(self):
         self.write_memory(to_cp1258("Việt\n"))

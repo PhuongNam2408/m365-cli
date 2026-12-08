@@ -314,7 +314,9 @@ def main(argv=None) -> int:
 
     from .agent import Agent, NullUI
     from . import paths
+    from .confirm import c
     from .main import APP_DIR, load_config, make_backend
+    from .startup import EXIT_REFUSED, take_profile
     from .tools import Workspace
 
     ap = argparse.ArgumentParser(prog="m365-cli eval")
@@ -325,7 +327,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     tasks = [BY_NAME[n] for n in args.tasks] if args.tasks else TASKS
     cfg = load_config(Path(args.config))
-    backend = make_backend(cfg, args)
+    lock, holder = take_profile(paths.profile_dir(cfg), Path.cwd())      # the same Edge profile as chat / login
+    if holder is not None:
+        print(c(paths.instance_busy_message(holder), "31"))
+        return EXIT_REFUSED
+    backend = None
 
     class EvalUI(NullUI):
         def progress(self, p):
@@ -334,6 +340,7 @@ def main(argv=None) -> int:
 
     results = []
     try:
+        backend = make_backend(cfg, args)
         backend.start()
         for task in tasks:
             print(f"▶ {task.name}: {task.prompt[:70]}")
@@ -362,7 +369,10 @@ def main(argv=None) -> int:
                 results.append(res)
                 print(f"\r  {'PASS' if ok else 'FAIL'} · {res['secs']}s · {res['turns']} lượt" + (f" · {why}" if why else ""))
     finally:
-        backend.close()
+        if backend is not None:
+            backend.close()
+        if lock is not None:
+            lock.release()
 
     passed = sum(r["ok"] for r in results)
     turns = [x for r in results for x in r["turn_secs"]]

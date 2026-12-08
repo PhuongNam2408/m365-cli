@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import log
 from .paths import StoreBusy, backup_path, file_lock, write_bytes_atomic, write_text_atomic, write_text_lf
+from .procinfo import pid_alive, process_start     # noqa: F401 - their old home: still importable from here
 
 SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED, BROKEN = "active", "closed", "crashed", "broken"
@@ -28,6 +29,11 @@ _log = log.get("store")
 
 STORE_FAILED = "Không ghi được vào kho dự án"
 STORE_FAILED_TAIL = "; phiên này tiếp tục nhưng không lưu được lịch sử/bộ nhớ."
+
+
+def busy_text(session_id: str, pid) -> str:
+    """The one sentence for a session that is open in another window (start-up, --resume, /resume, claim)."""
+    return f"Phiên {session_id} đang mở ở cửa sổ khác (pid {pid})."
 
 
 class SessionBusy(Exception):
@@ -65,12 +71,6 @@ def decode_any(raw: bytes) -> tuple:
                 continue
     clean = _CONTROL.sub("", text)
     return clean, enc, clean != text
-
-
-def read_text_any(path: Path) -> tuple:
-    """(text, encoding used) of a text file in any of the encodings decode_any knows; control characters removed."""
-    text, enc, _ = decode_any(Path(path).read_bytes())
-    return text, enc
 
 
 def _guarded(fn):
@@ -115,87 +115,6 @@ class SessionInfo:
         d = asdict(self)
         d.pop("dir")
         return d
-
-
-def _kernel32():
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    return k32
-
-
-def _probe_nt(pid: int) -> tuple:
-    """Windows: (running, creation time) through one OpenProcess handle. Access denied: the process exists but
-    its creation time cannot be read. (os.kill(pid, 0) is NOT usable on Windows: signal 0 is CTRL_C_EVENT.)"""
-    import ctypes
-    from ctypes import wintypes
-    PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_ACCESS_DENIED = 0x1000, 259, 5
-    k32 = _kernel32()
-    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not h:
-        return ctypes.get_last_error() == ERROR_ACCESS_DENIED, None
-    try:
-        code = wintypes.DWORD()
-        if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != STILL_ACTIVE:
-            return False, None
-        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-        if not k32.GetProcessTimes(h, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel),
-                                   ctypes.byref(user)):
-            return True, None
-        return True, (created.dwHighDateTime << 32) | created.dwLowDateTime
-    finally:
-        k32.CloseHandle(h)
-
-
-def _stat_start(stat: str):
-    """Field 22 (start time, clock ticks since boot) of a /proc/<pid>/stat line; None if it is not there. The name
-    in field 2 is in parentheses and may itself hold spaces and ')'."""
-    try:
-        return int(stat.rsplit(")", 1)[1].split()[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _probe_posix(pid: int) -> tuple:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False, None
-    except PermissionError:
-        pass                      # exists, but not ours to signal
-    except OSError:
-        return False, None
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:   # Linux; elsewhere: unknown
-            return True, _stat_start(f.read())
-    except OSError:
-        return True, None
-
-
-def _probe(pid: int) -> tuple:
-    """(is a process with this pid running, its start time as an opaque number or None when unreadable)."""
-    return _probe_nt(pid) if os.name == "nt" else _probe_posix(pid)
-
-
-def process_start(pid: int) -> int:
-    """Start time of a running process, to be stored next to its pid (0 when unknown)."""
-    alive, start = _probe(pid)
-    return start if alive and start else 0
-
-
-def pid_alive(pid: int, start: int = 0) -> bool:
-    """Is the process that recorded (pid, start) still running? A pid now held by a process that started at
-    another time was reused (Windows recycles pids quickly): not alive. start 0 (session.json from before this
-    field) or a start time that cannot be read: the pid alone decides."""
-    if pid <= 0:
-        return False
-    alive, now = _probe(pid)
-    return alive and not (start and now is not None and now != start)
 
 
 def claim(info: SessionInfo) -> None:
@@ -455,7 +374,12 @@ class SessionStore:
         except OSError as ex:       # the store cannot be written at all (read-only): open it in memory only
             try:
                 now = self.load(info.id)
-            except (OSError, ValueError, TypeError):
+            except FileNotFoundError:
+                now = None
+            except OSError as ex2:                  # unreadable: not "unowned" (as in the locked path)
+                raise StoreBusy(f"Không đọc được session.json của phiên {info.id} lúc này ({ex2}); "
+                                "thử lại sau. Phiên không bị đổi.")
+            except (ValueError, TypeError):
                 now = None
             self._take(info, now, take_over)       # a live window keeps its session even without the lock
             self._failed("claim", ex)
@@ -469,7 +393,7 @@ class SessionStore:
             seen = (info.pid, info.pid_start)
             if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
                 log.get("session").warning(f"không nhận phiên {info.id}: đang mở ở pid {now.pid}")
-                raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
+                raise SessionBusy(busy_text(info.id, now.pid))
             for key, value in now.to_json().items():
                 setattr(info, key, value)
         claim(info)

@@ -65,15 +65,16 @@ def _read_log(p: Path, include_chat: bool) -> tuple:
     if include_chat:
         return text, 0
     kept, dropped, keep = [], 0, not cut
-    for line in text.split("\n"):
+    *whole, tail = text.split("\n")          # tail: what follows the last newline ("" when the file ends with one)
+    for line, end in [(l, "\n") for l in whole] + ([(tail, "")] if tail else []):
         m = LINE_RE.match(line.rstrip("\r"))
         if m:
             keep = m.group(2) != "DEBUG"
         if keep:
-            kept.append(line)
+            kept.append(line + end)
         else:
             dropped += 1
-    return "\n".join(kept), dropped
+    return "".join(kept), dropped
 
 
 def _latest_session(store: Path | None, session_id: str | None):
@@ -242,7 +243,7 @@ def command(args, config_path: Path) -> int:
         _, text = make(user_dir, store_for(user_dir, args.cwd), include_chat=bool(args.chat),
                        out=Path(args.out) if args.out else None, cfg=cfg, cfg_note=note)
     except OSError as ex:
-        print(c(f"Lỗi: không tạo được gói báo lỗi ({ex}).", "31"))
+        print(c(log.error_line("bug", f"Lỗi: không tạo được gói báo lỗi ({ex})", ex), "31"))
         return 1
     print(text)
     return 0

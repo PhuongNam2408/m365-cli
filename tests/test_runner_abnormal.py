@@ -416,5 +416,44 @@ class HelperPids(H.AbnormalCase):
         self.assertEqual(child.wait(), 0, child.output())
 
 
+class LiveRegistryTest(JobFixture):
+    def test_run_job_process_appends_its_popen_to_the_registry(self):
+        """run_job_process(registry=live) thêm Popen của tiến trình con vào registry (để job lỗi giết được cây tiến trình
+        của mọi lượt chạy đang sống)."""
+        live = []
+        with open(self.t / "out.txt", "w", encoding="utf-8") as lg:
+            rc = runner.run_job_process([sys.executable, "-c", "pass"], "reg1", 60, lg, poll=0.2, registry=live)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(live), 1)
+        self.assertIsInstance(live[0], subprocess.Popen)
+
+    def test_job_failure_kills_every_registered_tree(self):
+        """Job session lỗi giữa chừng (ngoại lệ ở lượt chạy sau): cây tiến trình đã đăng ký của lượt chạy nền đang sống
+        bị giết (kill_tree), job báo lỗi."""
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        started = threading.Event()
+
+        def fake(cmd, jid, timeout, log, cwd=None, env=None, stop=None, registry=None, **kw):
+            registry.append(proc)
+            started.set()
+            stop.wait(30)
+            return stop.reason
+        calls = []
+
+        def before(ws, steps, store):
+            calls.append(1)
+            if len(calls) == 2:
+                started.wait(10)
+                raise RuntimeError("before_run hỏng")
+        runs = [{"inputs": ["một"], "timeout_min": 2, "background": True}, {"inputs": ["hai"], "timeout_min": 2}]
+        with mock.patch.object(runner, "run_job_process", fake), mock.patch.object(runner, "apply_before_run", before), \
+                mock.patch.object(runner, "kill_tree") as kt:
+            rc, res = self.run_session_job(["x"], runs=runs)
+        self.assertEqual(rc, 1, res)
+        self.assertIn("before_run hỏng", res["error"])
+        kt.assert_any_call(proc)
+
+
 if __name__ == "__main__":
     unittest.main()

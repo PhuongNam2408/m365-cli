@@ -358,6 +358,13 @@ class Agent:
         low = text.lower()
         return any(p.lower() in low for p in self.error_patterns if p)
 
+    def _error_what(self, reply: str) -> str:
+        """What a log line may say about a reply that looked like an error: the pattern it matched and its length,
+        never its words (a short real answer can contain "Something went wrong")."""
+        low = reply.strip().lower()
+        pat = next((p for p in self.error_patterns if p and p.lower() in low), "")
+        return (f"mẫu \"{pat}\", " if pat else "trống, ") + f"{len(reply)} ký tự"
+
     def compact(self, ask_summary: bool = True) -> str:
         """Ask Copilot for a handoff summary (or build one automatically when ask_summary is False, e.g. the
         chat is exhausted), open a new chat; the next ask() starts it with the summary."""
@@ -540,22 +547,22 @@ class Agent:
         _alog.debug(f"gửi (300 ký tự đầu): {log.clip(msg)}")
         reply = self.backend.send(msg, progress=self.ui.progress)
         if self.is_error_reply(reply):
-            what = " ".join(reply.split())[:200]
+            what = self._error_what(reply)
             if self._is_throttle(reply):
                 for i, wait in enumerate(THROTTLE_WAITS, 1):
-                    _alog.warning(f"Copilot giới hạn tần suất (\"{what}\"): chờ {wait}s rồi gửi lại ({i}/{len(THROTTLE_WAITS)})")
+                    _alog.warning(f"Copilot giới hạn tần suất ({what}): chờ {wait}s rồi gửi lại ({i}/{len(THROTTLE_WAITS)})")
                     self.ui.status(f"Copilot đang giới hạn tần suất; chờ {wait} giây rồi thử lại ({i}/{len(THROTTLE_WAITS)})…")
                     self._pause(wait)
                     reply = self.backend.send(msg, progress=self.ui.progress)
                     if not self.is_error_reply(reply):
                         break
             else:
-                _alog.warning(f"Copilot báo lỗi (\"{what}\"): gửi lại sau {self.retry_wait:g}s")
+                _alog.warning(f"Copilot báo lỗi ({what}): gửi lại sau {self.retry_wait:g}s")
                 self.ui.status("Copilot báo lỗi, thử lại…")
                 self._pause(self.retry_wait)
                 reply = self.backend.send(msg, progress=self.ui.progress)
             if self.is_error_reply(reply):
-                raise BackendError("Copilot báo lỗi: " + reply.strip().replace("\n", " ")[:80])
+                raise BackendError(f"Copilot báo lỗi ({self._error_what(reply)})")
         secs = time.time() - t
         _alog.debug(f"nhận (300 ký tự đầu): {log.clip(reply)}")
         if self.on_turn:

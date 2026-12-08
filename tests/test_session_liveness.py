@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import main as cli_main
-from m365_cli import session
+from m365_cli import procinfo, session
 from m365_cli.session import SessionStore
 from tests.test_session_repl import URL, FakeBackend, ProcessKilled, ReplBase
 
@@ -29,7 +29,7 @@ OTHER = 4242                      # the pid recorded by "another window"
 
 def probe_with(start):
     """_probe where OTHER is a running process that started at `start`; every other pid is probed for real."""
-    real = session._probe
+    real = procinfo._probe
     return lambda pid: (True, start) if pid == OTHER else real(pid)
 
 
@@ -52,14 +52,14 @@ def inside(folder):
 
 class PidAliveTest(unittest.TestCase):
     def test_reused_pid_with_another_start_time_is_dead(self):
-        with mock.patch.object(session, "_probe", lambda pid: (True, 200)):
+        with mock.patch.object(procinfo, "_probe", lambda pid: (True, 200)):
             self.assertFalse(session.pid_alive(OTHER, 100))
             self.assertTrue(session.pid_alive(OTHER, 200))
             self.assertTrue(session.pid_alive(OTHER))                 # old session.json: the pid alone decides
             self.assertTrue(session.pid_alive(OTHER, 0))
-        with mock.patch.object(session, "_probe", lambda pid: (True, None)):
+        with mock.patch.object(procinfo, "_probe", lambda pid: (True, None)):
             self.assertTrue(session.pid_alive(OTHER, 100))            # start time unreadable: pid-only, as before
-        with mock.patch.object(session, "_probe", lambda pid: (False, None)):
+        with mock.patch.object(procinfo, "_probe", lambda pid: (False, None)):
             self.assertFalse(session.pid_alive(OTHER, 100))
             self.assertFalse(session.pid_alive(OTHER))
 
@@ -81,10 +81,10 @@ class PidAliveTest(unittest.TestCase):
 
     def test_stat_line_with_parentheses_in_the_name(self):
         rest = " ".join(str(n) for n in range(3, 23))               # fields 3..22: field 22 is "22"
-        self.assertEqual(session._stat_start(f"123 (a) b) c) {rest} 99 100"), 22)
-        self.assertEqual(session._stat_start(f"7 (cat) {rest}"), 22)
-        self.assertIsNone(session._stat_start("7 (cat) R 1 2"))
-        self.assertIsNone(session._stat_start(""))
+        self.assertEqual(procinfo._stat_start(f"123 (a) b) c) {rest} 99 100"), 22)
+        self.assertEqual(procinfo._stat_start(f"7 (cat) {rest}"), 22)
+        self.assertIsNone(procinfo._stat_start("7 (cat) R 1 2"))
+        self.assertIsNone(procinfo._stat_start(""))
 
 
 class FakeKernel32:
@@ -116,9 +116,9 @@ class WindowsProbeTest(unittest.TestCase):
     """The ctypes path cannot run here; a fake kernel32 checks the calls and the FILETIME arithmetic."""
 
     def probe(self, k32, last_error=0):
-        with mock.patch.object(session, "_kernel32", lambda: k32), \
+        with mock.patch.object(procinfo, "_kernel32", lambda: k32), \
                 mock.patch.object(ctypes, "get_last_error", lambda: last_error, create=True):
-            return session._probe_nt(OTHER)
+            return procinfo._probe_nt(OTHER)
 
     def test_running_process_gives_its_creation_time(self):
         k32 = FakeKernel32()
@@ -152,7 +152,7 @@ class MarkCrashedTest(unittest.TestCase):
             data = json.loads((old.dir / "session.json").read_text(encoding="utf-8"))
             del data["pid_start"]                                     # written before this field existed
             (old.dir / "session.json").write_text(json.dumps(data), encoding="utf-8")
-            with mock.patch.object(session, "_probe", probe_with(222)):
+            with mock.patch.object(procinfo, "_probe", probe_with(222)):
                 crashed = store.mark_crashed_sessions()
             self.assertEqual(crashed, [reused.id])
             self.assertEqual(store.load(reused.id).status, "crashed")
@@ -183,7 +183,7 @@ class ReplLivenessTest(ReplBase):
     def test_reused_pid_at_start_is_offered_as_crashed(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(999)):      # pid OTHER now belongs to another process
+        with mock.patch.object(procinfo, "_probe", probe_with(999)):      # pid OTHER now belongs to another process
             rc, _ = self.run_cli(["", "câu tiếp"], be)
         self.assertEqual(rc, 0)
         self.assertIn("chưa kết thúc bình thường", self.prompts[0])
@@ -195,7 +195,7 @@ class ReplLivenessTest(ReplBase):
     def test_reused_pid_does_not_block_resume_flag(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(999)):
+        with mock.patch.object(procinfo, "_probe", probe_with(999)):
             rc, _ = self.run_cli(["câu tiếp"], be, ["--resume", info.id])
         self.assertEqual(rc, 0)
         self.assertEqual(be.opened, [URL])
@@ -204,7 +204,7 @@ class ReplLivenessTest(ReplBase):
     def test_live_owner_resume_flag_asks_and_defaults_to_no(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):      # the same process is still running
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):      # the same process is still running
             rc, _ = self.run_cli([""], be, ["--resume", info.id])
         self.assertEqual(rc, 1)
         self.assertEqual(self.prompts[0], f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {OTHER}). Vẫn tiếp tục? (c/K) ")
@@ -214,7 +214,7 @@ class ReplLivenessTest(ReplBase):
     def test_live_owner_resume_flag_continues_on_yes(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             rc, _ = self.run_cli(["c", "câu tiếp"], be, ["--resume", info.id])
         self.assertEqual(rc, 0)
         self.assertEqual(be.opened, [URL])
@@ -224,7 +224,7 @@ class ReplLivenessTest(ReplBase):
     def test_live_owner_slash_resume_asks(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             self.run_cli([f"/resume {info.id}", "k", f"/resume {info.id}", "c", "câu tiếp"], be, ["--new"])
         asks = [p for p in self.prompts if "Vẫn tiếp tục? (c/K)" in p]
         self.assertEqual(len(asks), 2)
@@ -248,7 +248,7 @@ class ReplLivenessTest(ReplBase):
     def test_unattended_never_asks_and_refuses(self):
         info = self.other_window(start=111)
         be = FakeBackend(["ok"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
+        with mock.patch.object(procinfo, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
                 mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
             rc, _ = self.run_cli(["c"], be, ["--resume", info.id])
         self.assertEqual(rc, 1)

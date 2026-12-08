@@ -24,7 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import main as cli_main
-from m365_cli import paths, runner, session
+from m365_cli import paths, procinfo, runner, session
 from m365_cli.session import SessionStore
 from tests import abnormal_helpers as H
 from tests.test_abnormal_store import CLI_AT_ONCE, HOLD_LOCK
@@ -390,7 +390,7 @@ class StartupCancelTest(ReplBase):
 
     def test_A24b_ctrl_c_while_reopening_the_resumed_chat(self):
         """Ctrl+C khi đang mở lại cuộc chat của phiên --resume (phiên đã được nhận ở cửa sổ này): mã 130, một dòng 'Đã
-        hủy khi đang khởi động.', phiên đó không còn 'đang mở' (đóng lại, vẫn tiếp tục được sau), không tạo phiên mới;
+        hủy khi đang khởi động.', phiên đó không còn 'đang mở' (trở lại 'crashed' như trước khi lần chạy này nhận nó, vẫn tiếp tục được sau), không tạo phiên mới;
         trình duyệt được đóng, Edge profile được nhả."""
         store = self.store()
         old = store.new_session("phiên cũ")
@@ -402,7 +402,7 @@ class StartupCancelTest(ReplBase):
         self.assertEqual(self.out.count("Đã hủy khi đang khởi động."), 1, self.out)
         self.assertEqual((be.opened, be.sent), ([URL], []))
         got = self.store().load(old.id)
-        self.assertEqual((got.status, got.pid), ("closed", 0))
+        self.assertEqual((got.status, got.pid), ("crashed", old.pid))
         self.assertEqual([i.id for i in self.sessions()], [old.id])
         self.assertTrue(be.closed)
         self.assertTrue(self.profile_free())
@@ -479,13 +479,13 @@ class OddStartsTest(InstanceCase):
         self.assertEqual([(i.status, i.requests) for i in self.sessions()], [("closed", 1)])
 
     def test_dash_c_to_a_file_says_so(self):
-        """-C trỏ vào một file: báo rõ đó là file chứ không phải thư mục (mã 1, như thư mục không có), không tạo gì."""
+        """-C trỏ vào một file: báo rõ đó là file chứ không phải thư mục (mã 2, EXIT_REFUSED), không tạo gì."""
         afile = self.work / "ghi-chu.txt"
         afile.write_text("không phải thư mục\n", encoding="utf-8")
         child = self.cli("-C", afile, "-p", "câu", fake=H.fake_backend(self.tmp / "f.json", ["x"]),
                          config=self.config(), unattended=False)
         rc, out = child.wait(), child.output()
-        self.assertEqual(rc, 1, out)
+        self.assertEqual(rc, 2, out)
         self.assertIn(f"Không có thư mục dự án '{afile}': đó là một file, không phải thư mục.", out)
         self.assertFalse((self.home / "projects").exists())
 
@@ -583,7 +583,7 @@ class ParkedStoreTest(InstanceCase):
         before = (info.dir / "session.json").read_bytes()
         mine = store.load(info.id)
         mine.pid = mine.pid_start = 0                                   # this window has not seen that owner
-        with mock.patch.object(session, "_probe", probe_with(111)), \
+        with mock.patch.object(procinfo, "_probe", probe_with(111)), \
                 mock.patch.object(session, "file_lock", side_effect=PermissionError(13, "Permission denied")):
             with self.assertRaises(session.SessionBusy) as cm:
                 store.claim(mine)

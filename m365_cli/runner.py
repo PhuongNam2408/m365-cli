@@ -460,15 +460,11 @@ def _run_agent_job(job: dict) -> int:
         _copy_workspace(src, ws_dir, job.get("exclude", DEFAULT_EXCLUDE))
         cfg = load_config(paths.config_path())
         log.started(cfg, None, ws_dir, extra=f"job agent {jid}: {len(job.get('requests') or [])} yêu cầu")
-        lock = paths.InstanceLock(paths.profile_dir(cfg))
-        try:
-            holder = lock.acquire(cwd=ws_dir)
-        except OSError as ex:
-            lock, holder = None, None
-            ui_log(f"không tạo được file khóa của Edge profile ({ex}); không kiểm tra được m365-cli khác")
+        from .startup import take_profile
+        lock, holder = take_profile(paths.profile_dir(cfg), ws_dir)     # the same rules as chat / login / eval
+        if lock is None and holder is None:
+            ui_log("không tạo được file khóa của Edge profile; không kiểm tra được m365-cli khác")
         if holder is not None:            # another m365-cli uses the profile: no browser for this job
-            log.get("session").warning(f"từ chối job: Edge profile đang được m365-cli khác dùng (pid "
-                                       f"{holder.get('pid')}, thư mục {holder.get('cwd')}, từ {holder.get('since')})")
             lock, refused = None, True
             raise JobRefused(paths.instance_busy_message(holder))
 
@@ -1091,9 +1087,12 @@ def run_job_process(cmd, jid: str, timeout: float, log, cwd=None, env=None, poll
     """Run the job subprocess; poll for a cancel file and the timeout. Returns its exit code,
     "timeout", "cancelled" or "killed" (killed on purpose after `kill_after` seconds, to simulate a crash).
     stdin_text is written to its stdin by a helper thread (a child that never reads cannot block the timeout);
-    stdin is then closed, except with kill_after (the process stays waiting). Every kill takes the whole tree."""
+    stdin is then closed, except with kill_after (the process stays waiting). Every kill takes the whole tree.
+    registry (a list): the Popen is appended to it as soon as it exists."""
     proc = _popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
                   stdin=subprocess.PIPE if stdin_text is not None else None)
+    if registry is not None:
+        registry.append(proc)           # the job kills every tree listed here when it fails itself
     writer = None
     if stdin_text is not None:
         def feed():
@@ -1125,7 +1124,10 @@ def _wait_job_process(proc, jid: str, timeout: float, log, poll: float, kill_aft
     warned = False
     while True:
         try:
-            return proc.wait(timeout=poll)
+            rc = proc.wait(timeout=poll)
+            if stop is not None and stop.is_set() and stop.reason == "aborted" and rc != 0:
+                return stop.reason        # the job itself failed and killed this tree through the registry
+            return rc
         except subprocess.TimeoutExpired:
             pass
         if kill_after is not None and time.time() - t0 >= kill_after:

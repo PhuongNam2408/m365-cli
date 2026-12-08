@@ -6,3 +6,4 @@ evals_results/
 .superpowers/
 /dist/
 /build/
+*.m365.lock*

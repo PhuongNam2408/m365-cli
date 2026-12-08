@@ -24,7 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import main as cli_main
-from m365_cli import paths, session
+from m365_cli import paths, procinfo, session
 from m365_cli import tasks as tasks_mod
 from m365_cli.agent import Agent
 from m365_cli.session import SessionStore
@@ -596,7 +596,7 @@ class ClaimTest(TempDirCase):
 
     def test_crashed_session_is_claimed_and_saved(self):
         info = self.owned_by(OTHER, 111, "crashed")
-        with mock.patch.object(session, "_probe", probe_with(111)):      # crashed: free even if that pid runs
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):      # crashed: free even if that pid runs
             self.store.claim(info)
         got = self.store.load(info.id)
         self.assertEqual((got.status, got.pid, got.pid_start),
@@ -606,7 +606,7 @@ class ClaimTest(TempDirCase):
     def test_live_owner_elsewhere_is_refused_and_the_file_untouched(self):
         info = self.owned_by(OTHER, 111)
         before = (info.dir / "session.json").read_bytes()
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             with self.assertRaises(session.SessionBusy) as cm:
                 self.store.claim(info)
         self.assertEqual(str(cm.exception), f"Phiên {info.id} đang mở ở cửa sổ khác (pid {OTHER}).")
@@ -614,7 +614,7 @@ class ClaimTest(TempDirCase):
 
     def test_dead_or_reused_owner_and_own_session_are_claimed(self):
         reused = self.owned_by(OTHER, 111)
-        with mock.patch.object(session, "_probe", probe_with(999)):      # pid OTHER now runs another program
+        with mock.patch.object(procinfo, "_probe", probe_with(999)):      # pid OTHER now runs another program
             self.store.claim(reused)
         dead = self.owned_by(H.dead_pid(), GONE_START)
         self.store.claim(dead)
@@ -625,7 +625,7 @@ class ClaimTest(TempDirCase):
 
     def test_take_over_displaces_only_the_owner_the_user_agreed_to(self):
         seen = self.owned_by(OTHER, 111)              # the window the user said yes to taking the session from
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             self.store.claim(seen, take_over=True)
         self.assertEqual(self.store.load(seen.id).pid, os.getpid())
         seen = self.owned_by(OTHER, 111)
@@ -633,8 +633,8 @@ class ClaimTest(TempDirCase):
         third.pid, third.pid_start = OTHER2, 222
         self.store.save(third)
         alive = {OTHER: 111, OTHER2: 222}
-        real = session._probe
-        with mock.patch.object(session, "_probe", lambda pid: (True, alive[pid]) if pid in alive else real(pid)):
+        real = procinfo._probe
+        with mock.patch.object(procinfo, "_probe", lambda pid: (True, alive[pid]) if pid in alive else real(pid)):
             with self.assertRaises(session.SessionBusy) as cm:
                 self.store.claim(seen, take_over=True)
         self.assertIn(f"(pid {OTHER2})", str(cm.exception))
@@ -660,9 +660,9 @@ class ClaimTest(TempDirCase):
         claimed = self.store.load(stale.id)               # ... and a new window has just claimed it
         claimed.pid, claimed.pid_start = OTHER2, 222
         self.store.save(claimed)
-        real = session._probe
+        real = procinfo._probe
         with mock.patch.object(SessionStore, "list_sessions", lambda store, limit=10: [stale]), \
-                mock.patch.object(session, "_probe", lambda pid: (True, 222) if pid == OTHER2
+                mock.patch.object(procinfo, "_probe", lambda pid: (True, 222) if pid == OTHER2
                                   else (False, None) if pid == OTHER else real(pid)):
             self.assertEqual(self.store.mark_crashed_sessions(), [])
         got = self.store.load(stale.id)
@@ -744,7 +744,7 @@ class ReplRaceTest(ReplBase):
         tục? mặc định Không) — Không: báo rõ, thoát mã 1, không tạo phiên mới."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             rc, _ = self.run_cli(["", "câu hỏi"], be, ["--resume", old.id])
         self.assertEqual(self.prompts[0], f"Phiên này có vẻ đang mở ở cửa sổ khác (pid {OTHER}). Vẫn tiếp tục? (c/K) ")
         self.check_refused(rc, be, old)
@@ -753,7 +753,7 @@ class ReplRaceTest(ReplBase):
         """--resume, thua cuộc tranh phiên, người dùng trả lời 'c': chiếm phiên đó (đúng cửa sổ vừa nhận) và tiếp tục."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             rc, _ = self.run_cli(["c", "câu hỏi"], be, ["--resume", old.id])
         self.assertEqual(rc, 0, self.out)
         self.assertIn("Vẫn tiếp tục? (c/K)", self.prompts[0])
@@ -768,7 +768,7 @@ class ReplRaceTest(ReplBase):
         khác (kèm pid), thoát mã 1, không tạo phiên mới, không gửi gì, không traceback."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
+        with mock.patch.object(procinfo, "_probe", probe_with(111)), inside(self.work), captured_unattended_ui(), \
                 mock.patch.dict(os.environ, {"M365_CLI_UNATTENDED": "1"}):
             rc, _ = self.run_cli([], be, ["--resume", old.id, "-p", "câu hỏi"])
         self.check_refused(rc, be, old)
@@ -778,7 +778,7 @@ class ReplRaceTest(ReplBase):
         """Hỏi 'Tiếp tục phiên đó?' → có; nhưng cửa sổ khác đã nhận phiên trong lúc đó: báo rõ, mở phiên mới."""
         old = self.crashed()
         be = RaceBackend(old.dir / "session.json", ["trả lời"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)):
+        with mock.patch.object(procinfo, "_probe", probe_with(111)):
             rc, _ = self.run_cli(["", "câu hỏi"], be)
         self.assertIn("chưa kết thúc bình thường", self.prompts[0])
         self.check_new_session_used(rc, be, old)
@@ -795,7 +795,7 @@ class ReplRaceTest(ReplBase):
             (old.dir / "session.json").write_text(json.dumps(data), encoding="utf-8")
             return answer
         be = FakeBackend(["trả lời"], open_ok=True)
-        with mock.patch.object(session, "_probe", probe_with(111)), \
+        with mock.patch.object(procinfo, "_probe", probe_with(111)), \
                 mock.patch.object(cli_main.SessionRepl, "live_elsewhere", claimed_right_after_the_check):
             rc, _ = self.run_cli([f"/resume {old.id}", "/sessions", "câu hỏi"], be, ["--new"])
         self.check_new_session_used(rc, be, old)

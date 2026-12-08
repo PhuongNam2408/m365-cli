@@ -140,7 +140,7 @@ class StartTest(ReplBase):
         missing = self.root / "khong-co-thu-muc"
         be = FakeBackend(["ok"])
         rc, _ = self.run_cli(["xin chào"], be, work=missing)
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 2)
         self.assertIn(f"Không có thư mục dự án '{missing}'", self.out)
         self.assertFalse(missing.exists())
         self.assertFalse((self.root / "user" / "projects").exists())        # no orphan store

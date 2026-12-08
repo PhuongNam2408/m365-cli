@@ -8,11 +8,13 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 from pathlib import Path
 
 from . import log
+from .procinfo import pid_alive, process_start
 
 REPLACE_RETRIES, REPLACE_WAIT = 20, 0.05     # Windows: os.replace fails while another process has the target open
 LOCK_POLL = 0.05
@@ -74,9 +76,17 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
     new one, never a part. The bytes go to a temp file of its own in the same folder (.<name>.<pid>.<6 hex>.tmp),
     flushed and fsynced, which then replaces the target. On Windows os.replace fails with PermissionError while
     another process has the target open: retried up to REPLACE_RETRIES times, REPLACE_WAIT seconds apart. Missing
-    parent folders are created. On failure the temp file is removed and the error raised."""
+    parent folders are created. A `path` that is a symlink is written through to its target (the link stays a link),
+    and a file that is replaced keeps its permission bits (not the temp file's default). On failure the temp file
+    is removed and the error raised."""
     path = Path(path)
+    if path.is_symlink():
+        path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = None if _WINDOWS else stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        mode = None                     # a new file: the default mode
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
     f = open(tmp, "xb")                 # exclusive: never another writer's temp file
     try:
@@ -84,6 +94,8 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
         for attempt in range(REPLACE_RETRIES + 1):
             try:
                 os.replace(tmp, path)
@@ -323,7 +335,6 @@ class InstanceLock:
         return None
 
     def _note(self, cwd) -> None:
-        from .session import process_start
         try:
             where = str(cwd) if cwd is not None else os.getcwd()
         except OSError:
@@ -338,7 +349,6 @@ class InstanceLock:
     def holder(self) -> dict:
         """Who holds the lock, as the holder wrote it; the details of a process that no longer runs (a holder
         killed before it wrote them, a file left over) are not given."""
-        from .session import pid_alive
         out = {"pid": None, "start": None, "cwd": None, "since": None}
         try:
             data = json.loads(self.info_path.read_text(encoding="utf-8"))

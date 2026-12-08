@@ -266,7 +266,8 @@ class EdgeBackend(Backend):
             shown = self.page.evaluate(PAGE_PROBLEM_JS)
         except Exception as ex:  # noqa: BLE001
             url, shown = "?", f"(không đọc được trang: {type(ex).__name__})"
-        _log.warning(f"{what}: trang {url}; chữ hiển thị: \"{shown}\"")
+        _log.warning(f"{what}: trang {url}; {len(shown)} ký tự chữ hiển thị")
+        _log.debug(f"chữ hiển thị (300 ký tự đầu): \"{log.clip(shown)}\"")
 
     def _login_step(self, step: str) -> None:
         self.login_log.append(step)
