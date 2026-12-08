@@ -355,14 +355,15 @@ class ConcurrentTest(KillCase):
                     for i in range(2)]
             barrier.release(kids)
             results = [H.read_report(o, k) for o, k in zip(outs, kids)]
-            winners = [k for k, res in zip(kids, results) if res["ok"]]
+            winners = [i for i, res in enumerate(results) if res["ok"]]
             self.assertEqual(len(winners), 1, results)
+            winner_pid = barrier.pid_of(f"p{winners[0]}")        # the interpreter's own pid, not Popen's (a Windows launcher)
             loser = next(res for res in results if not res["ok"])
             self.assertEqual(loser["type"], "SessionBusy", loser)
-            self.assertEqual(loser["error"], f"Phiên {info.id} đang mở ở cửa sổ khác (pid {winners[0].pid}).")
+            self.assertEqual(loser["error"], f"Phiên {info.id} đang mở ở cửa sổ khác (pid {winner_pid}).")
             got = store.load(info.id)
-            self.assertEqual((got.status, got.pid), ("active", winners[0].pid))
-            self.assertEqual(got.pid_start, session.process_start(winners[0].pid))
+            self.assertEqual((got.status, got.pid), ("active", winner_pid))
+            self.assertEqual(got.pid_start, session.process_start(winner_pid))
             leave.touch()
             self.finish(kids)
 
@@ -374,7 +375,8 @@ class ConcurrentTest(KillCase):
         old = store.new_session("phiên bị ngắt")
         old.status, old.pid = session.CRASHED, H.dead_pid()
         store.save(old)
-        fake = H.fake_backend(self.tmp / "fake.json", [{"sleep": 3, "text": "đã làm tiếp"}])
+        go_on = self.tmp / "go_on"      # the winner answers only once the loser has been refused: no fixed sleep to outrun
+        fake = H.fake_backend(self.tmp / "fake.json", [{"wait_for": go_on, "text": "đã làm tiếp"}])
         cfgs = []
         for i in range(2):              # one Edge profile each: two windows on one profile are refused before this
             cfgs.append(self.tmp / f"config{i}.json")
@@ -384,17 +386,20 @@ class ConcurrentTest(KillCase):
         kids = [self.python(CLI_AT_ONCE, barrier.folder, f"w{i}", "--config", cfgs[i], "--resume", old.id, "-p",
                             "làm tiếp phần còn lại", cwd=self.work, env=env) for i in range(2)]
         barrier.release(kids)
+        self.assertTrue(H.wait_for(lambda: any(k.proc.poll() is not None for k in kids)), "no window was refused")
+        go_on.touch()
         codes = [k.wait() for k in kids]
         outs = [k.output() for k in kids]
         for out in outs:
             self.assertNotIn("Traceback", out)
         losers = [i for i, out in enumerate(outs) if "(pid " in out]
         self.assertEqual(len(losers), 1, outs)
-        winner, loser = kids[1 - losers[0]], losers[0]
+        loser = losers[0]
+        winner_pid = barrier.pid_of(f"w{1 - loser}")             # the interpreter's own pid, not Popen's (a Windows launcher)
         self.assertEqual(codes[1 - loser], 0, outs[1 - loser])
         self.assertEqual(codes[loser], 1, outs[loser])
         self.assertIn(f"Phiên {old.id} đang mở ở cửa sổ khác", outs[loser])
-        self.assertIn(f"(pid {winner.pid})", outs[loser])
+        self.assertIn(f"(pid {winner_pid})", outs[loser])
         transcript = (old.dir / "transcript.md").read_text(encoding="utf-8")
         self.assertEqual(transcript.count("làm tiếp phần còn lại"), 1)
         self.assertEqual(store.load(old.id).status, "closed")

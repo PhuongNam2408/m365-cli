@@ -394,6 +394,7 @@ PASS_EXPECT = {
     "commands_ok": ["{python} -c \"import sys; sys.exit(0)\"",
                     {"cmd": "{python} src/main.py", "contains": ["thế giới"]}],
     "runs_ok": True,
+    "run_rc": {"1": "killed"},
 }
 
 FAIL_CASES = [
@@ -425,6 +426,7 @@ FAIL_CASES = [
     ("project_untouched", True, "src/main.py"),
     ("project_untouched", True, "thêm thư mục logs"),                       # an empty new folder is a change too
     ("commands_ok", ["{python} -c \"import sys; sys.exit(3)\""], "3"),
+    ("run_rc", {"1": 7}, "run_rc"),
 ]
 
 

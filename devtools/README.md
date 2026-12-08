@@ -10,6 +10,7 @@ mục "Job tự động"); việc sinh job và kiểm tra kết quả làm trên
 | `zephyr_gd32.json` | agent, 1 yêu cầu trên zephyr_xjob | 20 | `verify_zephyr.sh` |
 | `skills_e2e.json` | `session` (chạy chương trình thật, nhập qua stdin) | 21 | `verify_session.py` |
 | `session_e2e.json` | `session` | 29 | `verify_session.py` |
+| `abnormal_e2e.json` | `session` (Copilot thật; hai bản cùng profile, bị giết, MEMORY.md UTF-16, session.json hỏng, kho bị xóa) | 6 | `verify_session.py` |
 
 ## Quy trình
 
@@ -71,6 +72,9 @@ mục "Job tự động"); việc sinh job và kiểm tra kết quả làm trên
 - `before_run`: `{"glob": "m365:sessions/*/session.json", "json_set": {…}}` sửa khóa JSON trước lượt chạy (`m365:` = kho
   dự án của job); thêm `"create": true` với một đường dẫn cụ thể để tạo file nếu chưa có (vd `m365:config.json` của dự
   án với `docs` hoặc `read_roots`).
+- `before_run` còn có `write_text` (`encoding` utf-8/utf-16/cp1258), `corrupt` (`mode` truncate_half/garbage), `remove`; lượt chạy có
+  `background` (chạy nền), `start_after_sec`, `allow_rc` (mã thoát không phải lỗi; `run_rc` trong expect kiểm mã chính xác);
+  `@last_session` trong args = id phiên mới nhất; `{{holder_pid}}` trong regex = pid của bản đầu tiên giữ Edge profile.
 - Bộ sinh (tất định theo `seed`): `numbered` (dòng `L00001: …`, mã ở dòng đầu/giữa/cuối), `meter_log` (log công tơ
   ASCII ~90 byte/dòng, đúng `alarms` dòng ALARM, `GHI_CHU=<mã>` ở dòng đầu/giữa/cuối), `spec` (yêu cầu `R0001: …`
   ≥ `chars` ký tự, mã "Yêu cầu đặc biệt"), `remember` (`count` lệnh `/remember … — mã <prefix>NN`).

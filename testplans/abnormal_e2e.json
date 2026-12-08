@@ -1,0 +1,335 @@
+{
+ "suite": "abnormal_e2e",
+ "note": "Trường hợp bất thường với Copilot thật (không backend giả), chạy bằng job kind \"session\" của daemon: hai bản cùng Edge profile (lượt chạy nền background + start_after_sec), bị giết giữa chừng, MEMORY.md UTF-16, session.json hỏng, kho bị xóa (before_run write_text/corrupt/remove). Mỗi case chỉ vài yêu cầu ngắn để tiết kiệm hạn mức Copilot. Lượt chạy bị từ chối ghi allow_rc; run_rc kiểm mã thoát chính xác. {{holder_pid}} trong regex = pid của bản đầu tiên giữ profile (tên file log home/logs). Kiểm bằng devtools/verify_session.py; cú pháp kỳ vọng xem devtools/README.md.",
+ "exclude": [
+  "build",
+  "build_host",
+  "Debug",
+  "output",
+  ".git",
+  ".vs",
+  "__pycache__",
+  ".m365-cli-cache",
+  ".copilot-cli-cache"
+ ],
+ "cases": [
+  {
+   "id": "ab01_second_instance_busy",
+   "title": "Hai m365-cli cùng Edge profile: bản thứ hai bị từ chối (thoát 2, nêu pid của bản đầu), bản đầu vẫn trả lời xong",
+   "why": "Bắt lỗi hai bản cùng mở một Edge profile (hỏng profile, hai cửa sổ Edge, mất phiên) hoặc thông báo từ chối không nêu bản đang giữ profile.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Liệt kê 12 số nguyên tố đầu tiên, mỗi số một dòng, rồi dòng cuối chỉ ghi: XONG-4417"
+     ],
+     "timeout_min": 8,
+     "background": true
+    },
+    {
+     "inputs": [],
+     "timeout_min": 2,
+     "start_after_sec": 10,
+     "allow_rc": [
+      2
+     ]
+    }
+   ],
+   "expect": {
+    "run_rc": {
+     "1": 0,
+     "2": 2
+    },
+    "file_contains": {
+     "@stdout:2": [
+      "m365-cli đang chạy ở cửa sổ khác \\(pid {{holder_pid}},"
+     ],
+     "@answer": [
+      "XONG-4417"
+     ],
+     "home:logs/*.log": [
+      "từ chối: Edge profile [^\\n]*\\(pid {{holder_pid}},"
+     ]
+    },
+    "file_not_contains": {
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "sessions_min": 1,
+    "sessions_max": 1,
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ab02_third_instance_resume_live",
+   "title": "Bản thứ ba --resume phiên đang chạy của bản đầu: bị từ chối, phiên của bản đầu không bị động tới",
+   "why": "Bắt lỗi --resume chiếm phiên đang mở ở cửa sổ khác (hai tiến trình ghi cùng phiên, mất lượt, trạng thái sai).",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Liệt kê 12 số nguyên tố đầu tiên, mỗi số một dòng, rồi dòng cuối chỉ ghi: XONG-4417"
+     ],
+     "timeout_min": 8,
+     "background": true
+    },
+    {
+     "inputs": [],
+     "timeout_min": 2,
+     "background": true,
+     "start_after_sec": 8,
+     "allow_rc": [
+      2
+     ]
+    },
+    {
+     "args": [
+      "--resume",
+      "@last_session"
+     ],
+     "inputs": [],
+     "timeout_min": 2,
+     "start_after_sec": 4,
+     "allow_rc": [
+      1,
+      2
+     ]
+    }
+   ],
+   "expect": {
+    "run_rc": {
+     "1": 0,
+     "2": 2
+    },
+    "file_contains": {
+     "@stdout:3": [
+      "(đang chạy ở cửa sổ khác|đang mở ở cửa sổ khác)"
+     ],
+     "@answer": [
+      "XONG-4417"
+     ]
+    },
+    "file_not_contains": {
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "count_max": {
+     "@transcript": {
+      "^## Bạn \\(": 1
+     }
+    },
+    "sessions_min": 1,
+    "sessions_max": 1,
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ab03_kill_during_reply_resume",
+   "title": "Tắt đột ngột khi Copilot đang trả lời, rồi --resume: phiên được tiếp tục, lượt trước còn nguyên",
+   "why": "Bắt lỗi mất phiên hoặc mất lượt đã ghi khi tiến trình bị giết giữa chừng (phiên không được đánh dấu bị ngắt, --resume không nhận ra).",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Ghi nhớ: mã bí mật của tôi là KHOA-7731. Chỉ trả lời: Đã ghi nhận.",
+      "Viết một đoạn văn khoảng 400 từ về lịch sử điện năng."
+     ],
+     "timeout_min": 5,
+     "kill_after_sec": 75
+    },
+    {
+     "args": [
+      "--resume"
+     ],
+     "inputs": [
+      "Mã bí mật tôi đã đưa ở lượt đầu là gì? Trả lời một dòng."
+     ],
+     "timeout_min": 8
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout:2": [
+      "(Đã mở lại cuộc chat Copilot|Không mở lại được cuộc chat cũ)"
+     ],
+     "@answer": [
+      "KHOA-7731"
+     ]
+    },
+    "file_not_contains": {
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "sessions_min": 1,
+    "sessions_max": 1,
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 2,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ab04_memory_utf16",
+   "title": "MEMORY.md lưu UTF-16 (Notepad): Copilot vẫn dùng được nội dung, chương trình báo cảnh báo mã hóa",
+   "why": "Bắt lỗi đọc MEMORY.md không phải UTF-8 (ký tự rác, NUL trong tin nhắn đầu, treo, mất ghi chú) hoặc không báo người dùng.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "runs": [
+    {
+     "before_run": [
+      {
+       "write_text": "m365:MEMORY.md",
+       "text": "- [2026-12-08] Mọi hàm public của module METER có tiền tố Mtr_ (mã quy ước QU-5531)\r\n",
+       "encoding": "utf-16"
+      }
+     ],
+     "inputs": [
+      "Theo bộ nhớ dự án, mã quy ước của hàm public module METER là gì? Trả lời một dòng."
+     ],
+     "timeout_min": 8
+    }
+   ],
+   "expect": {
+    "file_contains": {
+     "@stdout": [
+      "MEMORY\\.md không phải UTF-8 sạch \\(được đọc như utf-16"
+     ],
+     "@answer": [
+      "QU-5531"
+     ],
+     "@sent": [
+      "BỘ NHỚ DỰ ÁN[^\\n]*\\n[\\s\\S]*QU-5531"
+     ]
+    },
+    "file_not_contains": {
+     "@sent": [
+      "\\x00"
+     ],
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ab05_corrupt_session_resume",
+   "title": "session.json hỏng rồi --resume đúng phiên đó: thông báo \"bị hỏng\", thoát 1, không có traceback",
+   "why": "Bắt lỗi file phiên hỏng làm chương trình sập có traceback, bị treo, hoặc lặng lẽ mở phiên mới mà không nói.",
+   "fixture": "ss_basic",
+   "timeout_min": 10,
+   "runs": [
+    {
+     "inputs": [
+      "Trả lời đúng một dòng: GHI-NHAN-2201"
+     ],
+     "timeout_min": 8
+    },
+    {
+     "before_run": [
+      {
+       "corrupt": "m365:sessions/*/session.json",
+       "mode": "garbage"
+      }
+     ],
+     "args": [
+      "--resume",
+      "@last_session"
+     ],
+     "inputs": [],
+     "timeout_min": 3,
+     "allow_rc": [
+      1
+     ]
+    }
+   ],
+   "expect": {
+    "run_rc": {
+     "1": 0,
+     "2": 1
+    },
+    "file_contains": {
+     "@stdout:2": [
+      "Phiên \\S+ bị hỏng"
+     ]
+    },
+    "file_not_contains": {
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "sessions_max": 1,
+    "project_untouched": true
+   }
+  },
+  {
+   "id": "ab06_store_removed_between_runs",
+   "title": "Kho dự án bị xóa giữa hai lần chạy: lần sau vẫn chạy được và tạo lại kho",
+   "why": "Bắt lỗi chương trình giả định kho còn đó (FileNotFoundError, không tạo lại project.json/sessions) khi người dùng dọn ~/.m365.",
+   "fixture": "ss_basic",
+   "timeout_min": 12,
+   "runs": [
+    {
+     "inputs": [
+      "Trả lời đúng một dòng: KHO-MOT-5521"
+     ],
+     "timeout_min": 8
+    },
+    {
+     "before_run": [
+      {
+       "remove": "m365:"
+      }
+     ],
+     "inputs": [
+      "Trả lời đúng một dòng: KHO-HAI-5522"
+     ],
+     "timeout_min": 8
+    }
+   ],
+   "expect": {
+    "files_exist": [
+     "m365:project.json",
+     "m365:sessions/*/session.json",
+     "m365:sessions/*/turns.jsonl"
+    ],
+    "file_contains": {
+     "@answer": [
+      "KHO-HAI-5522"
+     ]
+    },
+    "file_not_contains": {
+     "@stdout": [
+      "Traceback \\(most recent call last\\)"
+     ]
+    },
+    "sessions_min": 1,
+    "sessions_max": 1,
+    "session_statuses": [
+     "closed"
+    ],
+    "turns_min": 1,
+    "project_untouched": true
+   }
+  }
+ ]
+}

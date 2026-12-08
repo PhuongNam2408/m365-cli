@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CHILD_TIMEOUT = 60.0        # generous: a child that hangs fails its test instead of hanging the suite
+CHILD_TIMEOUT = 180.0       # generous (a slow Windows VM): a child that hangs fails its test instead of hanging the suite
 PIPE = subprocess.PIPE      # start(stdin=PIPE): the child's input stays open, the test writes it with Child.send()
 
 
@@ -51,6 +51,12 @@ def kill_hard(proc, timeout: float = CHILD_TIMEOUT) -> None:
     """Kill like a crash, Task Manager or a closed console: no cleanup runs in the child (POSIX SIGKILL; Windows
     TerminateProcess, which is what Popen.kill does there). Returns once the process is gone."""
     if proc.poll() is None:
+        if os.name == "nt":      # a venv's python.exe is a launcher: take its child (the interpreter) down with it
+            try:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
         try:
             proc.kill()
         except OSError:
@@ -180,9 +186,12 @@ def fake_backend(path, replies, **options) -> Path:
 
 # ------------------------------------------------------------------------------------------- in the children
 def barrier_wait(folder, name, timeout: float = CHILD_TIMEOUT) -> None:
-    """Child side of FileBarrier: say "ready", then wait for the test's go."""
+    """Child side of FileBarrier: say "ready" (the file ready-<name> holds this process's own pid: on a Windows venv
+    the pid of Popen is the launcher's, not the interpreter's), then wait for the test's go."""
     folder = Path(folder)
-    (folder / f"ready-{name}").touch()
+    tmp = folder / f"part-{name}.{os.getpid()}"
+    tmp.write_text(str(os.getpid()), encoding="ascii")
+    os.replace(tmp, folder / f"ready-{name}")
     if not wait_for((folder / "go").exists, timeout, interval=0.001):
         raise TimeoutError(f"barrier {folder}: no go after {timeout:g}s")
 
@@ -213,6 +222,10 @@ class FileBarrier:
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.parties = parties
+
+    def pid_of(self, name: str) -> int:
+        """The pid a child saw for itself (os.getpid()) when it reached the barrier under `name`."""
+        return int((self.folder / f"ready-{name}").read_text(encoding="ascii"))
 
     def release(self, children=(), timeout: float = CHILD_TIMEOUT) -> None:
         def ready():

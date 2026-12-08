@@ -584,6 +584,7 @@ def _run_agent_job(job: dict) -> int:
 
 # --------------------------------------------------------------------------- job kinds: build_exe, session
 BUILD_TIMEOUT_MIN = 30        # build_exe: fixed, no job field changes it
+UNIT_TESTS_TIMEOUT_MIN = 60   # unit_tests: fixed too
 SESSION_RUN_TIMEOUT_MIN = 30  # session: default timeout of one run
 TIMEOUT_SLACK_MIN = 2         # the daemon waits this long beyond the work a job declares
 TAIL_CHARS = 2000
@@ -617,7 +618,8 @@ def _session_runs(job: dict) -> list:
     """The runs of a session job: `runs`, or the single run described by the top-level fields."""
     if job.get("runs"):
         return list(job["runs"])
-    return [{k: job[k] for k in ("args", "inputs", "timeout_min", "kill_after_sec", "before_run") if k in job}]
+    return [{k: job[k] for k in ("args", "inputs", "timeout_min", "kill_after_sec", "before_run", "background",
+                                 "start_after_sec", "allow_rc") if k in job}]
 
 
 def job_timeout(job: dict) -> float:
@@ -625,9 +627,14 @@ def job_timeout(job: dict) -> float:
     kind = job.get("kind", "agent")
     if kind == "build_exe":
         return (BUILD_TIMEOUT_MIN + TIMEOUT_SLACK_MIN) * 60.0
+    if kind == "unit_tests":
+        return (UNIT_TESTS_TIMEOUT_MIN + TIMEOUT_SLACK_MIN) * 60.0
     if kind == "session":
         default = job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN)
-        return (sum(float(r.get("timeout_min", default)) for r in _session_runs(job)) + TIMEOUT_SLACK_MIN) * 60.0
+        runs = _session_runs(job)
+        work = sum(float(r.get("timeout_min", default)) for r in runs) * 60.0     # background runs overlap: an upper bound
+        delays = sum(float(r.get("start_after_sec") or 0) for r in runs)
+        return work + delays + TIMEOUT_SLACK_MIN * 60.0
     return float(job.get("timeout_min", 45)) * 60
 
 
@@ -651,20 +658,124 @@ def _leaves_folder(text: str) -> bool:
     return Path(text).is_absolute() or bool(re.match(r"^([a-zA-Z]:|[\\/])", text)) or ".." in re.split(r"[\\/]", text)
 
 
+STEP_KEYS = ("glob", "write_text", "corrupt", "remove")
+STEP_ENCODINGS = ("utf-8", "utf-16", "cp1258")
+CORRUPT_MODES = ("truncate_half", "garbage")
+GARBAGE = b"\x00\xff\xfe{ not json \x80\x81 ]]]"
+
+
+def _step_target(step: dict, key: str, ws: Path, store) -> tuple:
+    """(base folder, path relative to it) of a before_run step's path: relative to the workspace copy, or to the
+    job's project store with an `m365:` prefix. A path that can leave that folder raises ValueError; an empty
+    path after `m365:` (the store itself) is only accepted for `remove`."""
+    pat = step.get(key)
+    if not isinstance(pat, str):
+        raise ValueError(f"before_run: {key} phải là chuỗi ({pat!r})")
+    base = ws
+    if pat[:5].lower() == "m365:":
+        pat, base = pat[5:], store
+        if store is None:
+            raise ValueError(f"before_run: m365: cần kho dự án ({step.get(key)!r})")
+        if not pat and key == "remove":
+            return base, ""
+    if not pat or _leaves_folder(pat):
+        raise ValueError(f"before_run: {key} phải là đường dẫn tương đối trong workspace hoặc kho dự án ({step.get(key)!r})")
+    return base, pat
+
+
+def check_step(step, where: str = "before_run") -> None:
+    """Shape of one before_run step (exactly one of glob / write_text / corrupt / remove) and its path; ValueError if bad."""
+    if not isinstance(step, dict):
+        raise ValueError(f"{where} phải gồm các đối tượng")
+    kinds = [k for k in STEP_KEYS if k in step]
+    if len(kinds) != 1:
+        raise ValueError(f"{where}: mỗi bước cần đúng một trong {', '.join(STEP_KEYS)} ({sorted(step)})")
+    key = kinds[0]
+    _step_target(step, key, Path("."), Path("."))
+    if key == "write_text":
+        if not isinstance(step.get("text"), str):
+            raise ValueError(f"{where}: write_text cần 'text' là chuỗi")
+        if step.get("encoding", "utf-8") not in STEP_ENCODINGS:
+            raise ValueError(f"{where}: encoding phải là một trong {', '.join(STEP_ENCODINGS)} ({step.get('encoding')!r})")
+    elif key == "corrupt" and step.get("mode") not in CORRUPT_MODES:
+        raise ValueError(f"{where}: corrupt cần mode là một trong {', '.join(CORRUPT_MODES)} ({step.get('mode')!r})")
+
+
+TONE_MARKS = "\u0300\u0301\u0303\u0309\u0323"
+
+
+def _encode_text(text: str, encoding: str) -> bytes:
+    """text in the encoding, byte-exact. cp1258 (Vietnamese ANSI) has few precomposed letters: a letter it cannot
+    hold is written as its base letter + a combining tone mark, the way Windows' own editors save Vietnamese."""
+    try:
+        return text.encode(encoding)
+    except UnicodeEncodeError:
+        if encoding != "cp1258":
+            raise
+    import unicodedata
+    out = bytearray()
+    for ch in text:
+        try:
+            out += ch.encode(encoding)
+            continue
+        except UnicodeEncodeError:
+            pass
+        d = unicodedata.normalize("NFD", ch)
+        tone = d[-1] if len(d) > 1 and d[-1] in TONE_MARKS else ""
+        base = unicodedata.normalize("NFC", d[:-1] if tone else d)
+        out += base.encode(encoding) + tone.encode(encoding)
+    return bytes(out)
+
+
+def _apply_file_step(step: dict, ws: Path, store) -> int:
+    """write_text / corrupt / remove: returns how many files or folders were written, damaged or removed."""
+    if "write_text" in step:
+        base, rel = _step_target(step, "write_text", ws, store)
+        target = base / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_encode_text(step["text"], step.get("encoding", "utf-8")))
+        return 1
+    if "corrupt" in step:
+        base, rel = _step_target(step, "corrupt", ws, store)
+        n = 0
+        for f in sorted(base.glob(rel)):
+            if not f.is_file():
+                continue
+            if step.get("mode") == "garbage":
+                f.write_bytes(GARBAGE)
+            else:
+                data = f.read_bytes()
+                f.write_bytes(data[:len(data) // 2])
+            n += 1
+        return n
+    base, rel = _step_target(step, "remove", ws, store)
+    target = base / rel if rel else base
+    if target.is_dir():
+        shutil.rmtree(target)
+        return 1
+    if target.exists():
+        target.unlink()
+        return 1
+    return 0
+
+
 def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
-    """Set keys in every JSON file matching each step's `glob` (relative to the workspace copy; a glob starting
-    with `m365:` is relative to the job's project store instead). Returns how many files were changed.
-    With "create": true and a plain path (no wildcard) that matches nothing, the file is created with the keys
-    (e.g. the project's m365:config.json before the first run). A glob that leaves the workspace (or the store)
-    raises ValueError."""
+    """Shape the workspace copy / project store before a run. A step is one of:
+    - {"glob": ..., "json_set": {...}}: set keys in every JSON file matching the glob (relative to the workspace
+      copy; a glob starting with `m365:` is relative to the job's project store instead). With "create": true and
+      a plain path (no wildcard) that matches nothing, the file is created with the keys (e.g. the project's
+      m365:config.json before the first run);
+    - {"write_text": path, "text": ..., "encoding": utf-8|utf-16|cp1258}: write the file byte-exact in that encoding;
+    - {"corrupt": path-or-glob, "mode": truncate_half|garbage}: damage the matching files;
+    - {"remove": path}: delete a file or folder (`m365:` alone = the whole project store).
+    Returns how many files were changed. A path that leaves the workspace (or the store) raises ValueError."""
     changed = 0
     for step in steps or []:
-        pat = str(step.get("glob", ""))
-        base = ws
-        if store is not None and pat.lower().startswith("m365:"):
-            pat, base = pat[5:], store
-        if not pat or _leaves_folder(pat):
-            raise ValueError(f"before_run: glob phải là đường dẫn tương đối trong workspace ({pat!r})")
+        if any(k in step for k in ("write_text", "corrupt", "remove")):
+            check_step(step)
+            changed += _apply_file_step(step, ws, store)
+            continue
+        base, pat = _step_target(step, "glob", ws, store)
         if step.get("create") and (re.search(r"[*?\[]", pat) or ":" in pat):
             raise ValueError(f"before_run: create cần một đường dẫn cụ thể trong workspace hoặc kho dự án ({pat!r})")
         if step.get("create") and not (base / pat).exists():
@@ -725,15 +836,102 @@ def _run_build_job(job: dict) -> int:
     return 3 if rc == "cancelled" else (0 if not result["error"] else 1)
 
 
+def parse_unittest_summary(text: str) -> dict:
+    """ran / failures / errors / skipped from unittest's last lines ("Ran N tests ...", "FAILED (failures=1, errors=2,
+    skipped=3)" or "OK (skipped=3)"); None for what is not there (the run died before printing a summary)."""
+    out = {"ran": None, "failures": None, "errors": None, "skipped": None}
+    ran = list(re.finditer(r"^Ran (\d+) tests?\b", text, re.M))
+    if not ran:
+        return out
+    out["ran"] = int(ran[-1].group(1))
+    tail = text[ran[-1].start():]
+    for key in ("failures", "errors", "skipped"):
+        m = re.search(rf"\b{key}=(\d+)", tail)
+        out[key] = int(m.group(1)) if m else 0
+    return out
+
+
+def _run_unit_tests_job(job: dict) -> int:
+    """kind "unit_tests": the repo's own unittest suite, run by the daemon's Python in the app dir. The command is
+    fixed: no job field can change what runs. M365_CLI_TEST_CHANNEL is removed (the suite then uses the default
+    msedge channel, as on a user's machine) and M365_HOME is a temporary folder."""
+    import tempfile
+    jid, out = _start_out(job)
+    t0 = time.time()
+    result = {"id": jid, "kind": "unit_tests", "started": time.strftime("%Y-%m-%d %H:%M:%S"), "error": None}
+    log_path = out / "unit_tests.log"
+    rc = None
+    try:
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"]
+        with tempfile.TemporaryDirectory(prefix="m365_ut_home_") as tmp_home, open(log_path, "w", encoding="utf-8") as log:
+            env = {k: v for k, v in os.environ.items() if k != "M365_CLI_TEST_CHANNEL"}
+            env.update(M365_HOME=tmp_home, PYTHONUTF8="1")
+            rc = run_job_process(cmd, jid, UNIT_TESTS_TIMEOUT_MIN * 60.0, log, cwd=str(APP_DIR), env=env)
+        summary = parse_unittest_summary(_tail(log_path, 10 ** 7))
+        result.update(summary)
+        if rc == "cancelled":
+            result["error"] = "cancelled"
+        elif rc != 0:
+            bits = [f"{k}={summary[k]}" for k in ("failures", "errors") if summary[k]]
+            result["error"] = f"unit_tests lỗi: rc = {rc}" + (f" ({', '.join(bits)})" if bits else "")
+    except Exception as ex:  # noqa: BLE001
+        result["error"] = f"{type(ex).__name__}: {ex}"
+        result["traceback"] = traceback.format_exc()
+    result.update({"rc": rc, "secs": round(time.time() - t0, 1), "log_tail": _tail(log_path),
+                   "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+    _write_json_atomic(out / "result.json", result)
+    return 3 if rc == "cancelled" else (0 if not result["error"] else 1)
+
+
+LAST_SESSION = "@last_session"
+
+
+def _newest_session_id(store: Path) -> str:
+    """Id of the newest session folder in the store ("last" when there is none yet): ids start with their timestamp."""
+    try:
+        names = sorted(d.name for d in (store / "sessions").iterdir() if d.is_dir())
+    except OSError:
+        names = []
+    return names[-1] if names else "last"
+
+
+def _sleep_until(deadline: float, jid: str) -> bool:
+    """Wait until time.time() reaches deadline; False when a cancel file turned up meanwhile."""
+    while True:
+        left = deadline - time.time()
+        if left <= 0:
+            return True
+        if cancel_file(jid) is not None:
+            return False
+        time.sleep(min(1.0, left))
+
+
+def _guarded(fn, call, result: dict, lock) -> None:
+    """Body of a background run's thread: an exception becomes the job's error instead of a lost traceback."""
+    try:
+        fn(*call)
+    except Exception as ex:  # noqa: BLE001
+        with lock:
+            result["error"] = result["error"] or f"{type(ex).__name__}: {ex}"
+            result.setdefault("traceback", traceback.format_exc())
+
+
 def _run_session_job(job: dict) -> int:
     """kind "session": drive the interactive program (python -m m365_cli, or `exe`) on a copy of the workspace,
     one or more runs in a row; inputs go to its stdin. Runs under M365_CLI_UNATTENDED=1 with the daemon's
-    config and Edge profile (session_config.json), so the profile that is already signed in is reused."""
+    config and Edge profile (session_config.json), so the profile that is already signed in is reused.
+    A run with "background": true is started and the job goes on with the next run (which may begin
+    "start_after_sec" seconds after this one started); the job waits for every run before it finishes. The
+    daemon never holds the profile lock itself: each child takes it, so two overlapping runs compete for it. A run
+    whose rc is listed in its "allow_rc" is not a failure. "@last_session" in a run's args is the newest
+    session id of the job's project store at the moment that run starts."""
     from .main import load_config
     jid, out = _start_out(job)
     t0 = time.time()
     result = {"id": jid, "kind": "session", "started": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": [], "error": None}
     cancelled = False
+    lock = threading.RLock()                     # result and result.json: written by the main thread and background runs
+    threads = []
     try:
         src = Path(job["workspace"])
         src = src if src.is_absolute() else APP_DIR / src
@@ -753,45 +951,79 @@ def _run_session_job(job: dict) -> int:
         if not exe:
             env["PYTHONPATH"] = str(APP_DIR)
         runs = _session_runs(job)
+        slots = [None] * len(runs)               # result entry of run n (filled when it ends; listed in run order)
+
+        def finish(n, entry, log_path):
+            nonlocal cancelled
+            rc, allowed = entry["rc"], entry.get("allow_rc") or []
+            with lock:
+                slots[n - 1] = entry
+                result["runs"] = [e for e in slots if e is not None]
+                if len(runs) == 1:
+                    shutil.copyfile(log_path, out / "session_stdout.txt")
+                if n == max(i for i, e in enumerate(slots, 1) if e is not None):
+                    result.update(rc=rc, secs=entry["secs"], inputs=entry["inputs"], stdout_tail=entry["stdout_tail"])
+                if rc == "cancelled":
+                    cancelled = True
+                    result["error"] = "cancelled"
+                elif rc not in (0, "killed") and rc not in allowed and not result["error"]:
+                    result["error"] = f"lượt chạy {n}: rc = {rc}"
+                _write_json_atomic(out / "result.json", dict(result, total_secs=round(time.time() - t0, 1)))
+
+        def execute(n, cmd, timeout, log_path, run, inputs, args, kill_after, started):
+            with open(log_path, "w", encoding="utf-8") as log:
+                rc = run_job_process(cmd, jid, timeout, log, cwd=str(ws_dir), env=env, poll=1.0,
+                                     stdin_text="\n".join(inputs) + "\n",
+                                     kill_after=float(kill_after) if kill_after else None)
+            entry = {"args": args, "inputs": inputs, "rc": rc, "secs": round(time.time() - started, 1),
+                     "t_start": round(started - t0, 1), "stdout_tail": _tail(log_path)}
+            if run.get("allow_rc"):
+                entry["allow_rc"] = list(run["allow_rc"])
+            finish(n, entry, log_path)
+
+        prev_start = None
         for n, run in enumerate(runs, 1):
+            if run.get("start_after_sec") and prev_start is not None:
+                if not _sleep_until(prev_start + float(run["start_after_sec"]), jid):
+                    cancelled = True
+                    result["error"] = "cancelled"
+            with lock:
+                if result["error"]:              # an earlier run already failed (or was cancelled)
+                    break
             kill_after = run.get("kill_after_sec")
             inputs = [str(x) for x in run.get("inputs", [])]
             if not kill_after and not (inputs and inputs[-1].strip() == "/exit"):
                 inputs.append("/exit")
             args = ["--config", str(cfg_file)] + (["--yes"] if job.get("env_yes") else []) + [str(a) for a in run.get("args", [])]
             apply_before_run(ws_dir, run.get("before_run"), store)
+            if LAST_SESSION in args:
+                sid = _newest_session_id(store)
+                args = [sid if a == LAST_SESSION else a for a in args]
             cmd = ([exe] if exe else [sys.executable, "-m", "m365_cli"]) + args
             timeout = float(run.get("timeout_min", job.get("timeout_min", SESSION_RUN_TIMEOUT_MIN))) * 60
             log_path = out / f"session_stdout_{n}.txt"
-            t = time.time()
-            with open(log_path, "w", encoding="utf-8") as log:
-                rc = run_job_process(cmd, jid, timeout, log, cwd=str(ws_dir), env=env, poll=1.0,
-                                     stdin_text="\n".join(inputs) + "\n",
-                                     kill_after=float(kill_after) if kill_after else None)
-            result["runs"].append({"args": args, "inputs": inputs, "rc": rc, "secs": round(time.time() - t, 1),
-                                   "stdout_tail": _tail(log_path)})
-            if len(runs) == 1:
-                shutil.copyfile(log_path, out / "session_stdout.txt")
-            last = result["runs"][-1]
-            result.update(rc=last["rc"], secs=last["secs"], inputs=last["inputs"], stdout_tail=last["stdout_tail"])
-            _write_json_atomic(out / "result.json", dict(result, total_secs=round(time.time() - t0, 1)))
-            if rc == "cancelled":
-                cancelled = True
-                result["error"] = "cancelled"
-                break
-            if rc not in (0, "killed"):
-                result["error"] = f"lượt chạy {n}: rc = {rc}"
-                break
+            prev_start = time.time()
+            call = (n, cmd, timeout, log_path, run, inputs, args, kill_after, prev_start)
+            if run.get("background"):
+                th = threading.Thread(target=_guarded, args=(execute, call, result, lock), daemon=True)
+                th.start()
+                threads.append(th)
+            else:
+                execute(*call)
+        for th in threads:
+            th.join()
     except Exception as ex:  # noqa: BLE001
         result["error"] = f"{type(ex).__name__}: {ex}"
         result["traceback"] = traceback.format_exc()
+        for th in threads:
+            th.join(timeout=5)
     result["total_secs"] = round(time.time() - t0, 1)
     result["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
     _write_json_atomic(out / "result.json", result)
     return 3 if cancelled else (0 if not result["error"] else 1)
 
 
-KIND_RUNNERS = {"build_exe": _run_build_job, "session": _run_session_job}
+KIND_RUNNERS = {"build_exe": _run_build_job, "unit_tests": _run_unit_tests_job, "session": _run_session_job}
 
 
 # --------------------------------------------------------------------------- daemon
@@ -950,6 +1182,10 @@ def validate_job(job) -> float:
     try:
         if "timeout_min" in job:
             number(job["timeout_min"], "timeout_min")
+        if kind == "unit_tests":
+            bad = [k for k in ("command", "args", "argv", "cmd") if k in job]
+            if bad:
+                raise ValueError(f"job unit_tests có lệnh cố định, không nhận khóa {', '.join(bad)}")
         if kind == "session":
             resolve_session_exe(job.get("exe"))
             if "runs" in job and (not isinstance(job["runs"], list) or not job["runs"]):
@@ -964,8 +1200,17 @@ def validate_job(job) -> float:
                 for key in ("args", "inputs", "before_run"):
                     if key in r and not isinstance(r[key], list):
                         raise ValueError(f"runs[{i}].{key} phải là danh sách")
-                if any(not isinstance(st, dict) for st in r.get("before_run") or []):
-                    raise ValueError(f"runs[{i}].before_run phải gồm các đối tượng")
+                for st in r.get("before_run") or []:
+                    check_step(st, f"runs[{i}].before_run")
+                if "background" in r and not isinstance(r["background"], bool):
+                    raise ValueError(f"runs[{i}].background phải là true/false ({r['background']!r})")
+                if "start_after_sec" in r:
+                    v = r["start_after_sec"]
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                        raise ValueError(f"runs[{i}].start_after_sec phải là số không âm ({v!r})")
+                if "allow_rc" in r and not (isinstance(r["allow_rc"], list) and all(
+                        isinstance(x, int) and not isinstance(x, bool) for x in r["allow_rc"])):
+                    raise ValueError(f"runs[{i}].allow_rc phải là danh sách số nguyên ({r['allow_rc']!r})")
                 _check_session_args(r.get("args") or [], f"runs[{i}].args")
         return job_timeout(job)
     except (TypeError, AttributeError) as ex:

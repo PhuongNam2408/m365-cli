@@ -156,6 +156,7 @@ class Guard(unittest.TestCase):
 
     def test_hint(self):
         ui = UnattendedUI(self.ws, self.ws / "ev.log")
+        self.addCleanup(ui.log.close)
         ok, msg = ui.confirm("command", "Chạy lệnh", "evil x")
         self.assertFalse(ok)
         self.assertTrue(msg.endswith(GUARD_HINT))

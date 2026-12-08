@@ -26,7 +26,7 @@ from pathlib import Path
 
 from . import paths
 from .protocol import parse_reply
-from .runner import workspace_snapshot
+from .runner import check_step, workspace_snapshot
 from .skills import NAME_RE, parse_skill_md
 
 ROOT = paths.app_dir()
@@ -38,8 +38,8 @@ DEFAULT_APP_DIR = r"C:\Users\Admin\NamNP33\M365_Github_Copilot_CLI_DIY"
 DEFAULT_MODEL = "Opus 5.5"
 EXE_NAME = "m365-cli.exe"
 
-SUITES = ("tis_qa", "routeros_gd32", "zephyr_gd32", "skills_e2e", "session_e2e")
-SESSION_SUITES = ("skills_e2e", "session_e2e")
+SUITES = ("tis_qa", "routeros_gd32", "zephyr_gd32", "skills_e2e", "session_e2e", "abnormal_e2e")
+SESSION_SUITES = ("skills_e2e", "session_e2e", "abnormal_e2e")
 SESSION_EXCLUDE = ["build", "build_host", "Debug", "output", ".git", ".vs", "__pycache__", ".m365-cli-cache",
                    ".copilot-cli-cache"]  # tên cũ của cache: workspace cũ có thể còn thư mục này
 TIS_FIXTURE = "tis_ws"                    # small workspace for the TIS questions (the docs are attached)
@@ -101,14 +101,17 @@ def job_id(case_id: str, tag: str = "") -> str:
     return jid
 
 
+RUN_KEYS = ("args", "inputs", "kill_after_sec", "before_run", "background", "start_after_sec", "allow_rc")
+
+
 def case_runs(case: dict) -> list:
     """The runs of a session case, each with args, inputs and timeout_min (+ kill_after_sec, before_run)."""
-    src = case.get("runs") or [{k: case[k] for k in ("args", "inputs", "kill_after_sec", "before_run") if k in case}]
+    src = case.get("runs") or [{k: case[k] for k in RUN_KEYS if k in case}]
     out = []
     for r in src:
         run = {"args": list(r.get("args") or []), "inputs": list(r.get("inputs") or []),
                "timeout_min": r.get("timeout_min", case.get("timeout_min", 15))}
-        for k in ("kill_after_sec", "before_run"):
+        for k in RUN_KEYS[2:]:
             if r.get(k) is not None:
                 run[k] = r[k]
         out.append(run)
@@ -558,6 +561,22 @@ class JobView:
             return None
         return [(r, p) for r, p, is_dir in self.walk(base) if glob_match(glob, r) and not (files_only and is_dir)]
 
+    def holder_pid(self):
+        """The pid (text) of the process that first took the Edge profile in this job: the one in the name of the
+        oldest diagnostic log (home/logs/m365-cli-<date>-<time>-<pid>.log) that says it holds the profile."""
+        try:
+            logs = sorted((self.home / "logs").glob("m365-cli-*.log"))
+        except OSError:
+            return None
+        for f in logs:
+            m = re.search(r"-(\d+)\.log$", f.name)
+            try:
+                if m and "giữ Edge profile" in _text(f):
+                    return m.group(1)
+            except OSError:
+                continue
+        return None
+
     # ------------------------------------------------------------------ sources for regex checks
     def source(self, name: str):
         """Text of a source, None when it does not exist. Virtual sources: @stdout (every run, "===== RUN n ====="
@@ -643,7 +662,7 @@ EXPECT_KEYS = ("files_exist", "files_absent", "file_contains", "file_not_contain
                "count_min", "count_max", "order", "file_count_min", "file_lines_min", "design_docs", "tasks_min",
                "tasks_all_completed", "tasks_status", "sessions_min", "sessions_max", "session_statuses",
                "turns_min", "skills_valid", "long_answer", "projects", "project_untouched", "allow_changed",
-               "commands_ok", "runs_ok")
+               "commands_ok", "runs_ok", "run_rc")
 CMD_PLACEHOLDERS = ("python", "checks", "ws")
 
 
@@ -656,6 +675,9 @@ def _regex(rx: str, view: JobView):
             return re.escape(view.store.name) if view.store is not None else "(?!x)x"
         if key == "job_id":
             return re.escape(view.ids[0]) if view.ids else "(?!x)x"
+        if key == "holder_pid":
+            pid = view.holder_pid()
+            return re.escape(pid) if pid else "(?!x)x"
         return m.group(0)
     try:
         return re.compile(PLACEHOLDER_RE.sub(sub, _nfc(rx)), re.I | re.M), None
@@ -951,8 +973,23 @@ def _check_runs(view):
     if view.result.get("error"):
         out.append(f"runs_ok: job báo lỗi: {_short(str(view.result['error']), 200)}")
     for i, r in enumerate(view.result.get("runs") or [], 1):
-        if r.get("rc") not in (0, "killed"):
+        if r.get("rc") not in (0, "killed") and r.get("rc") not in (r.get("allow_rc") or []):
             out.append(f"runs_ok: lượt chạy {i}: rc = {r.get('rc')}")
+    return out
+
+
+def _check_run_rc(view, spec):
+    """run_rc: {"<run number>": exit code (or "killed" / "timeout" / "cancelled")}: that run ended exactly so."""
+    if not spec:
+        return []
+    runs = (view.result or {}).get("runs") or []
+    out = []
+    for key, want in spec.items():
+        i = int(key)
+        if i < 1 or i > len(runs):
+            out.append(f"run_rc: không có lượt chạy {i} (có {len(runs)})")
+        elif runs[i - 1].get("rc") != want:
+            out.append(f"run_rc: lượt chạy {i} kết thúc với rc = {runs[i - 1].get('rc')!r}, cần {want!r}")
     return out
 
 
@@ -1001,6 +1038,7 @@ def check_expectations(job, expect: dict, _sub: bool = False) -> list:
         out += [f"projects[{rel}]: {x}" for x in check_expectations(sv, sub, _sub=True)]
     if e.get("project_untouched") and not _sub:
         out += _check_untouched(view, e)
+    out += _check_run_rc(view, e.get("run_rc") or {})
     out += _check_commands(view, e.get("commands_ok") or [])
     return out
 
@@ -1083,6 +1121,11 @@ def _validate_expect(expect, where: str, top: bool) -> list:
         src_ok(o.get("in", "@turns"), "order")
         rx_ok(o["before"], "order")
         rx_ok(o["after"], "order")
+    rc_spec = expect.get("run_rc") or {}
+    if not isinstance(rc_spec, dict) or any(not (isinstance(k, str) and k.isdigit()) or isinstance(v, bool)
+                                            or not (isinstance(v, int) or v in ("killed", "timeout", "cancelled"))
+                                            for k, v in rc_spec.items()):
+        errs.append(f"{where}.run_rc: phải là {{\"<số lượt>\": mã thoát | killed | timeout | cancelled}}")
     for d in expect.get("design_docs") or []:
         if not isinstance(d, dict) or not isinstance(d.get("path"), str):
             errs.append(f"{where}.design_docs: mỗi mục cần path")
@@ -1132,7 +1175,7 @@ def validate_case(case: dict, suite_name: str = "session_e2e") -> list:
         errs.append(f"{where}: runs phải là danh sách không rỗng")
     if "runs" not in case and "inputs" not in case:
         errs.append(f"{where}: cần runs hoặc inputs")
-    for i, r in enumerate(case.get("runs") or [{k: case[k] for k in ("args", "inputs", "before_run") if k in case}], 1):
+    for i, r in enumerate(case.get("runs") or [{k: case[k] for k in RUN_KEYS if k in case}], 1):
         if not isinstance(r, dict):
             errs.append(f"{where}: runs[{i}] phải là đối tượng")
             continue
@@ -1144,8 +1187,10 @@ def validate_case(case: dict, suite_name: str = "session_e2e") -> list:
             if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
                 errs.append(f"{where}: runs[{i}].{key} phải là số dương")
         for st in r.get("before_run") or []:
-            if not isinstance(st, dict) or not isinstance(st.get("glob"), str):
-                errs.append(f"{where}: runs[{i}].before_run cần các đối tượng có glob")
+            try:
+                check_step(st, f"{where}: runs[{i}].before_run")
+            except ValueError as ex:
+                errs.append(str(ex))
         for text in _walk_strings({k: r.get(k) for k in ("args", "inputs", "before_run")}):
             for m in PLACEHOLDER_RE.finditer(text):
                 key = m.group(1)

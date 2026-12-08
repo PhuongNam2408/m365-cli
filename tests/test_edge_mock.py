@@ -60,6 +60,7 @@ class EdgeMockTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
+        cls.httpd.server_close()          # the listening socket
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

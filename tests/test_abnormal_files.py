@@ -239,12 +239,14 @@ class BrokenFilesTest(FilesCase):
 
 class StoreFailureTest(FilesCase):
     def test_A15_store_deleted_while_running(self):
-        fake = H.fake_backend(self.tmp / "slow.json", [{"sleep": 3, "text": "xong sau 3 giây"}])
+        trace, go = self.tmp / "trace", self.tmp / "go"
+        fake = H.fake_backend(self.tmp / "slow.json", [{"wait_for": go, "text": "xong sau 3 giây"}], trace_dir=trace)
         child = self.cli(fake=fake, config=CONFIG, stdin="làm việc đi\n/exit\n")
         sj = lambda: list(self.store_dir().glob("sessions/*/session.json"))
         self.assertTrue(H.wait_for(lambda: bool(sj()) and child.proc.poll() is None))
-        time.sleep(1.0)                                                              # the reply is being awaited
+        self.assertTrue(H.wait_for(lambda: (trace / "send-1").exists()))             # the reply is being awaited
         shutil.rmtree(self.store_dir())
+        go.touch()
         self.assertEqual(child.wait(), 0, child.output())
         out = child.output()
         self.assertIn("xong sau 3 giây", out)
