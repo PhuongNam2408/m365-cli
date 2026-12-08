@@ -162,3 +162,26 @@
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run new tests + whole suite on both interpreters.**
 - [ ] **Step 5: Commit** `feat(runner): unit_tests job kind, background runs and store-shaping steps; abnormal_e2e plan`.
+
+### Task 6: Hung commands and timed-out jobs
+
+**Files:**
+- Modify: `m365_cli/tools.py` (`run_command`), `m365_cli/runner.py` (daemon end of job; reuse `kill_tree`/`taskkill_command` — move them to a shared helper if tools.py needs them, e.g. `m365_cli/proctree.py`)
+- Test: `tests/test_hung_commands.py` (new)
+
+**Interfaces:**
+- Produces: `proctree.kill_tree(proc) -> None` (moved from runner; runner imports it), `proctree.popen_group(argv, **kw) -> subprocess.Popen` (own process group per platform).
+- `Workspace.run_command(command, timeout=120)` keeps its signature and result format; the timeout header becomes `[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]`; KeyboardInterrupt during the wait kills the tree and re-raises.
+- Daemon: after `run_job_process` returns "timeout"/"cancelled", `_complete_result(jid, reason, minutes)` writes/merges result.json (`error`, `finished`, `events_tail`).
+
+- [ ] **Step 1: Write failing tests** in `tests/test_hung_commands.py`:
+  - `test_H01_timeout_kills_grandchild_holding_the_pipe`: command = shell → python child → python grandchild that inherits stdout, prints "start", sleeps 120 s; timeout 2 → returns in < 15 s, result has the new header and "start", the grandchild pid is gone within 5 s.
+  - `test_H02_output_before_timeout_kept_and_errors_first`: a command printing an "error:" line then hanging → the error line is in the result.
+  - `test_H03_ctrl_c_kills_tree`: KeyboardInterrupt raised into the wait (simulate via a thread calling `_thread.interrupt_main()` after 1 s) → tree killed, KeyboardInterrupt propagates.
+  - `test_H04_normal_command_unchanged`: exit code and output format as before (existing run_command tests stay green).
+  - `test_H05_daemon_timeout_writes_result`: a fake job subprocess that sleeps past a 2 s timeout → result.json exists with `error` starting "timeout", `finished`, `events_tail`.
+  - `test_H06_daemon_cancel_writes_result`: cancel file → result.json `error: "cancelled"`.
+- [ ] **Step 2: Run** — expect failures.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run new tests + whole suite on both interpreters.**
+- [ ] **Step 5: Commit** `fix(tools,runner): a timed-out command takes its whole process tree down; a stopped job always leaves a result`.

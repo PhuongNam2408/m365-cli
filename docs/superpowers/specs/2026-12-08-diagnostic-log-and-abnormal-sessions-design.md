@@ -83,3 +83,9 @@ Non-goals: running several m365-cli instances against one Edge profile at the sa
 - Python 3.9 compatible; user-facing strings Vietnamese; Windows is the primary platform (locks, `os.replace`, pids).
 - Never silently truncate or drop user data; every recovery leaves a backup and a visible note.
 - Tests hermetic; no test touches the real `~/.m365` or a real browser profile.
+
+## 6. Hung commands and timed-out jobs (found by the final E2E run, 2026-12-08)
+
+- z01_board_clock_r9 hung for 80 minutes inside `run_command west build …` although run_command has a 120 s timeout. On Windows `subprocess.run(..., capture_output=True, timeout=…)` kills only the shell on timeout and then calls `communicate()` WITHOUT a timeout; west → cmake → ninja → compilers inherited the output pipes, so the read never ends while any of them lives. The daemon's 90-minute job timeout finally killed the tree, but wrote no result.json for the job.
+- **Decision**: `run_command` starts the shell in its own process group (Windows `CREATE_NEW_PROCESS_GROUP`, POSIX `start_new_session=True`), waits with `communicate(timeout)`, and on timeout (or Ctrl+C) kills the WHOLE tree (Windows `taskkill /F /T /PID`, POSIX `killpg(SIGKILL)`), then collects output for at most 5 s more; whatever was read is returned with `[Hết thời gian Ns: đã dừng lệnh và mọi tiến trình con]`. It never waits on a pipe without a bound.
+- **Decision**: when the daemon ends a job by timeout or cancel, it writes (or completes) `testruns/<id>/result.json` with `"error": "timeout sau N phút (daemon đã dừng job và các tiến trình con)"` or `"error": "cancelled"`, `"finished"`, and the last 20 events.log lines, so every queued job leaves a result.
