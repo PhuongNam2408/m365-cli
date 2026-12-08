@@ -185,3 +185,29 @@
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run new tests + whole suite on both interpreters.**
 - [ ] **Step 5: Commit** `fix(tools,runner): a timed-out command takes its whole process tree down; a stopped job always leaves a result`.
+
+### Task 7: Minor sweep (routed review minors of Tasks 1–6)
+
+**Files:**
+- Modify: `m365_cli/main.py` (start-up glue may move to a new `m365_cli/startup.py`), `m365_cli/session.py`, `m365_cli/paths.py`, `m365_cli/evals.py`, `m365_cli/runner.py`, `.gitignore`
+- Test: the existing abnormal test files (extend), plus `tests/test_startup.py` if a module is split out
+
+**Interfaces:**
+- Produces: `-C` naming a file, a missing folder, or a place inside the user dir → exit 2 (`EXIT_REFUSED`) at start-up.
+- Produces: one Vietnamese wording for "session open in another window" everywhere (start-up, `--resume`, `/resume`).
+
+- [ ] **Step 1: Write failing tests** for each item:
+  - `-C <file>` / `-C <missing>` → exit 2 (update the tests that pinned 1).
+  - Ctrl+C gaps: a second Ctrl+C during the start-up abandon path; Ctrl+C while `login` waits for a busy profile; a Playwright-style error from `close()` during login's Ctrl+C → each exits 130 with no traceback.
+  - `abandon()` (Ctrl+C at start-up): a session this run had resumed returns to CRASHED (still offered next start); a never-used new session is closed with `closed_reason "empty"`; matching uses (pid, pid_start).
+  - `M365_HOME` set, no `profile_dir`, and `<app>/.edge-profile` exists → one notice that the legacy profile is not used and how to keep it (`"profile_dir"` in config).
+  - `.gitignore` ignores `*.m365.lock*`.
+  - The busy-session refusal uses one wording in all three places.
+  - `m365-cli eval` takes the instance lock (refused with exit 2 when busy).
+  - "Lock file cannot be made" (read-only profile parent) → one warning, the run continues without the instance check — in main and in the runner.
+  - Read-only store claim: an unreadable (non-FileNotFoundError OSError) session.json → `StoreBusy`, consistent with the locked path.
+  - `write_text_atomic` onto a symlinked MEMORY.md writes through to the link target and keeps the target's mode.
+- [ ] **Step 2: Run** — expect failures.
+- [ ] **Step 3: Implement**; move start-up glue (`BreakAsCtrlC`, `user_dir_problem`, `backend_profile`, `take_profile`, `login_command`) out of main.py into `startup.py`; move `process_start`/`pid_alive` below `paths` (e.g. `procinfo.py`) so `paths.InstanceLock` no longer imports `session`; the runner reuses `take_profile`; `_memory_text` uses `read_text_any` (or `read_text_any` leaves the interface).
+- [ ] **Step 4: Run new tests + whole suite on both interpreters.**
+- [ ] **Step 5: Commit** `fix: review minors — exit codes, Ctrl+C gaps, abandon(), legacy-profile notice, one refusal wording, eval lock`.
