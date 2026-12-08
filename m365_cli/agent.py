@@ -12,6 +12,7 @@ from typing import Callable, Optional
 from .backends.base import Backend, BackendError, ChatLeftError, ModelLimitError
 from .docs import DocError, DocLibrary, IndexStats
 from .inputs import make_recap, part_prefix, split_message
+from .paths import StoreBusy
 from .protocol import (AGENT_PROMPT, STORE_PROMPT, DOCS_PROMPT, FORMAT_REMINDER, HANDOFF_INTRO, HANDOFF_PROMPT, MANGLED_REMINDER, SKILLS_PROMPT, SKILLS_SECTION_CHARS, TASKS_PROMPT,
                        SYSTEM_PROMPT,
                        format_result, looks_mangled, parse_reply)
@@ -845,6 +846,6 @@ class Agent:
         except ToolError as ex:
             self.ui.tool_result(name, False, str(ex))
             return False, str(ex), False
-        except (ValueError, OSError) as ex:
+        except (ValueError, OSError, StoreBusy) as ex:      # StoreBusy: another window holds the store's lock
             self.ui.tool_result(name, False, str(ex))
             return False, f"Lỗi: {ex}", False

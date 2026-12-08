@@ -9,10 +9,14 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .paths import write_text_lf
+from .paths import StoreBusy, file_lock, write_bytes_atomic, write_text_atomic, write_text_lf
 
 SUBDIRS = ("plans", "specs", "skills", "sessions")
 ACTIVE, CLOSED, CRASHED = "active", "closed", "crashed"
+
+
+class SessionBusy(Exception):
+    """The session is open in another m365-cli process that is still running."""
 
 
 def _now() -> _dt.datetime:
@@ -128,8 +132,15 @@ def pid_alive(pid: int, start: int = 0) -> bool:
 
 
 def claim(info: SessionInfo) -> None:
-    """The session is open in this process from now on."""
+    """The session is open in this process from now on (in memory only). For a session nobody else can own (one
+    just created); SessionStore.claim checks the file under its lock first."""
     info.status, info.pid, info.pid_start = ACTIVE, os.getpid(), process_start(os.getpid())
+
+
+def owned_elsewhere(info: SessionInfo) -> bool:
+    """Active in another process that is still running (the same process, not a reused pid)."""
+    return (info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid()
+            and pid_alive(info.pid, info.pid_start))
 
 
 def keep_newest_lines(lines: list, limit_chars: int) -> str:
@@ -241,9 +252,29 @@ class SessionStore:
         return info
 
     def save(self, info: SessionInfo) -> None:
-        info.dir.mkdir(parents=True, exist_ok=True)
         write_text_lf(info.dir / "session.json",
                       json.dumps(info.to_json(), ensure_ascii=False, indent=2) + "\n")
+
+    def claim(self, info: SessionInfo, take_over: bool = False) -> None:
+        """Open `info` in this process, checked under the session's lock against session.json as it is now: when
+        another process that still runs has it open, SessionBusy (nothing is written). take_over=True: the caller
+        has seen the owner recorded in `info` and may displace it (it is gone, or the user agreed to take the
+        session over); a different live owner, a window that claimed the session since, still raises SessionBusy.
+        `info` takes the file's other fields first, so nothing written meanwhile is lost; a session.json that is
+        missing or unreadable now is written again from `info`."""
+        with file_lock(info.dir / "session.json"):
+            try:
+                now = self.load(info.id)
+            except (OSError, ValueError, TypeError):
+                now = None
+            if now is not None:
+                seen = (info.pid, info.pid_start)
+                if owned_elsewhere(now) and not (take_over and (now.pid, now.pid_start) == seen):
+                    raise SessionBusy(f"Phiên {info.id} đang mở ở cửa sổ khác (pid {now.pid}).")
+                for key, value in now.to_json().items():
+                    setattr(info, key, value)
+            claim(info)
+            self.save(info)
 
     def load(self, session_id: str) -> SessionInfo:
         d = self.sessions_dir / session_id
@@ -271,14 +302,22 @@ class SessionStore:
         return infos[:limit]
 
     def mark_crashed_sessions(self) -> list:
+        """Active sessions whose process is gone become crashed. Each is checked again under its lock, as the file
+        is now: a window may have claimed it since the listing."""
         crashed = []
         for info in self.list_sessions(limit=10 ** 9):
-            if info.status == ACTIVE:
-                if info.pid and info.pid != os.getpid() and pid_alive(info.pid, info.pid_start):
-                    continue          # still open in another m365-cli process
-                info.status = CRASHED
-                self.save(info)
-                crashed.append(info.id)
+            if info.status != ACTIVE or owned_elsewhere(info):
+                continue              # closed, crashed, or still open in another m365-cli process
+            try:
+                with file_lock(info.dir / "session.json"):
+                    info = self.load(info.id)
+                    if info.status != ACTIVE or owned_elsewhere(info):
+                        continue
+                    info.status = CRASHED
+                    self.save(info)
+            except (OSError, ValueError, TypeError, StoreBusy):
+                continue              # unreadable now, or busy: another process is working with it
+            crashed.append(info.id)
         return crashed
 
     def touch(self, info: SessionInfo) -> None:
@@ -316,7 +355,8 @@ class SessionStore:
             raise ValueError("Nội dung cần nhớ đang trống.")
         self.ensure()
         line = f"- [{_now().strftime('%Y-%m-%d')}] {text}"
-        _append(self.memory_file, line + "\n")
+        with file_lock(self.memory_file):        # one writer at a time: never inside forget's rewrite
+            _append(self.memory_file, line + "\n")
         return line
 
     def memory_matches(self, pattern: str) -> list:
@@ -326,16 +366,22 @@ class SessionStore:
         return [l for l in self.memory_file.read_text(encoding="utf-8").splitlines() if pattern in l]
 
     def forget(self, pattern: str) -> int:
-        """Remove the MEMORY.md lines that contain pattern; the file as it was is kept as MEMORY.md.bak first."""
+        """Remove the MEMORY.md lines that contain pattern; the file as it was is kept as MEMORY.md.bak first.
+        Under MEMORY.md's lock (a remember in another window waits) and with atomic writes: a kill leaves the old
+        file or the new one, and a whole backup."""
         if not pattern or not self.memory_file.is_file():
             return 0
-        data = self.memory_file.read_bytes()
-        lines = data.decode("utf-8").splitlines()
-        keep = [l for l in lines if pattern not in l]
-        removed = len(lines) - len(keep)
-        if removed:
-            (self.memory_dir / "MEMORY.md.bak").write_bytes(data)
-            write_text_lf(self.memory_file, "".join(l + "\n" for l in keep))
+        with file_lock(self.memory_file):
+            try:
+                data = self.memory_file.read_bytes()
+            except FileNotFoundError:
+                return 0
+            lines = data.decode("utf-8").splitlines()
+            keep = [l for l in lines if pattern not in l]
+            removed = len(lines) - len(keep)
+            if removed:
+                write_bytes_atomic(self.memory_dir / "MEMORY.md.bak", data)
+                write_text_atomic(self.memory_file, "".join(l + "\n" for l in keep))
         return removed
 
     # ---------------------------------------------------------------- config

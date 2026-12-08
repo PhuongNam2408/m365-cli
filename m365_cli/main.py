@@ -16,7 +16,7 @@ from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
-from .session import ACTIVE, CLOSED, SessionInfo, SessionStore, claim, pid_alive
+from .session import CLOSED, SessionBusy, SessionInfo, SessionStore, claim, owned_elsewhere
 from .skills import SkillLibrary, default_dirs
 from .tasks import TaskList
 from .tools import Workspace
@@ -332,8 +332,7 @@ class SessionRepl:
         self.safe(self.store.touch, self.info)
 
     def live_elsewhere(self, info: SessionInfo) -> bool:
-        return (info.status == ACTIVE and bool(info.pid) and info.pid != os.getpid()
-                and pid_alive(info.pid, info.pid_start))
+        return owned_elsewhere(info)
 
     def may_take_over(self, info: SessionInfo) -> bool:
         """The session looks open in another window (its process still runs): continue it here anyway?
@@ -358,9 +357,15 @@ class SessionRepl:
         return text or transcript_summary(info)
 
     def resume(self, info: SessionInfo) -> None:
-        """Make `info` the open session: reopen its Copilot chat, else a new chat that starts with the handoff."""
+        """Make `info` the open session (the one open until now is closed first): reopen its Copilot chat, else a
+        new chat that starts with the handoff. The claim comes first, checked under the session's lock: when another
+        window claimed the session after the caller looked at it, SessionBusy (StoreBusy: its lock stayed busy) and
+        nothing has changed. Only the owner recorded in `info` may be displaced: the caller checked it is gone, or
+        the user agreed to take the session over."""
+        self.store.claim(info, take_over=True)
+        if self.info is not None:
+            self.close_session()
         self.info = info
-        claim(info)
         reopened = False
         if info.chat_url:
             try:
@@ -459,8 +464,12 @@ class SessionRepl:
 
     def cmd_tasks(self) -> None:
         tl = self.agent.tasks
-        text = tl.render()
-        warn = tl.take_warning()
+        try:
+            text = tl.render()
+            warn = tl.take_warning()
+        except paths.StoreBusy as ex:
+            print(c(str(ex), "33"))
+            return
         if warn:
             print(c(warn, "33"))
         print(text)
@@ -528,9 +537,11 @@ class SessionRepl:
             print(c(f"Phiên {target.id} đang mở ở một cửa sổ m365-cli khác (pid {target.pid}); "
                     "đóng cửa sổ đó trước rồi hãy tiếp tục.", "33"))
         else:
-            self.close_session()
             try:
                 self.resume(target)
+            except (SessionBusy, paths.StoreBusy) as ex:
+                print(c(f"{ex} Vẫn ở phiên hiện tại ({self.info.id}).", "33"))
+                return
             except BackendError as ex:
                 print(c(f"Lỗi: {ex}", "31"))
                 return
@@ -572,6 +583,8 @@ class SessionRepl:
                 print("Đã nhớ: " + self.store.remember(arg))
             except ValueError:
                 print(c("Cú pháp: /remember <nội dung>", "33"))
+            except paths.StoreBusy as ex:
+                print(c(f"{ex} Chưa ghi gì vào MEMORY.md.", "33"))
         elif not arg:
             print(c("Cú pháp: /forget <chuỗi có trong dòng cần xóa>", "33"))
         else:
@@ -596,7 +609,11 @@ class SessionRepl:
             if not ask_yes(f"Xóa {len(matches)} dòng này khỏi MEMORY.md? (c/K) "):
                 print("Đã hủy, không xóa dòng nào.")
                 return
-        n = self.store.forget(arg)
+        try:
+            n = self.store.forget(arg)
+        except paths.StoreBusy as ex:
+            print(c(f"{ex} Chưa xóa dòng nào.", "33"))
+            return
         print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.memory_dir / 'MEMORY.md.bak'}.")
 
     def cmd_compact(self) -> None:
@@ -745,8 +762,12 @@ class SessionRepl:
             self.ui.status("Đang mở Copilot…")
             backend.start()
             if resume_info is not None:
-                self.resume(resume_info)
-            else:
+                try:
+                    self.resume(resume_info)
+                except (SessionBusy, paths.StoreBusy) as ex:     # another window took it meanwhile
+                    print(c(f"{ex} Mở phiên mới.", "33"))
+                    resume_info = None
+            if resume_info is None:
                 self.agent.new_chat()
                 self.start_new_session()
         except BackendError as ex:
