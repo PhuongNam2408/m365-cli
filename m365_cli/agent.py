@@ -351,10 +351,12 @@ class Agent:
         self._reset_chat()
         self.handoff = ""
         self.started = True
+        self._reopened = True          # the chat holds earlier turns this run did not send
         self._docs_pending = bool(self.docs)      # the reopened chat may not know the docs attached now
 
     def _reset_chat(self) -> None:
         self.started = False
+        self._reopened = False
         self._docs_pending = False
         self.chat_chars = 0
         self.chat_turns = 0
@@ -666,6 +668,11 @@ class Agent:
                     if switches >= 3:
                         raise
                     switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it
+                    if self.chat_turns > 0 or getattr(self, "_reopened", False):
+                        # Seen on the real Copilot (ss14, 09/12): after a quota notice, changing the model in a
+                        # chat that already has turns lands in a new conversation without them. Only a chat with
+                        # nothing before this message may keep going in place.
+                        switch = None
                     left = False
                     chat_before = self.backend.conversation_key()
                     try:
@@ -679,7 +686,7 @@ class Agent:
                         self.ui.status(f"{notice_head(ex)}. Chuyển sang {same} ngay trong cuộc chat này "
                                        "(giữ nguyên ngữ cảnh)…")
                         continue        # re-send what got the notice, same chat; no step used
-                    if getattr(ex, "auto_switched", False) and not left:
+                    if getattr(ex, "auto_switched", False) and not left and switch is not None:
                         switches += 1
                         self.backend.current_model = "Auto"
                         _alog.info("Copilot đã tự chuyển cuộc chat sang Auto; gửi lại trong cuộc chat này")

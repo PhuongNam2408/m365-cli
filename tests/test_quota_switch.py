@@ -86,7 +86,7 @@ class QuotaSwitchTest(unittest.TestCase):
     def test_switch_that_lands_in_a_new_conversation_resends_with_summary(self):
         """Copilot may open a new conversation when the model changes (ss14 on the exe, 09/12): the reply then came
         without our context, so it is dropped and the request goes again in a fresh chat with the summary."""
-        be = Stub([ModelLimitError("Model đã hết lượt: x"), "ALPHA-5521", "DH-48213"], switch="GPT-6")
+        be = Stub([ModelLimitError("Model đã hết lượt: x"), "ALPHA-5521", "DH-48213"], switch="GPT-6")  # first message of the chat
         keys = iter(["c1", "c2", "c3", "c3"])
         be.conversation_key = lambda: next(keys, "c3")
         a = self.agent(be)
@@ -95,6 +95,23 @@ class QuotaSwitchTest(unittest.TestCase):
         self.assertEqual(be.chats, 1)                          # a fresh chat for the summary
         self.assertIn("tự động", be.sent[2])                   # automatic handoff summary + preamble again
         self.assertTrue(any("mất ngữ cảnh" in s for s in self.ui.lines), self.ui.lines)
+
+    def test_chat_with_earlier_turns_goes_to_a_new_chat_with_summary(self):
+        """A quota notice in a chat that already has turns: no in-place switch (the real Copilot drops the
+        conversation), a fresh chat with the automatic summary instead."""
+        be = Stub(["Đã ghi nhận.", ModelLimitError("Model đã hết lượt: x"), "DH-48213"], switch="GPT-6")
+        a = self.agent(be)
+        a.ask("Ghi nhớ: mã đơn hàng là DH-48213")
+        self.assertEqual(a.ask("Mã đơn hàng là gì?"), "DH-48213")
+        self.assertEqual((be.switch_calls, be.next_calls, be.chats), (0, 1, 1))
+        self.assertIn("DH-48213", be.sent[2])                  # the summary carries the earlier turn
+
+    def test_reopened_chat_goes_to_a_new_chat_with_summary(self):
+        be = Stub([ModelLimitError("Model đã hết lượt: x"), "xong"], switch="GPT-6")
+        a = self.agent(be)
+        a.resume_chat()
+        self.assertEqual(a.ask("tiếp tục"), "xong")
+        self.assertEqual((be.switch_calls, be.next_calls, be.chats), (0, 1, 1))
 
     def test_switch_in_same_conversation_keeps_the_reply(self):
         be = Stub([ModelLimitError("Model đã hết lượt: x"), "xong"], switch="GPT-6")
@@ -152,13 +169,15 @@ class QuotaSwitchTest(unittest.TestCase):
         self.assertEqual(be.switch_calls, 3)
         self.assertEqual(len(be.sent), 4)
 
-    def test_leading_parts_not_resent(self):
-        be = Stub(["a1", ModelLimitError("x"), "a2", "xong"], switch="Sonnet 5.5")
+    def test_limit_after_a_leading_part_restarts_all_parts_in_a_new_chat(self):
+        """Part 1 is already in the chat: an in-place model switch would lose it, so all parts go again in a
+        fresh chat."""
+        be = Stub(["a1", ModelLimitError("x"), "a2", "a3", "xong"], switch="Sonnet 5.5")
         a = self.agent(be)
         a._plan = lambda request, build, recap="": (["P1", "P2"], "P3")
         self.assertEqual(a.ask("dài"), "xong")
-        self.assertEqual(be.sent, ["P1", "P2", "P2", "P3"])
-        self.assertEqual(be.chats, 0)
+        self.assertEqual(be.sent, ["P1", "P2", "P1", "P2", "P3"])
+        self.assertEqual((be.switch_calls, be.chats), (0, 1))
 
 
 URL0 = "https://m365.cloud.microsoft/chat"
