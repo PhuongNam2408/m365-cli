@@ -345,6 +345,13 @@ class Agent:
         self._reset_chat()
         self.handoff = ""
 
+    def _conversation_key(self) -> str:
+        key = getattr(self.backend, "conversation_key", None)     # duck-typed backends may lack it
+        try:
+            return key() if key else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
     def resume_chat(self) -> None:
         """The backend has reopened an earlier conversation: it already holds the context, so the next
         message is a normal one (no system prompt, no handoff)."""
@@ -674,7 +681,7 @@ class Agent:
                         # nothing before this message may keep going in place.
                         switch = None
                     left = False
-                    chat_before = self.backend.conversation_key()
+                    chat_before = self._conversation_key()
                     try:
                         same = switch() if switch else None
                     except ChatLeftError:       # the page left the conversation (state restored): new-chat path
@@ -704,7 +711,7 @@ class Agent:
                     self.started = True
                     continue            # a model switch does not use up a step
                 if switched_from:
-                    chat_now = self.backend.conversation_key()
+                    chat_now = self._conversation_key()
                     lost = bool(chat_now) and chat_now != switched_from
                     switched_from = ""
                     if lost:
