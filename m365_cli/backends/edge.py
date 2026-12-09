@@ -386,6 +386,14 @@ class EdgeBackend(Backend):
             return ""
         return url if conversation_id(url) else ""
 
+    def conversation_key(self) -> str:
+        if not self.page:
+            return ""
+        try:
+            return conversation_id(self.page.url).lower()
+        except Exception:  # noqa: BLE001
+            return ""
+
     def open_chat(self, url: str) -> bool:
         """Navigate to a stored conversation. True only if Copilot shows at least one earlier reply and the page
         is still on that conversation (an unknown id makes the page fall back to a new chat)."""

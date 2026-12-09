@@ -49,6 +49,11 @@ class Backend:
         """URL of the current conversation; "" when unknown (or the chat has no message yet)."""
         return ""
 
+    def conversation_key(self) -> str:
+        """Id of the conversation the page is on now; "" when unknown. Used to notice that Copilot moved to a new
+        conversation (lost context) after a model change."""
+        return ""
+
     def open_chat(self, url: str) -> bool:
         """Reopen an earlier conversation. True only if it is shown again with its previous messages."""
         return False

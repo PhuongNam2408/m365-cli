@@ -83,6 +83,26 @@ class QuotaSwitchTest(unittest.TestCase):
         self.assertEqual(be.sent[0].count("làm việc A"), 1)   # one preamble only
         self.assertTrue(any("ngay trong cuộc chat này" in s and "Sonnet 5.5" in s for s in self.ui.lines), self.ui.lines)
 
+    def test_switch_that_lands_in_a_new_conversation_resends_with_summary(self):
+        """Copilot may open a new conversation when the model changes (ss14 on the exe, 09/12): the reply then came
+        without our context, so it is dropped and the request goes again in a fresh chat with the summary."""
+        be = Stub([ModelLimitError("Model đã hết lượt: x"), "ALPHA-5521", "DH-48213"], switch="GPT-6")
+        keys = iter(["c1", "c2", "c3", "c3"])
+        be.conversation_key = lambda: next(keys, "c3")
+        a = self.agent(be)
+        self.assertEqual(a.ask("Mã đơn hàng là gì?"), "DH-48213")
+        self.assertEqual(len(be.sent), 3)
+        self.assertEqual(be.chats, 1)                          # a fresh chat for the summary
+        self.assertIn("tự động", be.sent[2])                   # automatic handoff summary + preamble again
+        self.assertTrue(any("mất ngữ cảnh" in s for s in self.ui.lines), self.ui.lines)
+
+    def test_switch_in_same_conversation_keeps_the_reply(self):
+        be = Stub([ModelLimitError("Model đã hết lượt: x"), "xong"], switch="GPT-6")
+        be.conversation_key = lambda: "c1"
+        a = self.agent(be)
+        self.assertEqual(a.ask("làm việc A"), "xong")
+        self.assertEqual((len(be.sent), be.chats), (2, 0))
+
     def test_auto_switched_notice_continues_in_same_chat(self):
         err = ModelLimitError("Model đã hết lượt: x")
         err.auto_switched = True

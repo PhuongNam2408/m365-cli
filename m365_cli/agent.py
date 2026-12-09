@@ -654,6 +654,7 @@ class Agent:
         self.started = True
         format_retries = mangled_run = 0
         steps = switches = 0
+        switched_from = ""
         outcome = "lỗi"
         try:
             while steps < self.max_steps:
@@ -666,12 +667,14 @@ class Agent:
                         raise
                     switch = getattr(self.backend, "switch_model_in_chat", None)   # duck-typed backends may lack it
                     left = False
+                    chat_before = self.backend.conversation_key()
                     try:
                         same = switch() if switch else None
                     except ChatLeftError:       # the page left the conversation (state restored): new-chat path
                         same, left = None, True
                     if same:
                         switches += 1
+                        switched_from = chat_before
                         _alog.info(f"đổi sang model {same} ngay trong cuộc chat, gửi lại")
                         self.ui.status(f"{notice_head(ex)}. Chuyển sang {same} ngay trong cuộc chat này "
                                        "(giữ nguyên ngữ cảnh)…")
@@ -693,6 +696,21 @@ class Agent:
                     leading, msg = self._plan(request, self._first_builder(), recap)
                     self.started = True
                     continue            # a model switch does not use up a step
+                if switched_from:
+                    chat_now = self.backend.conversation_key()
+                    lost = bool(chat_now) and chat_now != switched_from
+                    switched_from = ""
+                    if lost:
+                        # Copilot opened a new conversation when the model changed: the reply came without our
+                        # context. Drop it and start over in a fresh chat that carries the automatic summary.
+                        _alog.warning("đổi model trong chat: Copilot đã mở cuộc chat mới (mất ngữ cảnh); gửi lại "
+                                      "kèm bản tóm tắt")
+                        self.ui.status("Sau khi đổi model, Copilot đã mở cuộc chat mới nên mất ngữ cảnh; "
+                                       "gửi lại kèm bản tóm tắt…")
+                        self.compact(ask_summary=False)
+                        leading, msg = self._plan(request, self._first_builder(), recap)
+                        self.started = True
+                        continue
                 steps += 1
                 parsed = parse_reply(reply)
                 turn = stat.turns[-1]
