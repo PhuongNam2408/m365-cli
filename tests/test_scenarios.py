@@ -864,6 +864,8 @@ class Devtools(unittest.TestCase):
         self.assertIs(verdict["pass"], True)
         self.assertEqual(verdict["failures"], [])
         tgz = self.root / "ss99_demo.tgz"
+        if os.name == "nt" and not bash_reads(DEVTOOLS / "pack_job.sh"):
+            return                      # pack_job.sh is a container tool; verify_session.py above is the Windows part
         r = run(["bash", str(DEVTOOLS / "pack_job.sh"), str(ok_job), str(tgz)])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with tarfile.open(tgz) as tf:
