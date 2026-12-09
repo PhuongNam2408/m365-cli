@@ -16,14 +16,14 @@ from .backends.base import BackendError
 from .confirm import c
 from .docs import DocError
 from .inputs import expand_mentions, read_block
-from .session import (ACTIVE, BROKEN, CLOSED, CRASHED, MemoryChanged, SessionBusy, SessionInfo, SessionStore, busy_text,
-                      claim, is_empty, owned_elsewhere, process_start)
+from .session import (ACTIVE, BROKEN, CLOSED, CRASHED, STORE_FAILED, STORE_FAILED_TAIL, MemoryChanged, SessionBusy,
+                      SessionInfo, SessionStore, busy_text, claim, is_empty, owned_elsewhere, process_start)
 from .skills import SkillLibrary, default_dirs
 from .startup import (EXIT_CANCELLED, EXIT_REFUSED, BreakAsCtrlC, backend_profile, close_backend,  # noqa: F401
                       announce_legacy_profile, login_command, make_backend, merge_project_config,
                       take_profile, user_dir_problem)
 from .tasks import TaskList
-from .tools import Workspace
+from .tools import Workspace, command_running
 from .ui import TerminalUI
 
 APP_DIR = paths.app_dir()
@@ -33,7 +33,7 @@ RESUME_CHARS = 300
 SOURCE_ONLY = ("daemon", "job", "eval")   # they start `python -m m365_cli ...`: impossible from m365-cli.exe
 FORGET_ASK_OVER = 3        # /forget asks first when more lines than this match
 STATUS_VI = {"active": "đang mở", "closed": "đã đóng", "crashed": "bị ngắt", "broken": "(hỏng)"}
-START_CANCELLED = "Đã hủy khi đang khởi động."
+START_CANCELLED = log.START_CANCELLED
 
 HELP = """\
 Lệnh trong phiên:
@@ -156,7 +156,7 @@ def attach_docs(agent, root: str) -> bool:
         print(c(f"Đang lập chỉ mục tài liệu: {root}", "2"))
         st = agent.attach_docs(root, cache_dir=str(paths.user_dir() / ".m365-cli-cache"), progress=progress)
     except (DocError, OSError) as ex:
-        print(c("\n" + log.error_line("agent", f"Lỗi tài liệu: {ex}", ex), "31"))
+        print(c("\n" + log.error_line("agent", f"Lỗi tài liệu: {log.why(ex)}", ex), "31"))
         return False
     print(f"\r{' ' * 78}\r" + f"Đã đính kèm '{st.name}': {st.files} file, {st.chunks} chunk, "
           f"{len(st.skipped)} file bỏ qua, {st.secs:.1f}s")
@@ -183,7 +183,10 @@ class ResumeRefused(Exception):
 
 
 class StopOnCtrlC:
-    """While Copilot is busy, Ctrl+C asks the backend to stop (a 2nd Ctrl+C within 2s aborts)."""
+    """While Copilot is busy, Ctrl+C asks the backend to stop (a 2nd Ctrl+C within 2s aborts). While a command of
+    run_command runs, the first Ctrl+C aborts at once: run_command takes the command's whole tree down (the command
+    runs in its own process group, so the console's Ctrl+C does not reach it, and Copilot's Stop button would do
+    nothing to it)."""
 
     def __init__(self, backend):
         self.backend = backend
@@ -193,7 +196,7 @@ class StopOnCtrlC:
 
     def _handler(self, signum, frame):
         now = time.time()
-        if not self.busy or now - self.last < 2:
+        if not self.busy or command_running() or now - self.last < 2:
             raise KeyboardInterrupt
         self.last = now
         self.backend.stop()
@@ -455,7 +458,7 @@ class SessionRepl:
             return False
         except BackendError as ex:
             self.ui.clear_status()
-            print(c(log.error_line("backend", f"Lỗi Copilot: {ex}", ex), "31"))
+            print(c(log.error_line("backend", f"Lỗi Copilot: {log.why(ex)}", ex), "31"))
             return False
         except Exception as ex:         # noqa: BLE001 - a bug: this request ends, the session goes on (log has it)
             self.ui.clear_status()
@@ -502,6 +505,11 @@ class SessionRepl:
         except paths.StoreBusy as ex:
             print(c(str(ex), "33"))
             return
+        except OSError as ex:         # the store cannot be written (read-only, gone): its lock file cannot be made
+            text = f"{STORE_FAILED} (danh sách việc: {log.why(ex)}; {self.store.memory_dir}){STORE_FAILED_TAIL}"
+            log.get("store").warning(text)
+            print(c("Cảnh báo: " + text, "33"))
+            return
         if warn:
             print(c(warn, "33"))
         print(text)
@@ -525,7 +533,7 @@ class SessionRepl:
         try:
             body = self.skills.read(skill.name, max_chars=SKILL_BODY_CHARS)
         except (ValueError, OSError) as ex:
-            print(c(log.error_line("tool", f"Không đọc được skill {skill.name}: {ex}", ex), "31"))
+            print(c(log.error_line("tool", f"Không đọc được skill {skill.name}: {log.why(ex)}", ex), "31"))
             return
         self.run(text, (args, lambda asked: f"Dùng skill {skill.name} cho yêu cầu sau:\n{asked}\n\n"
                                             f"--- SKILL {skill.name} ---\n{body}"))
@@ -580,7 +588,7 @@ class SessionRepl:
                 print(c(f"{ex} Vẫn ở phiên hiện tại ({self.info.id}).", "33"))
                 return
             except BackendError as ex:
-                print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
+                print(c(log.error_line("backend", f"Lỗi: {log.why(ex)}", ex), "31"))
                 return
             print(f"Đã tiếp tục phiên {target.id}: {target.title or '(chưa có yêu cầu)'}")
 
@@ -613,21 +621,21 @@ class SessionRepl:
             self.agent = self.make_agent()
         except Exception as ex:     # noqa: BLE001 - the old session is closed: never go on with it
             self.store, self.ws, self.cfg, self.agent, self.skills = old
-            print(c(log.error_line("session", f"Không mở được dự án {target}: {ex}", ex)
+            print(c(log.error_line("session", f"Không mở được dự án {target}: {log.why(ex)}", ex)
                     + f" Quay lại {self.ws.root} với một phiên mới.", "31"))
             try:
                 self.agent.new_chat()
                 self.start_new_session()
             except Exception as ex2:     # noqa: BLE001 - not even the old project opens again
                 self.lost = True
-                print(c(log.error_line("session", f"Không mở lại được {self.ws.root}: {ex2}; thoát.", ex2), "31"))
+                print(c(log.error_line("session", f"Không mở lại được {self.ws.root}: {log.why(ex2)}; thoát.", ex2), "31"))
             return
         print(c(f"Chuyển sang {self.ws.root} · shell {self.ws.shell}", "1;35"))
         self.attach_project_docs()
         try:
             self.agent.new_chat()
         except BackendError as ex:
-            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
+            print(c(log.error_line("backend", f"Lỗi: {log.why(ex)}", ex), "31"))
         previous = next(iter(self.store.list_sessions(1)), None)
         self.start_new_session()
         self.banner(previous)
@@ -678,7 +686,7 @@ class SessionRepl:
             print(c(f"{ex} Chưa xóa dòng nào; gõ lại /forget để xem các dòng hiện có.", "33"))
             return
         except OSError as ex:
-            print(c(log.error_line("store", f"Không xóa được ({ex}). MEMORY.md không bị đổi.", ex), "31"))
+            print(c(log.error_line("store", f"Không xóa được ({log.why(ex)}). MEMORY.md không bị đổi.", ex), "31"))
             return
         print(f"Đã xóa {n} dòng chứa '{arg}'. Bản cũ lưu ở {self.store.last_backup or self.store.memory_dir / 'MEMORY.md.bak'}.")
         self.show_store_messages()
@@ -698,7 +706,7 @@ class SessionRepl:
             self.sync_info()
         except BackendError as ex:
             self.ui.clear_status()
-            print(c(log.error_line("backend", f"Lỗi Copilot: {ex}", ex), "31"))
+            print(c(log.error_line("backend", f"Lỗi Copilot: {log.why(ex)}", ex), "31"))
 
     def handle(self, text: str) -> bool:
         """One line of input. Returns False to leave the session."""
@@ -721,7 +729,7 @@ class SessionRepl:
                 try:
                     print(f"Đã chọn: {self.backend.set_model(arg.strip())}")
                 except BackendError as ex:
-                    print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
+                    print(c(log.error_line("backend", f"Lỗi: {log.why(ex)}", ex), "31"))
         elif cmd == "/docs":
             sub, _, rest = arg.strip().partition(" ")
             if not sub:
@@ -877,7 +885,7 @@ class SessionRepl:
                 self.agent.new_chat()
                 self.start_new_session()
         except BackendError as ex:
-            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
+            print(c(log.error_line("backend", f"Lỗi: {log.why(ex)}", ex), "31"))
             return 1
         except ResumeRefused as ex:       # the session asked for is open in another window (see resume_at_start)
             log.get("session").warning(f"từ chối: {ex}")
@@ -1039,7 +1047,7 @@ def start_with_config(args, config: Path) -> int:
         print(c(log.error_line("start", f"config.json hỏng: {config} ({' '.join(str(ex).split())[:200]})", ex), "31"))
         return 1
     except OSError as ex:
-        print(c(log.error_line("start", f"config.json không đọc được: {config} ({ex})", ex), "31"))
+        print(c(log.error_line("start", f"config.json không đọc được: {config} ({log.why(ex)})", ex), "31"))
         return 1
     return start_command(args, cfg)
 

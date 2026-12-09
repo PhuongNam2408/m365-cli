@@ -52,7 +52,7 @@ def _read_mention(ws: Workspace, path: str, per_file: int) -> str:
             lines += chunk.count(b"\n")
     if size and not data.endswith(b"\n") and size <= len(data):
         lines += 1
-    text = data.decode("utf-8", errors="replace")
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")    # a Windows file's CRLF: plain lines
     if len(text) > per_file or size > len(data):
         text = text[:per_file] + f"\n(đã cắt: chỉ gửi {per_file} ký tự đầu của file; dùng read_file để đọc tiếp)"
     return f"\n--- @{path} ({lines} dòng) ---\n{text}\n--- hết @{path} ---\n"

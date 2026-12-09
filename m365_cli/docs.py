@@ -204,16 +204,21 @@ class _HTMLExtractor(HTMLParser):
 
 
 def _read_text(path: Path) -> str:
+    """The file's text with "\n" line ends (a document saved on Windows has CRLF)."""
     try:
         raw = path.read_bytes()
     except OSError as e:
         raise DocError("Không đọc được %s: %s" % (path.name, e))
     for enc in ("utf-8-sig", "utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
         try:
-            return raw.decode(enc)
+            return _lf(raw.decode(enc))
         except UnicodeError:
             pass
-    return raw.decode("cp1252", errors="replace")
+    return _lf(raw.decode("cp1252", errors="replace"))
+
+
+def _lf(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _html_sections(text: str) -> List[Section]:

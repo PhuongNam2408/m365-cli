@@ -299,6 +299,10 @@ def instance_busy_message(holder: dict) -> str:
             "hãy dùng cửa sổ đó, hoặc /exit ở đó rồi chạy lại.")
 
 
+PROFILE_HELD = "giữ Edge profile"     # the INFO log line of the process that took the profile lock (startup.take_profile);
+                                     # the job runner and the test plan look for it in a job's diagnostic log
+
+
 class InstanceLock:
     """One m365-cli per Edge profile (a profile can be open in one browser process only). An OS lock on
     <profile_dir>.m365.lock, a sibling of the profile folder (never inside it: that folder is Edge's), held while

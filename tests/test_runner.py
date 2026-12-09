@@ -396,12 +396,12 @@ class JobFixture(unittest.TestCase):
         self.patches = [mock.patch.object(paths, "config_path", lambda: self.cfg_file)]
         for p in self.patches:
             p.start()
+        self.addCleanup(self.tmp.cleanup)       # after every cleanup a test adds (files it opened: Windows WinError 32)
 
     def tearDown(self):
         for p in self.patches:
             p.stop()
         runner.RUNS = self.old_runs
-        self.tmp.cleanup()
 
     def job(self, **fields):
         job = {"id": "k1", "workspace": str(self.src)}
@@ -413,9 +413,9 @@ class JobFixture(unittest.TestCase):
     def result(self, jid="k1"):
         return json.loads((runner.RUNS / jid / "result.json").read_text(encoding="utf-8"))
 
-    def script(self, replies):
+    def script(self, replies, **options):
         f = self.t / "fake.json"
-        f.write_text(json.dumps({"replies": replies}), encoding="utf-8")
+        f.write_text(json.dumps(dict(options, replies=replies)), encoding="utf-8")
         return f
 
     def run_session_job(self, replies, **fields):
@@ -749,18 +749,37 @@ class ProcessTrees(unittest.TestCase):
             self.assertFalse(_pid_alive(gpid), "grandchild survived the timeout")
 
     def test_windows_uses_taskkill_tree(self):
+        """Windows: taskkill /T, started in its own process group without a console, so the user's Ctrl+C cannot
+        kill taskkill itself; a Ctrl+C meanwhile does not cut the kill short (raised once it is done)."""
         self.assertEqual(runner.taskkill_command(123), ["taskkill", "/F", "/T", "/PID", "123"])
-        calls = []
+        calls, events = [], []
+
+        class Killer:
+            def __init__(self, cmd, **kw):
+                calls.append((cmd, kw))
+                self.waits = 0
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                if self.waits == 1:
+                    raise KeyboardInterrupt        # the user presses Ctrl+C while taskkill runs
+                events.append("taskkill done")
+                return 0
+
+            def kill(self):
+                events.append("taskkill killed")
 
         class P:
             pid = 123
-            def kill(self): pass
+            def kill(self): events.append("shell killed")
             def wait(self, timeout=None): return 0
-        with mock.patch.object(runner.os, "name", "nt"), \
-                mock.patch.object(runner.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw))):
-            runner.kill_tree(P())
+        with mock.patch.object(runner.os, "name", "nt"), mock.patch.object(runner.subprocess, "Popen", Killer):
+            with self.assertRaises(KeyboardInterrupt):
+                runner.kill_tree(P())
         self.assertEqual(calls[0][0], ["taskkill", "/F", "/T", "/PID", "123"])
-        self.assertIn("timeout", calls[0][1])
+        self.assertEqual(calls[0][1]["creationflags"] & 0x200, 0x200)             # CREATE_NEW_PROCESS_GROUP
+        self.assertEqual(calls[0][1]["creationflags"] & 0x08000000, 0x08000000)   # CREATE_NO_WINDOW
+        self.assertEqual(events, ["taskkill done", "shell killed"])
 
     def test_large_stdin_to_stalled_child_cannot_block_timeout(self):
         t = time.time()

@@ -192,10 +192,16 @@ def _one_line(text) -> str:
     return " ".join(str(text).split())
 
 
+def why(exc: BaseException) -> str:
+    """The reason to show for an exception: str(exc), or its class name when that is empty (never an empty reason)."""
+    text = str(exc)
+    return text if text.strip() else type(exc).__name__
+
+
 def exc_text(exc: BaseException) -> str:
     """What a log line may say of an exception: its log_text when it has one (a BackendError that carries words of
-    Copilot's reply on the screen), else str(exc). Every log site that formats an exception uses this."""
-    return getattr(exc, "log_text", None) or str(exc)
+    Copilot's reply on the screen), else why(exc). Every log site that formats an exception uses this."""
+    return getattr(exc, "log_text", None) or why(exc)
 
 
 def report(area: str, message: str, exc: BaseException | None = None) -> str:
@@ -204,7 +210,8 @@ def report(area: str, message: str, exc: BaseException | None = None) -> str:
     info = (type(exc), exc, exc.__traceback__) if exc is not None else None
     safe = getattr(exc, "log_text", None)
     if safe and exc is not None:                                  # the exception's own text is not for the log: say log_text instead
-        message = message.replace(str(exc), safe)
+        if str(exc):                                              # ("".replace would put safe between every character)
+            message = message.replace(str(exc), safe)
         try:
             info = (type(exc), type(exc)(safe), exc.__traceback__)
         except Exception:  # noqa: BLE001 - an exception class that wants other arguments
@@ -220,7 +227,7 @@ def error_line(area: str, text: str, exc: BaseException | None = None) -> str:
 
 def unexpected(exc: BaseException, area: str = "agent") -> str:
     """An exception nobody expected (a bug): logged with its traceback under a code; returns the console message."""
-    first = (exc_text(exc).strip().splitlines() or [""])[0]
+    first = ((getattr(exc, "log_text", None) or str(exc)).strip().splitlines() or [""])[0]
     one = _one_line(f"{type(exc).__name__}: {first}" if first else type(exc).__name__)[:200]
     code = report(area, f"Lỗi không mong muốn: {one}", exc)
     where = current_path()
@@ -316,13 +323,26 @@ def started(cfg: dict, args=None, root: Path | None = None, extra: str = "") -> 
     get("start").info(" · ".join(parts))
 
 
+START_CANCELLED = "Đã hủy khi đang khởi động."
+EXIT_CANCELLED = 130
+
+
 def run(user_dir: Path, body) -> int:
     """A command under the log: set it up, body() gives the exit code; an exception nobody expected ends in one
-    message with a code (exit 1), never a traceback. The file is closed at the end."""
+    message with a code (exit 1), never a traceback. A Ctrl+C that the command does not handle itself (the first
+    moments of start-up: config, the start line, the legacy-profile notice) ends in START_CANCELLED, exit 130.
+    The file is closed at the end."""
     from .confirm import c
     setup(user_dir, level_for({}))
     try:
         return body()
+    except KeyboardInterrupt:
+        try:
+            get("start").info("hủy bằng Ctrl+C khi đang khởi động")
+            print(c("\n" + START_CANCELLED, "33"))
+        except KeyboardInterrupt:      # a second press while this runs: still one clean ending
+            pass
+        return EXIT_CANCELLED
     except Exception as ex:  # noqa: BLE001 - a bug anywhere in the command
         print(c(unexpected(ex, "start"), "31"))
         return 1

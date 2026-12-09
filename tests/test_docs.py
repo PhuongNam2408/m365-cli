@@ -58,6 +58,19 @@ class TestExtract(Base):
         self.assertIn("Intro text.", secs[0].text)
         self.assertIn("line1\n  line2\nline3", secs[1].text)
 
+    def test_crlf_document_has_plain_line_ends(self):
+        """Tài liệu lưu trên Windows (CRLF): đoạn trích chỉ có "\\n", không lọt "\\r"."""
+        p = self.tmp / "docs" / "w.html"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(page('<h1>T</h1><pre>a1\n  a2\na3</pre>').replace("\n", "\r\n").encode("utf-8"))
+        secs = extract_sections(p)
+        text = "\n".join(s.text for s in secs)
+        self.assertIn("a1\n  a2\na3", text)
+        self.assertNotIn("\r", text)
+        md = self.tmp / "docs" / "w.md"
+        md.write_bytes("# Một\r\ndòng 1\r\ndòng 2\r\n".encode("utf-8"))
+        self.assertEqual([s.text for s in extract_sections(md) if "\r" in s.text], [])
+
     def test_html_table_cells_separate(self):
         p = self.write("t.html", page(
             "<h1>T</h1><table><tr><th>Name</th><th>Value</th></tr>"

@@ -660,6 +660,15 @@ CORRUPT_MODES = ("truncate_half", "garbage")
 GARBAGE = b"\x00\xff\xfe{ not json \x80\x81 ]]]"
 
 
+def _confined(base: Path, target: Path) -> Path:
+    """target, checked once more on the real file system before a step writes or removes it: resolved (links,
+    junctions, '..', Windows' trailing dots and spaces), it must be base or lie inside base; else ValueError."""
+    b, t = Path(base).resolve(), Path(target).resolve()
+    if t != b and b not in t.parents:
+        raise ValueError(f"before_run: {target} nằm ngoài {base}")
+    return target
+
+
 def _step_target(step: dict, key: str, ws: Path, store) -> tuple:
     """(base folder, path relative to it) of a before_run step's path: relative to the workspace copy, or to the
     job's project store with an `m365:` prefix. A path that can leave that folder raises ValueError; an empty
@@ -727,7 +736,7 @@ def _apply_file_step(step: dict, ws: Path, store) -> int:
     """write_text / corrupt / remove: returns how many files or folders were written, damaged or removed."""
     if "write_text" in step:
         base, rel = _step_target(step, "write_text", ws, store)
-        target = base / rel
+        target = _confined(base, base / rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(_encode_text(step["text"], step.get("encoding", "utf-8")))
         return 1
@@ -737,6 +746,7 @@ def _apply_file_step(step: dict, ws: Path, store) -> int:
         for f in sorted(base.glob(rel)):
             if not f.is_file():
                 continue
+            _confined(base, f)
             if step.get("mode") == "garbage":
                 f.write_bytes(GARBAGE)
             else:
@@ -746,7 +756,9 @@ def _apply_file_step(step: dict, ws: Path, store) -> int:
         return n
     base, rel = _step_target(step, "remove", ws, store)
     target = base / rel if rel else base
-    if target.is_dir():
+    if rel:                  # a link is removed itself (never what it points to): its own folder must be inside
+        _confined(base, target.parent if target.is_symlink() else target)
+    if target.is_dir() and not target.is_symlink():
         shutil.rmtree(target)
         return 1
     if target.exists():
@@ -775,12 +787,13 @@ def apply_before_run(ws: Path, steps, store: Path | None = None) -> int:
         if step.get("create") and (re.search(r"[*?\[]", pat) or ":" in pat):
             raise ValueError(f"before_run: create cần một đường dẫn cụ thể trong workspace hoặc kho dự án ({pat!r})")
         if step.get("create") and not (base / pat).exists():
-            target = base / pat
+            target = _confined(base, base / pat)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(step.get("json_set") or {}, ensure_ascii=False, indent=2), encoding="utf-8")
             changed += 1
             continue
         for f in sorted(base.glob(pat)):
+            _confined(base, f)
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -913,7 +926,7 @@ def profile_held(home: Path) -> bool:
     """Has a m365-cli of this job taken the Edge profile? (a diagnostic log under <job>/home/logs says "giữ Edge profile")"""
     try:
         for f in (home / "logs").glob("m365-cli-*.log"):
-            if "giữ Edge profile" in f.read_text(encoding="utf-8", errors="replace"):
+            if paths.PROFILE_HELD in f.read_text(encoding="utf-8", errors="replace"):
                 return True
     except OSError:
         pass

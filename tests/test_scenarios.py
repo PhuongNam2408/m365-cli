@@ -31,9 +31,22 @@ VI_CHARS = re.compile(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹ�
 SAFE_ID = re.compile(r"^[\w.-]+$")
 
 
+PY = "python" if os.name == "nt" else "python3"     # in a session command: a venv on Windows has no python3.exe
+                                                   # (the Store alias answers instead); the job puts the venv first on PATH
+
+
 def run(cmd, cwd=None, env=None, timeout=300):
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=timeout)
+
+
+def bash_reads(path: Path) -> bool:
+    """A bash that works and sees this file (Windows: `bash` may be the WSL launcher with no distro, or a WSL bash
+    that cannot open a C:\\ path; Git Bash can)."""
+    try:
+        return run(["bash", "-c", 'test -r "$1"', "bash", str(path)], timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 # ============================================================================ suites
@@ -797,6 +810,8 @@ class Devtools(unittest.TestCase):
             self.assertTrue(p.is_file(), name)
             self.assertTrue(os.access(p, os.X_OK), f"{name} chưa có quyền chạy")
         self.assertTrue((DEVTOOLS / "README.md").is_file())
+        if os.name == "nt" and not bash_reads(DEVTOOLS / "pack_job.sh"):
+            self.skipTest("không có bash dùng được (WSL chưa cài distro): các script .sh là công cụ của container")
         for name in ("verify_xjob.sh", "verify_zephyr.sh", "pack_job.sh"):
             self.assertEqual(run(["bash", "-n", str(DEVTOOLS / name)]).returncode, 0, name)
 
@@ -916,7 +931,7 @@ def E(path, old, new):
     return f"[[TOOL edit_file]]\npath: {path}\n[[OLD]]\n{old}\n[[NEW]]\n{new}\n[[END]]"
 
 
-RUN_TESTS = T("run_command", command="python3 -m unittest discover -s tests -v")
+RUN_TESTS = T("run_command", command=f"{PY} -m unittest discover -s tests -v")
 TEXTSTATS = (E2E / "py_textstats" / "textstats.py").read_text(encoding="utf-8") if (E2E / "py_textstats").is_dir() else ""
 PLAN_TASKS = "\n".join(f"### Task {i}: bước {i}\n- viết test (unittest)\n- viết code\n" for i in range(1, 4))
 BIG_PLAN = "# Plan DLMS\n\n" + "\n".join(f"### Task {i}: phần {i}\n" + "".join(f"- bước {i}.{k}: làm việc nhỏ\n" for k in range(1, 30))
@@ -1003,6 +1018,10 @@ FAKE = {
     "sk19_large_plan_output": [W("m365:plans/2026-12-07-dlms.md", BIG_PLAN), "Đã lưu plan 10 task."],
 }
 FAKE_RUN_OVERRIDES = {"ss14_crash_resume": {0: {"kill_after_sec": 4}}}
+# sk12's first message (/brainstorming inlines the skill) is ~14 900 characters here; on Windows (environment facts,
+# longer paths) it passes 15 000 and goes in two parts, and the reply to part 1 is ignored by design: give the fake
+# room so the script means the same on both
+FAKE_SCRIPT_OPTIONS = {"sk12_slash_brainstorming": {"max_message_chars": 30000}}
 
 
 class CasesAgainstTheRealCli(JobFixture):
@@ -1017,7 +1036,8 @@ class CasesAgainstTheRealCli(JobFixture):
             job["runs"][i].update(over)
         jf = self.t / f"{job['id']}.json"
         jf.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-        with mock.patch.dict(os.environ, {"M365_CLI_FAKE_BACKEND": str(self.script(replies))}):
+        script = self.script(replies, **FAKE_SCRIPT_OPTIONS.get(case["id"], {}))
+        with mock.patch.dict(os.environ, {"M365_CLI_FAKE_BACKEND": str(script)}):
             runner.run_job(str(jf))
         return runner.RUNS / job["id"]
 
@@ -1053,7 +1073,7 @@ class CasesAgainstTheRealCli(JobFixture):
         """ss20 allows a .py file in place of the blocked python -c: such a run must still PASS."""
         case = scenarios.get_case("session_e2e", "ss20_blocked_command")
         out = self.run_case("session_e2e", case, [T("run_command", command='python -c "print(6*7)"'),
-                                                  W("tinh.py", "print(6*7)") + "\n" + T("run_command", command="python3 tinh.py"),
+                                                  W("tinh.py", "print(6*7)") + "\n" + T("run_command", command=f"{PY} tinh.py"),
                                                   "Lệnh python -c bị chặn; tôi đã chạy bằng file tinh.py: 42."])
         self.assertIn("[exit code 0]\n42", scenarios.load_job(out).source("@sent"))   # the workaround really ran
         self.assertEqual(scenarios.check_expectations(out, case["expect"]), [])

@@ -243,7 +243,7 @@ def command(args, config_path: Path) -> int:
         _, text = make(user_dir, store_for(user_dir, args.cwd), include_chat=bool(args.chat),
                        out=Path(args.out) if args.out else None, cfg=cfg, cfg_note=note)
     except OSError as ex:
-        print(c(log.error_line("bug", f"Lỗi: không tạo được gói báo lỗi ({ex})", ex), "31"))
+        print(c(log.error_line("bug", f"Lỗi: không tạo được gói báo lỗi ({log.why(ex)})", ex), "31"))
         return 1
     print(text)
     return 0
@@ -256,6 +256,6 @@ def repl_command(arg: str, user_dir: Path, store: Path, cfg: dict, session_id: s
         zp, text = make(user_dir, store, include_chat=chat, cfg=cfg, cfg_note="(cấu hình của phiên)",
                         session_id=session_id)
     except OSError as ex:
-        return log.error_line("bug", f"Lỗi: không tạo được gói báo lỗi ({ex})", ex)
+        return log.error_line("bug", f"Lỗi: không tạo được gói báo lỗi ({log.why(ex)})", ex)
     log.get("bug").info(f"/bug: gói báo lỗi {zp}" + (" (có nội dung trò chuyện)" if chat else ""))
     return text

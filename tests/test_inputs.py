@@ -50,6 +50,14 @@ class MentionTest(unittest.TestCase):
         self.assertEqual(len(warns), 3)
         self.assertTrue(warns[0].startswith("@nope.txt"))
 
+    def test_mention_of_a_windows_file_has_plain_line_ends(self):
+        """File của người dùng Windows có CRLF: phần đính kèm chỉ có "\\n" (như read_file), số dòng đúng."""
+        (self.root / "w.txt").write_bytes("một\r\nhai\r\n".encode("utf-8"))
+        text, warns = expand_mentions("xem @w.txt", self.ws)
+        self.assertEqual(warns, [])
+        self.assertIn("\n--- @w.txt (2 dòng) ---\nmột\nhai\n\n--- hết @w.txt ---\n", text)
+        self.assertNotIn("\r", text)
+
     def test_mentions_ignore_emails(self):
         (self.root / "b.com").write_text("x", encoding="utf-8")
         text, warns = expand_mentions("gửi a@b.com và x@y", self.ws)

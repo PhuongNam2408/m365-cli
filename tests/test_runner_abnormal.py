@@ -142,7 +142,7 @@ class BackgroundRuns(JobFixture):
         t = time.time()
         self.assertFalse(runner._wait_profile_held(home, 1.0, "k1"))      # cap: goes on anyway
         self.assertGreaterEqual(time.time() - t, 1.0)
-        (home / "logs" / "m365-cli-20261208-100000-42.log").write_text("x giữ Edge profile P\n", encoding="utf-8")
+        (home / "logs" / "m365-cli-20261208-100000-42.log").write_text(f"x {paths.PROFILE_HELD} P\n", encoding="utf-8")
         self.assertTrue(runner.profile_held(home))
         self.assertTrue(runner._wait_profile_held(home, 5.0, "k1"))
 
@@ -307,6 +307,26 @@ class BeforeRunSteps(JobFixture):
                 runner.validate_job({"id": "a", "kind": "session", "workspace": "w", "runs": [{"before_run": [step]}]})
         self.assertEqual(outside.read_text(), "keep")
 
+    def test_R04_links_leaving_the_folders_are_rejected(self):
+        """Đường dẫn trông như nằm trong workspace nhưng đi qua link ra ngoài: kiểm bằng đường dẫn thật (resolve) trước
+        khi ghi, làm hỏng hay xóa; không có gì bên ngoài bị đụng tới."""
+        outside = self.t / "ngoai"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep")
+        try:
+            (self.ws / "link").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("không tạo được symlink ở đây (Windows cần quyền Developer Mode)")
+        for step in ({"remove": "link/keep.txt"}, {"corrupt": "link/keep.txt", "mode": "garbage"},
+                     {"write_text": "link/new.txt", "text": "x"}, {"glob": "link/*.txt", "json_set": {"a": 1}}):
+            with self.assertRaises(ValueError, msg=str(step)):
+                runner.apply_before_run(self.ws, [step], self.store)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["keep.txt"])
+        self.assertEqual((outside / "keep.txt").read_text(), "keep")
+        self.assertEqual(runner.apply_before_run(self.ws, [{"remove": "link"}], self.store), 1)   # the link itself: ok
+        self.assertFalse((self.ws / "link").exists())
+        self.assertTrue((outside / "keep.txt").exists())
+
     def test_R04_step_shape_is_validated(self):
         def v(step):
             runner.validate_job({"id": "a", "kind": "session", "workspace": "w", "runs": [{"before_run": [step]}]})
@@ -383,7 +403,7 @@ class ExpectationExtras(unittest.TestCase):
         self.assertIn("lượt chạy 3", fails[0])
 
     def test_holder_pid_placeholder(self):
-        logs = {"m365-cli-20261208-100000-4321.log": "x giữ Edge profile P\n",
+        logs = {"m365-cli-20261208-100000-4321.log": f"x {paths.PROFILE_HELD} P\n",
                 "m365-cli-20261208-100010-777.log": "từ chối: Edge profile P đang được m365-cli khác dùng (pid 4321, ...)\n"}
         d = self.make([{"rc": 0}, {"rc": 2, "allow_rc": [2]}], ["", "m365-cli đang chạy ở cửa sổ khác (pid 4321, thư mục x)"], logs)
         exp = {"file_contains": {"@stdout:2": [r"\(pid {{holder_pid}},"]}}

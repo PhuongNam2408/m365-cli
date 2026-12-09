@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from . import log
 from .backends.base import BackendError
 from .ui import PrefixedUI
 
@@ -39,13 +40,16 @@ def run_subagent(parent, description: str, prompt: str) -> tuple:
         head = (f"Kết quả subagent ({len(stat.turns)} lượt, {time.time() - started:.1f}s, "
                 f"file đã sửa: {', '.join(files) if files else 'không'}):")
         return True, head + "\n" + answer
-    except BackendError as ex:
-        return False, f"Subagent lỗi: {ex}"
+    except BackendError as ex:       # str(ex) may quote Copilot's reply: Copilot sees it, the log gets log_text
+        parent._tool_note = f"subagent lỗi: {log.exc_text(ex)}"
+        return False, f"Subagent lỗi: {log.why(ex)}"
     except KeyboardInterrupt:
+        parent._tool_note = "subagent bị dừng (Ctrl+C)"
         return False, ("Subagent bị dừng (Ctrl+C). Các file đã sửa trước đó vẫn còn "
                        "(người dùng có thể /undo).")
     except Exception as ex:  # noqa: BLE001 - e.g. Playwright errors: never abort the parent
-        return False, f"Subagent lỗi ({type(ex).__name__}): {ex}"
+        parent._tool_note = f"subagent lỗi ({type(ex).__name__}): {log.exc_text(ex)}"
+        return False, f"Subagent lỗi ({type(ex).__name__}): {log.why(ex)}"
     finally:
         if child is not None:
             parent.undo_stack.extend(child.undo_stack)

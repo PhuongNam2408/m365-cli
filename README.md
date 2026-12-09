@@ -256,7 +256,8 @@ và chạy được cả khi `config.json` hỏng.
 - *"Không tìm thấy ô nhập"*: giao diện đổi hoặc giao diện tiếng Việt → mở Edge (F12) và sửa `selectors.json`.
 - *"Không chọn được model"*: thông báo kèm danh sách model có sẵn; dùng đúng tên đó (`/model GPT-6`).
 - *"Phiên đăng nhập đã hết hạn"*: chạy lại `m365-cli login` (bản mã nguồn: `m365-cli.bat login`).
-- *"Không mở được trình duyệt"*: đóng cửa sổ Edge mà tool đã mở trước đó (một profile chỉ mở được một lần).
+- *"Không mở được trình duyệt"*: một cửa sổ Edge còn mở với profile của tool (thường do một m365-cli đã bị tắt
+  ngang để lại): đóng các cửa sổ Edge còn mở với profile này rồi chạy lại (một profile chỉ mở được một lần).
 - *"m365-cli đang chạy ở cửa sổ khác (pid …, thư mục …, từ …)"* (mã thoát 2): mỗi Edge profile chỉ dùng được cho một
   m365-cli mỗi lúc (kể cả `login` và job agent của daemon); dùng cửa sổ đó, hoặc `/exit` ở đó rồi chạy lại. Cửa sổ bị
   tắt ngang không giữ khóa lại. Ctrl+C lúc đang khởi động: thoát gọn (mã 130), không để phiên nào "đang mở".

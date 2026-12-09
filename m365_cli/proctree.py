@@ -11,29 +11,76 @@ def taskkill_command(pid: int) -> list:
     return ["taskkill", "/F", "/T", "/PID", str(pid)]
 
 
+CREATE_NO_WINDOW = 0x08000000
+TASKKILL_WAIT = 30.0
+REAP_WAIT = 10.0
+SLICE = 0.25
+
+
+def _wait_through_ctrl_c(proc, seconds: float) -> tuple:
+    """Wait up to `seconds` for proc to end, in short slices, going on through Ctrl+C presses.
+    (ended, interrupted): ended is False when the time ran out; interrupted when a Ctrl+C came meanwhile."""
+    import time
+    deadline = time.monotonic() + seconds
+    interrupted = False
+    while True:
+        try:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False, interrupted
+            proc.wait(timeout=min(SLICE, left))
+            return True, interrupted
+        except subprocess.TimeoutExpired:
+            continue
+        except KeyboardInterrupt:
+            interrupted = True
+
+
 def kill_tree(proc) -> None:
     """Kill `proc` and all its descendants (browser, build tools...), then reap it. Windows: taskkill /T;
-    POSIX: the whole process group (children are started in their own session, see popen_group)."""
+    POSIX: the whole process group (children are started in their own session, see popen_group).
+    A Ctrl+C pressed meanwhile does not cut this short (a killed taskkill would leave the build tools running):
+    the kill is finished first, then the KeyboardInterrupt is raised."""
+    interrupted = False
     try:
         if os.name == "nt":
-            try:
-                subprocess.run(taskkill_command(proc.pid), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=30)
-            except (OSError, subprocess.SubprocessError):
+            killer = None
+            try:      # its own process group and no console: the user's Ctrl+C cannot reach taskkill itself
+                killer = subprocess.Popen(taskkill_command(proc.pid), stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+                                          | getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW))
+            except (OSError, ValueError):
                 pass
+            except KeyboardInterrupt:
+                interrupted = True
+            if killer is not None:
+                ended, again = _wait_through_ctrl_c(killer, TASKKILL_WAIT)
+                interrupted = interrupted or again
+                if not ended:
+                    try:
+                        killer.kill()
+                    except OSError:
+                        pass
         else:
             import signal
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (OSError, ProcessLookupError):
                 pass
-        proc.kill()          # the direct child in any case
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
+        try:
+            proc.kill()          # the direct child in any case
+        except OSError:
+            pass
+    except KeyboardInterrupt:
+        interrupted = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    _, again = _wait_through_ctrl_c(proc, REAP_WAIT)
+    if interrupted or again:
+        raise KeyboardInterrupt
 
 
 def popen_group(argv, **kw) -> subprocess.Popen:

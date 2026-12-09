@@ -571,7 +571,7 @@ class JobView:
         for f in logs:
             m = re.search(r"-(\d+)\.log$", f.name)
             try:
-                if m and "giữ Edge profile" in _text(f):
+                if m and paths.PROFILE_HELD in _text(f):
                     return m.group(1)
             except OSError:
                 continue
@@ -942,6 +942,15 @@ def _check_untouched(view, expect):
     return out
 
 
+def shell_quote(value: str) -> str:
+    """One word for the shell that subprocess(shell=True) uses: POSIX sh (shlex.quote), Windows cmd.exe (double
+    quotes; cmd knows no single quotes, so 'C:\\...\\python.exe' was "The filename, directory name, or volume
+    label syntax is incorrect")."""
+    if os.name == "nt":
+        return f'"{value}"' if re.search(r'[\s&()^|<>,;=%!"]', value) or not value else value
+    return shlex.quote(value)
+
+
 def _check_commands(view, items):
     out = []
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
@@ -949,7 +958,7 @@ def _check_commands(view, items):
         spec = item if isinstance(item, dict) else {"cmd": item}
         cmd = spec["cmd"]
         for key, val in (("python", sys.executable), ("checks", str(CHECKS_DIR)), ("ws", str(view.ws))):
-            cmd = cmd.replace("{" + key + "}", shlex.quote(val))
+            cmd = cmd.replace("{" + key + "}", shell_quote(val))
         try:
             r = subprocess.run(cmd, shell=True, cwd=str(view.ws), env=env, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=float(spec.get("timeout", 300)))

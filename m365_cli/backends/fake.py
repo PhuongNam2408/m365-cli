@@ -4,6 +4,8 @@ When the replies run out the last one is repeated. Optional test-only keys:
 - "start_sleep": seconds that start() takes (a browser that opens slowly);
 - "trace_dir": a folder where start() and each send() leave a mark as they begin ("start", "send-1", "send-2", ...),
   so a test acts at a known moment (a kill, a Ctrl+C, a second window) instead of guessing with sleeps;
+- "max_message_chars": the message size limit (default that of every backend), for a script whose first message
+  lies close to the limit on one OS only (longer paths and environment facts on Windows);
 - in a reply, "wait_for": a file; the reply comes once that file exists (at most WAIT_MAX seconds later);
 - in a reply, "error": a text; send() raises BackendError(text) instead of answering.
 Waits are cut into short sleeps, so a signal handler (Windows Ctrl+Break) runs at once."""
@@ -38,6 +40,8 @@ class FakeBackend(Backend):
             self.replies = list(data["replies"])
             self.start_sleep = float(data.get("start_sleep", 0))
             self.trace_dir = str(data.get("trace_dir") or "")
+            if data.get("max_message_chars"):
+                self.max_message_chars = int(data["max_message_chars"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
             raise BackendError(f"Kịch bản backend giả không đọc được ({script_path}): {ex}")
         if not self.replies:

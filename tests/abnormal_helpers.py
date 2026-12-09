@@ -84,8 +84,9 @@ class Child:
         return self.proc.pid
 
     def output(self) -> str:
+        """What the child printed, with "\n" line ends (a Windows console program writes CRLF)."""
         try:
-            return self.log.read_bytes().decode("utf-8", "replace")
+            return self.log.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
         except OSError:
             return ""
 
@@ -153,17 +154,18 @@ def start_cli(args, *, home, log, cwd, fake=None, unattended=True, config=None, 
               new_group=False) -> Child:
     """`python -m m365_cli args...` in cwd (the project folder). fake: a fake-backend script (fake_backend()), so no
     browser is used; unattended: M365_CLI_UNATTENDED=1 (nobody is asked anything); config: a dict written next to
-    the log and given as --config (else the config.json next to the program applies, as for a user)."""
+    the log and given as --config; None: an empty one (never the config.json next to the program: on the laptop that
+    is the user's live config, whose profile_dir would put these children on his real Edge profile)."""
     extra = dict(env or {})
     if fake is not None:
         extra["M365_CLI_FAKE_BACKEND"] = str(fake)
     if unattended:
         extra["M365_CLI_UNATTENDED"] = "1"
     args = [str(a) for a in args]
-    if config is not None:
+    if "--config" not in args:
         cfg = Path(log).with_suffix(".config.json")
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        cfg.write_text(json.dumps(config if config is not None else {}, ensure_ascii=False), encoding="utf-8")
         args += ["--config", str(cfg)]
     return start([sys.executable, "-m", "m365_cli", *args], home, log, cwd=cwd, env=extra, stdin=stdin,
                  new_group=new_group)

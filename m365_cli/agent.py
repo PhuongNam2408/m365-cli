@@ -288,6 +288,18 @@ class NullUI:
     def status(self, text): pass
 
 
+LOG_COMMAND_CHARS = 200
+
+
+def log_command(command) -> str:
+    """A command as the log shows it: on one line, its first LOG_COMMAND_CHARS characters, plus its length when cut
+    (commands often carry file contents or request text: heredocs, Set-Content -Value, git commit -m)."""
+    one = " ".join(str(command).split())
+    if len(one) <= LOG_COMMAND_CHARS:
+        return one
+    return f"{one[:LOG_COMMAND_CHARS]}… ({len(str(command))} ký tự)"
+
+
 class Agent:
     def __init__(self, backend: Backend, workspace: Workspace, ui=None, max_steps: int = 25,
                  docs: DocLibrary | None = None, error_patterns: list | None = None,
@@ -325,6 +337,7 @@ class Agent:
                                   # summary Copilot wrote since; automatic summaries and the exit handoff chain onto it
         self._turn_hook_failed = False
         self._tool_note = ""      # what the running tool wrote (path, bytes), for its log line
+        self._tool_error = ""     # a failed tool's error text when the program wrote it (ToolError...): log-safe
 
     # ------------------------------------------------------------------
     def new_chat(self) -> None:
@@ -791,7 +804,7 @@ class Agent:
     def _run(self, call):
         """Run one tool call, logged (area tool): returns (ok, body, stop_remaining)."""
         t = time.time()
-        self._tool_note = ""
+        self._tool_note = self._tool_error = ""
         try:
             ok, body, stop = self._run_tool(call)
         except BaseException as ex:
@@ -808,7 +821,7 @@ class Agent:
         if call.name == "run_command":
             head = body.split("\n", 1)[0]
             m = re.match(r"\[exit code (-?\d+)\]", head)
-            parts.append(f'lệnh "{a.get("command", "")}" → ' + (f"exit {m.group(1)}" if m else
+            parts.append(f'lệnh "{log_command(a.get("command", ""))}" → ' + (f"exit {m.group(1)}" if m else
                                                                  ("hết thời gian" if "Hết thời gian" in head else "-")))
         elif a.get("path"):
             parts.append(f"path {a.get('path')}")
@@ -820,8 +833,8 @@ class Agent:
             parts.append(f"skill {a.get('name', '')}")
         if self._tool_note:
             parts.append(self._tool_note)
-        if not ok and not stop and call.name != "run_command":
-            parts.append("lỗi: " + " ".join(body.split())[:200])
+        if not ok and not stop and self._tool_error:     # only the program's own error text: a failed tool's body
+            parts.append("lỗi: " + " ".join(self._tool_error.split())[:200])   # may carry Copilot's words (agent)
         refused = not ok and any(mark in body for mark in REFUSAL_MARKS)
         (_tlog.warning if refused else _tlog.info)("; ".join(parts))
 
@@ -933,7 +946,9 @@ class Agent:
             return True, out, False
         except ToolError as ex:
             self.ui.tool_result(name, False, str(ex))
+            self._tool_error = str(ex)
             return False, str(ex), False
         except (ValueError, OSError, StoreBusy) as ex:      # StoreBusy: another window holds the store's lock
             self.ui.tool_result(name, False, str(ex))
+            self._tool_error = f"Lỗi: {ex}"
             return False, f"Lỗi: {ex}", False

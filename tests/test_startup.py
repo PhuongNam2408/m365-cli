@@ -286,16 +286,18 @@ class EvalLockTest(unittest.TestCase):
             cfg.write_text('{"profile_dir": %s}' % __import__("json").dumps(str(profile)), encoding="utf-8")
             holder = paths.InstanceLock(profile)
             self.assertIsNone(holder.acquire())
-            self.addCleanup(holder.release)
             made = []
             buf = io.StringIO()
             real = paths.InstanceLock.acquire
-            with mock.patch.object(paths, "INSTANCE_WAIT", 0), \
-                    mock.patch.object(paths.InstanceLock, "acquire",
-                                      lambda self_, cwd=None, wait=0: real(self_, cwd=cwd, wait=0)), \
-                    mock.patch("m365_cli.main.make_backend", lambda c, a: made.append(1)), \
-                    redirect_stdout(buf):
-                rc = evals.main(["--config", str(cfg), "fix_sum"])
+            try:              # released before the folder goes (Windows: an open lock file cannot be removed)
+                with mock.patch.object(paths, "INSTANCE_WAIT", 0), \
+                        mock.patch.object(paths.InstanceLock, "acquire",
+                                          lambda self_, cwd=None, wait=0: real(self_, cwd=cwd, wait=0)), \
+                        mock.patch("m365_cli.main.make_backend", lambda c, a: made.append(1)), \
+                        redirect_stdout(buf):
+                    rc = evals.main(["--config", str(cfg), "fix_sum"])
+            finally:
+                holder.release()
             self.assertEqual(rc, 2, buf.getvalue())
             self.assertEqual(made, [])
             self.assertIn("m365-cli đang chạy ở cửa sổ khác", buf.getvalue())

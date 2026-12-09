@@ -15,6 +15,8 @@ from m365_cli.backends.base import Backend
 from m365_cli.protocol import parse_reply
 from m365_cli.tools import ToolError, Workspace
 
+SHELL = "cmd" if os.name == "nt" else "bash"      # a shell every machine has (Windows: `bash` may be WSL's launcher)
+
 
 class ScriptedBackend(Backend):
     """Returns canned replies and records what it was sent."""
@@ -78,7 +80,7 @@ class WorkspaceTests(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "src" / "a.c").write_bytes(b"int a = 1;\r\nint b = 2;\r\nint a2 = 1;\r\n")
         (self.root / "src" / "jp.c").write_bytes("// 日本語コメント\nint z;\n".encode("cp932"))
-        self.ws = Workspace(str(self.root), shell="bash")
+        self.ws = Workspace(str(self.root), shell=SHELL)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -151,7 +153,7 @@ class AgentLoopTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "main.c").write_text("int main(void) {\n    return 0;\n}\n")
-        self.ws = Workspace(str(self.root), shell="bash")
+        self.ws = Workspace(str(self.root), shell=SHELL)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -169,7 +171,7 @@ class AgentLoopTests(unittest.TestCase):
         replies = [
             "[[TOOL read_file]]\npath: main.c\n[[END]]",
             "Sửa giá trị trả về:\n[[TOOL edit_file]]\npath: main.c\n[[OLD]]\n    return 0;\n[[NEW]]\n    return 1;\n[[END]]\n"
-            "[[TOOL run_command]]\ncommand: cat main.c\n[[END]]",
+            f"[[TOOL run_command]]\ncommand: {'type' if SHELL == 'cmd' else 'cat'} main.c\n[[END]]",
             "Xong, main giờ trả về 1.",
         ]
         agent, backend = self.make(replies, ["y", "y"])

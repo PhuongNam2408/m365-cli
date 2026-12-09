@@ -109,23 +109,54 @@ class HungCommands(unittest.TestCase):
         self.assertIn("Hết thời gian 2s", out)
         self.assertIn("error: undefined reference to foo", out)
 
-    def test_H03_ctrl_c_kills_tree(self):
-        """Ctrl+C (KeyboardInterrupt) lúc đang chờ: cả cây bị dừng rồi KeyboardInterrupt được ném lại."""
+    def ctrl_c_after_start(self):
+        """A Ctrl+C for the main thread as soon as the grandchild runs (POSIX: a real SIGINT; Windows:
+        interrupt_main, which runs the SIGINT handler the way the console's Ctrl+C does). Returns the timer."""
         main = threading.get_ident()
 
-        def interrupt():     # POSIX: a real SIGINT wakes the blocking read; Windows: interrupt_main
+        def interrupt():
+            self.grandchild_pid()
+            self.t_ctrl_c = time.monotonic()
             if hasattr(signal, "pthread_kill"):
                 signal.pthread_kill(main, signal.SIGINT)
             else:
                 _thread.interrupt_main()
-        timer = threading.Timer(2.0, interrupt)
+        timer = threading.Thread(target=interrupt, daemon=True)
         timer.start()
-        try:
-            with self.assertRaises(KeyboardInterrupt):
-                self.ws.run_command(self.tree_command(), 30)
-        finally:
-            timer.cancel()
+        return timer
+
+    def test_H03_ctrl_c_kills_tree(self):
+        """Ctrl+C (KeyboardInterrupt) lúc đang chờ: cả cây bị dừng rồi KeyboardInterrupt được ném lại, trong vài giây
+        (Windows: Popen.wait không bị Ctrl+C đánh thức, nên run_command chờ từng quãng ngắn)."""
+        self.ctrl_c_after_start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.ws.run_command(self.tree_command(), 60)
+        self.assertLess(time.monotonic() - self.t_ctrl_c, 5)
         self.assert_gone(self.grandchild_pid())
+
+    def test_H10_first_ctrl_c_in_a_session_stops_the_running_command(self):
+        """Trong phiên (StopOnCtrlC, Copilot đang bận): Ctrl+C đầu tiên lúc một lệnh đang chạy dừng ngay lệnh đó và
+        cả cây (không chỉ bấm Stop của Copilot rồi chờ lệnh chạy hết thời gian)."""
+        from m365_cli import main as cli_main
+
+        class Backend:
+            stops = 0
+
+            def stop(self):
+                self.stops += 1
+        old = signal.getsignal(signal.SIGINT)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        be = Backend()
+        guard = cli_main.StopOnCtrlC(be)
+        guard.busy = True
+        self.ctrl_c_after_start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.ws.run_command(self.tree_command(), 60)
+        self.assertLess(time.monotonic() - self.t_ctrl_c, 5)
+        self.assertEqual(be.stops, 0)
+        self.assert_gone(self.grandchild_pid())
+        from m365_cli import tools
+        self.assertFalse(tools.command_running())
 
     def test_H04_normal_command_unchanged(self):
         """Lệnh bình thường: header [exit code N], stdout, và [stderr] như cũ."""

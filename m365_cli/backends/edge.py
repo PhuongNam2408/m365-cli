@@ -150,9 +150,10 @@ class EdgeBackend(Backend):
             self._pw = None
             _log.warning(f"không mở được trình duyệt {self.channel} (profile {self.profile_dir}): "
                          + " | ".join(str(ex).splitlines()[:6]))
-            msg = str(ex).splitlines()[0]
-            raise BackendError(f"Không mở được trình duyệt ({self.channel}). Có thể cửa sổ của tool "
-                               f"đang mở sẵn ở terminal khác. Chi tiết: {msg}")
+            msg = (str(ex).strip().splitlines() or [type(ex).__name__])[0]
+            raise BackendError(f"Không mở được trình duyệt ({self.channel}). Có thể một cửa sổ Edge còn mở với "
+                               f"profile này (ví dụ của một m365-cli đã bị tắt ngang): đóng các cửa sổ Edge còn mở "
+                               f"với profile này rồi chạy lại. Chi tiết: {msg}")
         self.ctx.add_init_script(js.CLIPBOARD_HOOK)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         _log.info(f"mở trình duyệt {self.channel} (headless={self.headless}, window={self.window}, "

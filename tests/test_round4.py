@@ -119,10 +119,8 @@ class Prompts(unittest.TestCase):
 class Guard(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)      # last: after a test's own cleanups close the files it opened there
         self.ws = Path(self.tmp.name).resolve()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_allowed(self):
         for cmd in ['Select-String -Path src -Pattern "FWDGT|fwdgt|IWDG" -Recurse',

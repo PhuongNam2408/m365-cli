@@ -43,7 +43,9 @@ class ConsoleIO(unittest.TestCase):
             home = d / "home"
             ws = d / "ws"
             ws.mkdir()
-            p = subprocess.run([sys.executable, "-m", "m365_cli", "-C", str(ws), "--new"], cwd=ROOT,
+            cfg = d / "config.json"               # never the config.json next to the program (the user's live one)
+            cfg.write_text("{}", encoding="utf-8")
+            p = subprocess.run([sys.executable, "-m", "m365_cli", "-C", str(ws), "--new", "--config", str(cfg)], cwd=ROOT,
                                env=_env(M365_CLI_FAKE_BACKEND=str(script), M365_HOME=str(home)),
                                input=(text + "\n/exit\n").encode("utf-8"), capture_output=True, timeout=60)
             self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace"))

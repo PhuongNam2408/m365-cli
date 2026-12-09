@@ -411,14 +411,18 @@ class CommandsTest(ReplBase):
     def test_session_commands_run_in_the_environment_the_facts_describe(self):
         tools = self.root / "dettools"
         tools.mkdir()
-        exe = tools / "zz-tool"
-        exe.write_text("#!/bin/sh\necho ZZ-TOOL-OK\n")
-        exe.chmod(0o755)
+        if os.name == "nt":       # a tool the session's shell finds on PATH (Windows: `bash` may be WSL's launcher)
+            exe, shell = tools / "zz-tool.cmd", "cmd"
+            exe.write_text("@echo ZZ-TOOL-OK\n")
+        else:
+            exe, shell = tools / "zz-tool", "bash"
+            exe.write_text("#!/bin/sh\necho ZZ-TOOL-OK\n")
+            exe.chmod(0o755)
         env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ.get("PATH", ""))
         call = "[[TOOL run_command]]\ncommand: zz-tool\n[[END]]"
         with mock.patch.object(runner, "tool_env", lambda: (env, [str(tools)], {"zz-tool": str(exe)})):
             be = FakeBackend([call, "xong"])
-            self.run_cli(["chạy công cụ"], be, ["--yes"])
+            self.run_cli(["chạy công cụ"], be, ["--yes", "--shell", shell])
         self.assertIn("Công cụ: zz-tool", be.sent[0])
         self.assertIn("ZZ-TOOL-OK", be.sent[1])
 

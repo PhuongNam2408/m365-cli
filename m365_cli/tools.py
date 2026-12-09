@@ -110,11 +110,35 @@ class _PipeReader:
         return b"".join(list(self.chunks))
 
 
+WAIT_SLICE = 0.25      # run_command waits in slices: on Windows Popen.wait is not woken by Ctrl+C, so the handler
+                       # (StopOnCtrlC raises KeyboardInterrupt while a command runs) runs within a slice
+_running = 0           # run_command calls in progress (main thread; a subagent's run in the parent's thread)
+
+
+def command_running() -> bool:
+    """A run_command is waiting for its command now: Ctrl+C must stop it (and its whole tree) at once."""
+    return _running > 0
+
+
 def _join_readers(readers, seconds: float) -> None:
     """Wait for the readers to reach EOF, for at most `seconds` in all."""
     end = time.monotonic() + seconds
     for r in readers:
         r.done.wait(max(0.0, end - time.monotonic()))
+
+
+def _wait_until(proc, deadline: float) -> bool:
+    """Wait for proc to end by `deadline` (time.monotonic()), in WAIT_SLICE steps so that a Ctrl+C is handled
+    within one step on every OS. False when the deadline passed first."""
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            proc.wait(timeout=min(WAIT_SLICE, left))
+            return True
+        except subprocess.TimeoutExpired:
+            continue
 
 
 class Workspace:
@@ -442,15 +466,21 @@ class Workspace:
         write_text(p, tf)
         return f"Đã ghi {self.rel(p)} ({len(tf.text.splitlines())} dòng)."
 
-    def shell_argv(self, command: str) -> list:
+    def shell_argv(self, command: str):
         if self.shell == "powershell":
             return ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command]
         if self.shell == "cmd":
+            if os.name == "nt":
+                # One string, as cmd wants it: /s /c "<command>" runs the command between the outer quotes as it
+                # is (a list would go through list2cmdline, whose \" escapes cmd does not understand: a quoted
+                # interpreter path such as "C:\...\python.exe" became '\"C:\...\python.exe\"').
+                return f'cmd /d /s /c "{command}"'
             return ["cmd", "/d", "/s", "/c", command]
         return ["bash", "-lc", command]
 
     def run_command(self, command: str, timeout: str | int = 120) -> str:
+        global _running
         if not command:
             raise ToolError("Thiếu tham số command.")
         timeout = max(1, min(int(timeout or 120), 1800))
@@ -463,22 +493,24 @@ class Workspace:
         # output survives, and no pipe is ever close()d while a read may be blocked (on Windows BufferedReader.close()
         # waits for the blocked read, i.e. for the process holding the pipe).
         readers = [_PipeReader(proc.stdout), _PipeReader(proc.stderr)]
+        _running += 1
         try:
             try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                # Killing only the shell would leave build tools holding the pipes: take the whole tree down,
-                # then collect output for at most 5 s more and stop waiting.
+                if not _wait_until(proc, time.monotonic() + timeout):
+                    # Killing only the shell would leave build tools holding the pipes: take the whole tree down,
+                    # then collect output for at most 5 s more and stop waiting.
+                    kill_tree(proc)
+                    _join_readers(readers, 5.0)
+                    out = _decode(readers[0].data()) + _decode(readers[1].data())
+                    return self.truncate_with_errors(
+                        f"[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]", out)
+                # up to 5 s extra after a normal exit when a background descendant keeps the pipes open
+                _join_readers(readers, 5.0)       # a descendant that outlives the shell may still hold the pipes
+            except BaseException:      # Ctrl+C (or any abort) during the wait: no orphans, then re-raise
                 kill_tree(proc)
-                _join_readers(readers, 5.0)
-                out = _decode(readers[0].data()) + _decode(readers[1].data())
-                return self.truncate_with_errors(
-                    f"[Hết thời gian {timeout}s: đã dừng lệnh và mọi tiến trình con]", out)
-            # up to 5 s extra after a normal exit when a background descendant keeps the pipes open
-            _join_readers(readers, 5.0)       # a descendant that outlives the shell may still hold the pipes
-        except BaseException:      # Ctrl+C (or any abort) during the wait: no orphans, then re-raise
-            kill_tree(proc)
-            raise
+                raise
+        finally:
+            _running -= 1
         if all(r.done.is_set() for r in readers):
             for pipe in (proc.stdout, proc.stderr):      # safe: no read is blocked
                 try:
@@ -529,9 +561,10 @@ class Workspace:
 
 
 def _decode(b: bytes) -> str:
+    """A command's output as text with "\n" line ends (Windows programs write CRLF)."""
     for enc in ("utf-8", locale.getpreferredencoding(False), "cp932", "latin-1"):
         try:
-            return b.decode(enc)
+            return b.decode(enc).replace("\r\n", "\n")
         except (UnicodeDecodeError, LookupError):
             continue
-    return b.decode("utf-8", errors="replace")
+    return b.decode("utf-8", errors="replace").replace("\r\n", "\n")

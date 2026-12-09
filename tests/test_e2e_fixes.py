@@ -3,6 +3,7 @@ try:  # M365_HOME -> temp dir, before any m365_cli import (dotted and discover r
     from tests import _isolate  # noqa: F401
 except ImportError:
     import _isolate  # noqa: F401
+import os
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli.protocol import FORMAT_REMINDER, SYSTEM_PROMPT, _strip_fence_lines, parse_reply
 from m365_cli.tools import Workspace
+
+SHELL = "cmd" if os.name == "nt" else "bash"      # a shell every machine has (Windows: `bash` may be WSL's launcher)
 
 FENCE = "`" * 3
 FENCE4 = "`" * 4
@@ -27,8 +30,8 @@ class ErrorSurfacing(unittest.TestCase):
 
     def run_script(self, src, max_output):
         (self.root / "gen.py").write_text(src, encoding="utf-8")
-        ws = Workspace(str(self.root), shell="bash", max_output=max_output)
-        return ws.run_command("python3 gen.py")
+        ws = Workspace(str(self.root), shell=SHELL, max_output=max_output)
+        return ws.run_command(f'"{sys.executable}" gen.py')
 
     def test_run_command_surfaces_errors_when_truncated(self):
         src = (
@@ -52,7 +55,7 @@ class ErrorSurfacing(unittest.TestCase):
         src = "for i in range(400): print(f'plain output line {i}')\n"
         out = self.run_script(src, 2000)
         self.assertNotIn("Các dòng lỗi quan trọng", out)
-        ws = Workspace(str(self.root), shell="bash", max_output=2000)
+        ws = Workspace(str(self.root), shell=SHELL, max_output=2000)
         body = "[exit code 0]\n" + "".join(f"plain output line {i}\n" for i in range(400))
         self.assertEqual(out, ws.truncate(body))
 

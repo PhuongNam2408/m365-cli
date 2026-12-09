@@ -34,6 +34,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from m365_cli import bugreport, log, paths, runner, session
+from m365_cli import agent as cli_agent
 from m365_cli import main as cli_main
 from m365_cli import tasks as tasks_mod
 from m365_cli.agent import Agent
@@ -912,27 +913,33 @@ class LogMinorsTest(unittest.TestCase):
         self.assertEqual(second.read_text(encoding="utf-8").count("một dòng duy nhất"), 1)
         self.assertNotIn("một dòng duy nhất", first.read_text(encoding="utf-8"))
 
-    def test_M8_keyboard_interrupt_passes_through_the_command_wrapper(self):
-        """Ctrl+C trong thân lệnh không bị log.run nuốt thành 'Lỗi không mong muốn'; file log vẫn được đóng."""
+    def test_M8_keyboard_interrupt_through_the_command_wrapper_is_a_clean_cancel(self):
+        """Ctrl+C mà lệnh không tự xử lý (những giây đầu khởi động): log.run không biến nó thành 'Lỗi không mong
+        muốn' hay traceback: một dòng 'Đã hủy khi đang khởi động', mã 130; file log vẫn được đóng."""
         def body():
             raise KeyboardInterrupt
         buf = io.StringIO()
-        with redirect_stdout(buf), self.assertRaises(KeyboardInterrupt):
-            log.run(self.tmp / "u", body)
+        with redirect_stdout(buf):
+            rc = log.run(self.tmp / "u", body)
+        self.assertEqual(rc, 130)
+        self.assertIn(log.START_CANCELLED, buf.getvalue())
         self.assertNotIn("Lỗi không mong muốn", buf.getvalue())
+        self.assertNotIn("Traceback", buf.getvalue())
         self.assertIsNone(log.current_path())
 
     def test_L_last_record_debug_keeps_the_final_newline_and_the_count(self):
         """Log mà bản ghi cuối là DEBUG: bản giữ lại vẫn kết thúc bằng xuống dòng và số dòng DEBUG bỏ đi đúng (không
         thừa một dòng rỗng cuối)."""
         p = self.tmp / "m365-cli-20261208-101500-1.log"
-        p.write_text("10:15:00.000 INFO    start   [-] bắt đầu\n10:15:01.000 DEBUG   agent   [s] BÍ MẬT\n",
-                     encoding="utf-8")
+        p.write_bytes("10:15:00.000 INFO    start   [-] bắt đầu\n10:15:01.000 DEBUG   agent   [s] BÍ MẬT\n".encode())
         text, dropped = bugreport._read_log(p, False)
         self.assertEqual((text, dropped), ("10:15:00.000 INFO    start   [-] bắt đầu\n", 1))
         q = self.tmp / "m365-cli-20261208-101600-1.log"
-        q.write_text("10:16:00.000 INFO    start   [-] a\n10:16:01.000 INFO    agent   [s] b", encoding="utf-8")
+        q.write_bytes("10:16:00.000 INFO    start   [-] a\n10:16:01.000 INFO    agent   [s] b".encode())
         self.assertEqual(bugreport._read_log(q, False), ("10:16:00.000 INFO    start   [-] a\n10:16:01.000 INFO    agent   [s] b", 0))
+        w = self.tmp / "m365-cli-20261208-101700-1.log"      # written on Windows (text mode): CRLF kept as it is
+        w.write_bytes("10:17:00.000 INFO    start   [-] a\r\n10:17:01.000 DEBUG   agent   [s] BÍ MẬT\r\n".encode())
+        self.assertEqual(bugreport._read_log(w, False), ("10:17:00.000 INFO    start   [-] a\r\n", 1))
 
 
 def logging_record():
@@ -1027,6 +1034,104 @@ class MinorsReplTest(ReplBase):
         self.assertEqual(rc, 0, self.out)
         self.assertNotIn("Lỗi không mong muốn", self.out)
         self.assertEqual([i.status for i in self.sessions()], ["closed"])
+
+
+# ------------------------------------------------------------------------------------------------ final review
+class FinalReviewLogTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="m365_fr_")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def zip_text(self, user):
+        zp, _ = bugreport.make(user, None)
+        with zipfile.ZipFile(zp) as z:
+            return "".join(z.read(n).decode("utf-8") for n in z.namelist())
+
+    def test_I2_subagent_error_words_never_reach_the_log(self):
+        """Subagent gặp câu trả lời trông như lỗi (BackendError mang chữ của Copilot): Copilot (tab cha) vẫn thấy chữ
+        đó, nhưng dòng log của công cụ agent và gói báo lỗi mặc định thì không (chỉ mẫu khớp và độ dài)."""
+        from tests.test_subagent import Child, Parent, call
+        child = Child(["Something went wrong BÍ MẬT-S", "Something went wrong BÍ MẬT-S"])
+        parent = Parent([call(), "xong"], [child])
+        agent = Agent(parent, Workspace(str(self.tmp)), Rec(), retry_wait=0)
+        with logging_to(self.tmp / "u"):
+            agent.ask("làm đi")
+            text = read_logs(self.tmp / "u")
+        self.assertIn("BÍ MẬT-S", parent.sent[1])                       # Copilot is told what went wrong
+        tool_lines = lines(text, area="tool")
+        self.assertTrue(any("agent: lỗi" in ln and "subagent lỗi" in ln for ln in tool_lines), text)
+        self.assertIn("ký tự", "\n".join(tool_lines))
+        self.assertNotIn("BÍ MẬT", text)
+        self.assertNotIn("BÍ MẬT", self.zip_text(self.tmp / "u"))
+
+    def test_I2_failed_tool_logs_only_the_programs_own_error_text(self):
+        """Công cụ thất bại vì ToolError: dòng log có lời báo lỗi của chương trình (như trước)."""
+        be = ScriptedBackend(["[[TOOL read_file]]\npath: khong-co.txt\n[[END]]", "xong"])
+        agent = Agent(be, Workspace(str(self.tmp)), Rec(), retry_wait=0)
+        with logging_to(self.tmp / "u"):
+            agent.ask("đọc")
+            text = read_logs(self.tmp / "u")
+        self.assertTrue(any("read_file: lỗi" in ln and "lỗi: " in ln and "khong-co.txt" in ln
+                            for ln in lines(text, area="tool")), text)
+
+    def test_M3_long_command_is_logged_cut_with_its_length(self):
+        """Lệnh dài (heredoc, Set-Content -Value "...", git commit -m "..."): INFO chỉ ghi 200 ký tự đầu và độ dài."""
+        command = "echo " + "NOI-DUNG " * 60 + "DUOI-LENH-BI-MAT"
+        be = ScriptedBackend([f"[[TOOL run_command]]\ncommand: {command}\n[[END]]", "xong"])
+        agent = Agent(be, Workspace(str(self.tmp), shell="cmd" if os.name == "nt" else "bash"), Rec(), retry_wait=0)
+        with logging_to(self.tmp / "u"):
+            agent.ask("chạy")
+            text = read_logs(self.tmp / "u")
+        line = next(ln for ln in lines(text, area="tool") if "run_command" in ln)
+        self.assertIn(f"({len(command)} ký tự)", line)
+        self.assertIn("echo NOI-DUNG", line)
+        self.assertNotIn("DUOI-LENH-BI-MAT", text)
+        self.assertEqual(cli_agent.log_command("git status"), "git status")
+
+    def test_M10_empty_exception_text_gives_a_reason_and_an_intact_log_line(self):
+        """Ngoại lệ có log_text mà str() rỗng: dòng log không bị chèn log_text vào giữa mọi ký tự; lời báo lỗi trên
+        màn hình có lý do (tên lớp ngoại lệ), không bỏ trống."""
+        ex = BackendError("", log_text="AN-TOAN")
+        self.assertEqual(log.why(ex), "BackendError")
+        self.assertEqual(log.why(ValueError("trơn")), "trơn")
+        self.assertEqual(log.exc_text(ValueError()), "ValueError")
+        with logging_to(self.tmp / "u"):
+            shown = log.error_line("backend", f"Lỗi Copilot: {log.why(ex)}", ex)
+            text = read_logs(self.tmp / "u")
+        self.assertTrue(shown.startswith("Lỗi Copilot: BackendError (mã E"), shown)
+        error = lines(text, level="ERROR")
+        self.assertEqual(len(error), 1, text)
+        self.assertIn("Lỗi Copilot: BackendError", error[0])
+        self.assertNotIn("AN-TOANL", text)
+
+    def test_M1_ctrl_c_while_the_start_line_is_written_exits_130(self):
+        """Ctrl+C trong những giây đầu (log.started tính build id, thông báo profile cũ...): 'Đã hủy khi đang khởi
+        động', mã 130, không traceback."""
+        work = self.tmp / "w"
+        work.mkdir()
+        cfg = self.tmp / "config.json"
+        cfg.write_text("{}", encoding="utf-8")
+        buf = io.StringIO()
+        with mock.patch.object(cli_main.log, "started", side_effect=KeyboardInterrupt), redirect_stdout(buf):
+            rc = cli_main.main(["-C", str(work), "--config", str(cfg)])
+        self.assertEqual(rc, 130)
+        self.assertIn(log.START_CANCELLED, buf.getvalue())
+        self.assertNotIn("Traceback", buf.getvalue())
+
+
+class FinalReviewReplTest(ReplBase):
+    def test_M2_tasks_on_a_store_that_cannot_be_written_is_the_store_warning(self):
+        """/tasks khi file khóa của tasks.json không tạo được (kho chỉ đọc): cảnh báo kho, không phải 'Lỗi không mong
+        muốn ... bugreport'; phiên vẫn chạy."""
+        def boom(*a, **kw):
+            raise PermissionError(13, "Permission denied")
+        with mock.patch.object(TaskList, "render", boom):
+            rc, _ = self.run_cli(["/tasks", "/exit"], FakeBackend())
+        self.assertEqual(rc, 0, self.out)
+        self.assertIn(session.STORE_FAILED, self.out)
+        self.assertIn("danh sách việc", self.out)
+        self.assertNotIn("Lỗi không mong muốn", self.out)
+        self.assertNotIn("bugreport", self.out)
 
 
 if __name__ == "__main__":

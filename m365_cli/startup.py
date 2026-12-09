@@ -12,7 +12,7 @@ from .backends.base import BackendError
 from .confirm import c
 from .session import SessionStore
 
-EXIT_REFUSED, EXIT_CANCELLED = 2, 130      # refused before starting (profile busy, bad folder, bad M365_HOME); Ctrl+C
+EXIT_REFUSED, EXIT_CANCELLED = 2, log.EXIT_CANCELLED   # refused before starting (profile busy, bad folder, bad M365_HOME); Ctrl+C
 
 
 def make_backend(cfg: dict, args):
@@ -93,7 +93,7 @@ def take_profile(profile: Path, cwd):
         log.get("session").warning(f"từ chối: Edge profile {profile} đang được m365-cli khác dùng "
                                    f"(pid {holder.get('pid')}, thư mục {holder.get('cwd')}, từ {holder.get('since')})")
         return None, holder
-    log.get("session").info(f"giữ Edge profile {profile}")
+    log.get("session").info(f"{paths.PROFILE_HELD} {profile}")
     return lock, None
 
 
@@ -152,7 +152,7 @@ def login_command(args, cfg: dict) -> int:
         try:
             backend.login()
         except BackendError as ex:
-            print(c(log.error_line("backend", f"Lỗi: {ex}", ex), "31"))
+            print(c(log.error_line("backend", f"Lỗi: {log.why(ex)}", ex), "31"))
             return 1
         finally:
             close_backend(backend)

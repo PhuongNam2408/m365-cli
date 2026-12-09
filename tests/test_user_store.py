@@ -43,13 +43,18 @@ class KeyTest(unittest.TestCase):
         a = self.root / "Proj"
         a.mkdir()
         lower = self.root / "proj"
-        lower.mkdir()
+        case_blind = lower.exists()            # Windows (and macOS) file systems: "proj" IS the folder "Proj"
+        if not case_blind:
+            lower.mkdir()
         # Windows: case-insensitive paths and a trailing separator give the same key
         with mock.patch.object(os.path, "normcase", ntpath.normcase):
             self.assertEqual(paths.project_key(a).rsplit("-", 1)[1], paths.project_key(lower).rsplit("-", 1)[1])
             self.assertEqual(paths.project_key(a), paths.project_key(Path(str(a) + os.sep)))
-        # elsewhere the two folders differ, and so do same-named folders in different parents
-        self.assertNotEqual(paths.project_key(a), paths.project_key(lower))
+        if case_blind:                         # one folder, one store, however it is spelled
+            self.assertEqual(paths.project_key(a), paths.project_key(lower))
+        else:                                  # a case-sensitive file system: two folders, two keys
+            self.assertNotEqual(paths.project_key(a), paths.project_key(lower))
+        # same-named folders in different parents differ
         (self.root / "x").mkdir()
         (self.root / "y").mkdir()
         (self.root / "x" / "app").mkdir()
