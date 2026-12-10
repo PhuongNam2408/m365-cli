@@ -125,8 +125,8 @@ class EdgeMockTests(unittest.TestCase):
 
     def test_disabled_model_without_fallback_uses_default(self):
         b = self.backend(model="Opus 5.5", pre='window.mockDisabled = ["Opus 5.5"];')
-        self.assertEqual(b.current_model, "")
-        self.assertIn("mặc định", b.model_warning)
+        self.assertEqual(b.current_model, "Auto")                # Auto ends every chain
+        self.assertIn("Opus 5.5", b.model_warning)
 
     def test_use_next_model_walks_chain(self):
         b = self.backend(model="Opus 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
@@ -134,6 +134,7 @@ class EdgeMockTests(unittest.TestCase):
         b.new_chat()
         self.assertEqual(b.current_model, "Sonnet 5.5")
         self.assertEqual(b.use_next_model(), "GPT-6")
+        self.assertEqual(b.use_next_model(), "Auto")             # Auto ends every chain
         self.assertIsNone(b.use_next_model())
 
     # ------------------------------------------------------------------ busy / verified send
@@ -173,6 +174,14 @@ class EdgeMockTests(unittest.TestCase):
         self.assertIn("Không gửi được tin nhắn", str(cm.exception))
         self.assertLess(time.time() - t, 25)
         self.assertTrue(list(Path(d).glob("debug_not_sent_*.png")))
+
+    def test_auto_ends_the_model_chain(self):
+        """After the chosen models are used up, the in-chat switch selects Auto in the picker."""
+        b = self.backend(model="Opus 5.5", fallback_models=["GPT-6.2 Sol"])
+        self.assertEqual(b._chain[-1], "Auto")
+        b._chain_pos = len(b._chain) - 2                 # GPT-6.2 Sol in use, used up
+        self.assertEqual(b.switch_model_in_chat(), "Auto")
+        self.assertIsNone(b.use_next_model())            # nothing after Auto
 
     # ------------------------------------------------------------------ notice cards
     def test_limit_notice_with_empty_markdown_placeholder(self):
@@ -456,12 +465,14 @@ class EdgeMockTests(unittest.TestCase):
         b = self.backend(model="Opus 5.5", fallback_models=["GPT-6"])
         b.send("một")
         b.set_model("GPT-6")
+        b._chain_pos = len(b._chain) - 1                 # at the end of the chain (Auto)
         self.assertIsNone(b.switch_model_in_chat())
         self.assertEqual(b.current_model, "GPT-6")
 
     def test_model_chain_is_deduplicated(self):
-        b = self.backend(model="Sonnet 5.5", fallback_models=["Sonnet 5.5", "GPT-6"])
+        b = self.backend(model="Sonnet 5.5", fallback_models=["Sonnet 5.5", "GPT-6", "auto"])
         self.assertEqual(b.use_next_model(), "GPT-6")
+        self.assertEqual(b.use_next_model(), "auto")              # no second Auto added
         self.assertIsNone(b.use_next_model())
 
     def test_fallback_that_fails_keeps_walking_chain(self):

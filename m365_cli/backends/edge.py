@@ -105,6 +105,11 @@ class EdgeBackend(Backend):
         self.model = model
         self.fallback_models = [m for m in (fallback_models or []) if m]
         self._chain = list(dict.fromkeys([model] + self.fallback_models))   # no repeats, order kept
+        if not any((m or "").strip().lower() == "auto" for m in self._chain):
+            # Auto ends every chain: when the chosen models are used up (weekly quota), Copilot still answers
+            # with Auto, but only once Auto is really selected in the picker (on a work account, 10/12: the picker
+            # stayed on the used-up model and every message got the same quota notice).
+            self._chain.append("Auto")
         self._chain_pos = 0
         self.account = account
         self.channel = channel

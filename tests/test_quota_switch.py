@@ -21,6 +21,12 @@ from m365_cli.tools import Workspace
 SHELL = "bash"
 
 
+def _auto_err():
+    e = ModelLimitError("Model đã hết lượt: You've used this week's GPT 6.2 Sol access. You are now using Auto.")
+    e.auto_switched = True
+    return e
+
+
 class Stub(Backend):
     """Raises the scripted exception instance when it is next in `script`; otherwise answers 'ok'."""
     current_model = "GPT-6"
@@ -112,6 +118,15 @@ class QuotaSwitchTest(unittest.TestCase):
         a.resume_chat()
         self.assertEqual(a.ask("tiếp tục"), "xong")
         self.assertEqual((be.switch_calls, be.next_calls, be.chats), (0, 1, 1))
+
+    def test_auto_notice_repeated_does_not_loop_in_the_same_chat(self):
+        """Work account, 10/12: the picker stayed on the used-up model, so every resend got the same notice. One
+        resend in place, then the next model (Auto ends the chain) in a new chat."""
+        auto = lambda: _auto_err()
+        be = Stub([auto(), auto(), "xin chào"], switch=None)
+        a = self.agent(be)
+        self.assertEqual(a.ask("hi"), "xin chào")
+        self.assertEqual((be.switch_calls, be.next_calls, be.chats, len(be.sent)), (2, 1, 1, 3))
 
     def test_switch_in_same_conversation_keeps_the_reply(self):
         be = Stub([ModelLimitError("Model đã hết lượt: x"), "xong"], switch="GPT-6")

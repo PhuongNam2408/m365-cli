@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 LOG_NAME_RE = re.compile(r"^m365-cli-\d{8}-\d{6}-(\d+)\.log$")
 KEEP_FILES, KEEP_BYTES = 30, 50 * 1024 * 1024       # retention of <user dir>/logs at start-up
 CONTENT_CHARS = 300                                 # DEBUG: characters kept of a request / message / reply

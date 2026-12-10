@@ -664,6 +664,7 @@ class Agent:
         format_retries = mangled_run = 0
         steps = switches = 0
         switched_from = ""
+        auto_resent = False
         outcome = "lỗi"
         try:
             while steps < self.max_steps:
@@ -693,7 +694,9 @@ class Agent:
                         self.ui.status(f"{notice_head(ex)}. Chuyển sang {same} ngay trong cuộc chat này "
                                        "(giữ nguyên ngữ cảnh)…")
                         continue        # re-send what got the notice, same chat; no step used
-                    if getattr(ex, "auto_switched", False) and not left and switch is not None:
+                    if (getattr(ex, "auto_switched", False) and not left and switch is not None
+                            and not auto_resent):
+                        auto_resent = True          # once: the same notice again means the picker did not move
                         switches += 1
                         self.backend.current_model = "Auto"
                         _alog.info("Copilot đã tự chuyển cuộc chat sang Auto; gửi lại trong cuộc chat này")
