@@ -91,7 +91,8 @@ class KeyTest(unittest.TestCase):
         ws = self.root / "p"
         ws.mkdir()
         SessionStore(paths.project_store(ws), ws).new_session("x")
-        self.assertTrue(str(paths.project_store(ws)).startswith(os.environ["M365_HOME"]))
+        # resolve(): on Windows %TEMP% may be an 8.3 short name (C:\Users\RUNNER~1\...)
+        self.assertTrue(str(paths.project_store(ws)).startswith(str(Path(os.environ["M365_HOME"]).resolve())))
         after = real.exists() and sorted(p.name for p in real.iterdir())
         self.assertEqual(before, after)
 

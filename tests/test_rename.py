@@ -95,7 +95,7 @@ class Rename(unittest.TestCase):
         from m365_cli import paths
         with tempfile.TemporaryDirectory() as d:
             with mock.patch.dict(os.environ, {"M365_HOME": str(Path(d) / "h")}):
-                self.assertEqual(paths.user_dir(), Path(d) / "h")
+                self.assertEqual(paths.user_dir(), (Path(d) / "h").resolve())   # %TEMP% may be 8.3 on Windows
                 self.assertTrue((Path(d) / "h").is_dir())
             env = {k: v for k, v in os.environ.items() if k != "M365_HOME"}
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(Path, "home", lambda: Path(d)):

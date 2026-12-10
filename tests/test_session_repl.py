@@ -475,7 +475,7 @@ class PathsTest(unittest.TestCase):
     def test_user_dir_uses_m365_home_and_is_created(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"M365_HOME": str(Path(d) / "h")}):
             u = paths.user_dir()
-            self.assertEqual(u, Path(d) / "h")
+            self.assertEqual(u, (Path(d) / "h").resolve())     # %TEMP% may be an 8.3 short name on Windows
             self.assertTrue(u.is_dir())
 
     def test_profile_dir_compat(self):
@@ -521,6 +521,7 @@ class HooksTest(unittest.TestCase):
 
     def test_env_facts_for(self):
         with tempfile.TemporaryDirectory() as d:
+            d = str(Path(d).resolve())                         # %TEMP% may be an 8.3 short name on Windows
             zb = Path(d) / "zep"
             zb.mkdir()
             ws = Workspace(d, shell="bash", read_roots=[str(zb)])
