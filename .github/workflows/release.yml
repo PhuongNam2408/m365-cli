@@ -1,0 +1,107 @@
+# Build, test and publish m365-cli for Windows on every push to main.
+# A GitHub Release v<VERSION> (VERSION in m365_cli/log.py) is created once per version; bump VERSION to publish.
+name: windows-build-release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      M365_CLI_TEST_CHANNEL: msedge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Read version
+        id: v
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path m365_cli/log.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          $exists = git ls-remote --tags origin "refs/tags/v$v"
+          "released=$([bool]$exists)".ToLower() >> $env:GITHUB_OUTPUT
+          Write-Host "version $v, already released: $([bool]$exists)"
+
+      - name: Unit tests (Windows)
+        id: tests
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -q 2>&1 | Tee-Object -FilePath unit-tests.log
+          $tail = Get-Content unit-tests.log -Tail 3
+          "## Unit tests`n``````n$($tail -join "`n")`n``````" >> $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build exe (PyInstaller)
+        run: python -m PyInstaller --noconfirm packaging/m365-cli.spec
+
+      - name: Exe smoke test
+        shell: cmd
+        run: dist\m365-cli\m365-cli.exe --help
+
+      - name: Build installer (NSIS)
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (-not (Test-Path "$nsis\makensis.exe")) { choco install nsis -y --no-progress }
+          & "$nsis\makensis.exe" /DVERSION=${{ steps.v.outputs.version }} /DDIST=..\dist\m365-cli packaging\installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\m365-cli -DestinationPath dist\m365-cli-${{ steps.v.outputs.version }}-portable.zip
+
+      - name: Installer smoke test (silent install, PATH, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist\m365-cli-setup-${{ steps.v.outputs.version }}.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\m365-cli"
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          if (-not (Test-Path "$dir\m365-cli.exe")) { throw "exe not installed" }
+          & "$dir\m365-cli.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "installed exe --help failed" }
+          $after = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($after -split ';') -notcontains $dir) { throw "install dir not on user PATH: $after" }
+          Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
+          $final = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($final -split ';') -contains $dir) { throw "install dir still on PATH after uninstall" }
+          if (Test-Path "$dir\m365-cli.exe") { throw "exe still there after uninstall" }
+          Write-Host "PATH before: $before"
+          Write-Host "PATH after uninstall: $final"
+          "## Installer smoke test: OK" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: m365-cli-${{ steps.v.outputs.version }}
+          path: |
+            dist/m365-cli-setup-*.exe
+            dist/m365-cli-*-portable.zip
+            unit-tests.log
+
+      - name: Publish release
+        if: steps.v.outputs.released == 'false' && steps.tests.outcome == 'success'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: m365-cli ${{ steps.v.outputs.version }}
+          body_path: docs/release-${{ steps.v.outputs.version }}.md
+          files: |
+            dist/m365-cli-setup-${{ steps.v.outputs.version }}.exe
+            dist/m365-cli-${{ steps.v.outputs.version }}-portable.zip
