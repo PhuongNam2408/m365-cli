@@ -46,8 +46,13 @@ jobs:
         run: |
           python -m unittest discover -s tests -q 2>&1 | Tee-Object -FilePath unit-tests.log
           $tail = Get-Content unit-tests.log -Tail 3
+          $rc = $LASTEXITCODE
           "## Unit tests`n``````n$($tail -join "`n")`n``````" >> $env:GITHUB_STEP_SUMMARY
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # failing test names as annotations: visible on the run page without signing in
+          Write-Host "::notice title=Unit tests::$($tail -join ' | ')"
+          Select-String -Path unit-tests.log -Pattern '^(FAIL|ERROR): ' | Select-Object -First 25 |
+            ForEach-Object { Write-Host "::warning title=Unit test::$($_.Line)" }
+          if ($rc -ne 0) { exit 1 }
 
       - name: Build exe (PyInstaller)
         run: python -m PyInstaller --noconfirm packaging/m365-cli.spec
